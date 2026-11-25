@@ -112,7 +112,18 @@ func (s *Service) SearchAcrossAdapter(ctx context.Context, adapterKey string, ta
 	if q.Limit <= 0 {
 		q.Limit = 20
 	}
-	ad, ok := s.adapters[adapterKey]
+	normKey := strings.ToLower(strings.TrimSpace(adapterKey))
+	ad, ok := s.adapters[normKey]
+	if !ok {
+		compact := strings.NewReplacer(" ", "", "-", "", "_", "").Replace(normKey)
+		ad, ok = s.adapters[compact]
+	}
+	if !ok && s.store != nil {
+		var dbKey string
+		if err := s.store.Pool.QueryRow(ctx, `SELECT adapter_key FROM job_portals WHERE LOWER(name)=$1 OR LOWER(adapter_key)=$1 LIMIT 1`, normKey).Scan(&dbKey); err == nil && dbKey != "" {
+			ad, ok = s.adapters[strings.ToLower(strings.TrimSpace(dbKey))]
+		}
+	}
 	if !ok {
 		ad = s.adapters["generic_browser"]
 	}

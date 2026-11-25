@@ -148,10 +148,14 @@ func Evaluate(prof *candidate.FullProfile, vac VacancyInput, w Weights) MatchRes
 		}
 		techScore = math.Min(100, (mandRatio*0.80+prefRatio*0.20)*100)
 	} else {
-		// Keyword overlap with candidate's verified skills
+		// Whole-word keyword overlap with candidate's verified skills
 		hits := 0
 		for _, sk := range candSkillList {
-			if strings.Contains(lowDesc, strings.ToLower(sk)) {
+			low := strings.ToLower(strings.TrimSpace(sk))
+			if len(low) < 2 {
+				continue
+			}
+			if hasWholeToken(lowDesc, low) {
 				hits++
 				res.StrongMatches = append(res.StrongMatches, sk)
 			}
@@ -159,7 +163,7 @@ func Evaluate(prof *candidate.FullProfile, vac VacancyInput, w Weights) MatchRes
 		if hits > 0 {
 			techScore = math.Min(100, 45+float64(hits)*12)
 		} else {
-			techScore = 35
+			techScore = 10
 		}
 	}
 	res.ComponentScores["technical_skills"] = round2(techScore)
@@ -295,6 +299,11 @@ func Evaluate(prof *candidate.FullProfile, vac VacancyInput, w Weights) MatchRes
 		langScore*w.Languages +
 		locScore*w.Location +
 		senScore*w.Seniority) / totalW
+
+	if len(res.StrongMatches) == 0 && len(res.TransferableSkills) == 0 {
+		weighted = math.Min(weighted, 42.0)
+		res.Concerns = append(res.Concerns, "No verified technical skill or role overlap detected with candidate profile")
+	}
 
 	res.OverallScore = round2(weighted)
 	switch {

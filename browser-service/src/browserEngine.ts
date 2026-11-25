@@ -109,14 +109,16 @@ export class BrowserEngine {
     try {
       await this.attachEgressFilter(page);
       await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
+      await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
 
-      // Attempt to fill search box if keywords provided
-      if (keywords.length > 0) {
+      // Attempt to fill search box if keywords provided and page has no job links yet
+      if (keywords.length > 0 && !/\/suche\/|\/jobs\//i.test(page.url())) {
         const searchInput = page.locator('input[type="search"], input[name*="q"], input[name*="search"], input[placeholder*="Search" i], input[placeholder*="Such" i]').first();
         if ((await searchInput.count()) > 0 && (await searchInput.isVisible())) {
           await searchInput.fill(keywords[0]);
           await searchInput.press("Enter");
           await page.waitForLoadState("domcontentloaded", { timeout: 10000 }).catch(() => {});
+          await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
         }
       }
 
@@ -125,17 +127,32 @@ export class BrowserEngine {
 
       const jobs = await page.evaluate((maxItems: number) => {
         const results: Array<Record<string, unknown>> = [];
-        // 1. Parse Schema.org JobPosting JSON-LD if present
+        const seenUrls = new Set<string>();
+        const pushJob = (j: Record<string, unknown>) => {
+          if (results.length >= maxItems) return;
+          const title = String(j.title || "").trim();
+          const url = String(j.application_url || "").trim();
+          if (title.length < 4) return;
+          const key = `${title.toLowerCase()}|${url.toLowerCase()}`;
+          if (seenUrls.has(key)) return;
+          seenUrls.add(key);
+          results.push(j);
+        };
+        // 1. Parse Schema.org JobPosting JSON-LD (including @graph & ItemList)
         document.querySelectorAll('script[type="application/ld+json"]').forEach((sc) => {
           try {
             const parsed = JSON.parse(sc.textContent || "");
-            const arr = Array.isArray(parsed) ? parsed : [parsed];
-            for (const item of arr) {
-              if (item && item["@type"] === "JobPosting") {
-                results.push({
+            const queue: any[] = Array.isArray(parsed) ? [...parsed] : [parsed];
+            while (queue.length > 0) {
+              const item = queue.shift();
+              if (!item || typeof item !== "object") continue;
+              if (Array.isArray(item["@graph"])) queue.push(...item["@graph"]);
+              if (Array.isArray(item.itemListElement)) queue.push(...item.itemListElement.map((x: any) => x?.item || x));
+              if (item["@type"] === "JobPosting") {
+                pushJob({
                   title: item.title || "",
                   employer_name: item.hiringOrganization?.name || document.title,
-                  location: item.jobLocation?.address?.addressLocality || "",
+                  location: item.jobLocation?.address?.addressLocality || item.jobLocation?.address?.addressCountry || "",
                   description: String(item.description || "").replace(/<[^>]+>/g, " "),
                   application_url: item.url || window.location.href,
                   source_url: window.location.href,
@@ -146,21 +163,39 @@ export class BrowserEngine {
         });
         // 2. Parse job-card DOM elements
         if (results.length === 0) {
-          document.querySelectorAll("article.job-card, [data-job-id], .job-listing, .job-item").forEach((el) => {
-            if (results.length >= maxItems) return;
-            const titleEl = el.querySelector("h1, h2, h3, a");
-            const applyEl = el.querySelector("a.apply-link, a[href*='apply'], a[href*='job']") as HTMLAnchorElement | null;
-            const empEl = el.querySelector(".employer, .company");
-            const locEl = el.querySelector(".location");
-            const title = titleEl?.textContent?.trim() || "";
-            if (title) {
-              results.push({
+          document.querySelectorAll("article.job-card, [data-job-id], .job-listing, .job-item, article[data-testid*='job' i], [data-testid*='job-card' i], article").forEach((el) => {
+            const titleEl = el.querySelector("h1, h2, h3, a[href*='/job/'], a[href*='stellenangebot'], a");
+            const applyEl = el.querySelector("a.apply-link, a[href*='apply'], a[href*='/job/'], a[href*='stellenangebot'], a[href*='job']") as HTMLAnchorElement | null;
+            if (!applyEl?.href) return;
+            const empEl = el.querySelector(".employer, .company, [data-testid*='company' i]");
+            const locEl = el.querySelector(".location, [data-testid*='location' i]");
+            const title = titleEl?.textContent?.trim() || applyEl.textContent?.trim() || "";
+            if (title.length >= 6 && title.length <= 180) {
+              pushJob({
                 external_id: el.getAttribute("data-job-id") || "",
                 title,
                 employer_name: empEl?.textContent?.trim() || document.title,
                 location: locEl?.textContent?.trim() || "",
-                description: el.textContent?.trim() || title,
-                application_url: applyEl?.href || window.location.href,
+                description: (el.textContent?.trim() || title).slice(0, 1200),
+                application_url: applyEl.href,
+                source_url: window.location.href,
+              });
+            }
+          });
+        }
+        // 3. Fallback: direct job-detail links on German/UK/EU portals
+        if (results.length === 0) {
+          document.querySelectorAll("a[href*='/job/'], a[href*='/stellenangebot'], a[href*='/vacancy/'], a[href*='/careers/']").forEach((el) => {
+            const a = el as HTMLAnchorElement;
+            const title = (a.textContent || "").replace(/\s+/g, " ").trim();
+            if (title.length >= 8 && title.length <= 140 && a.href.startsWith("http")) {
+              const cardText = (a.closest("article, li, div")?.textContent || title).replace(/\s+/g, " ").trim();
+              pushJob({
+                title,
+                employer_name: document.title.split(/[-|–]/)[0].trim() || window.location.hostname,
+                location: "",
+                description: cardText.slice(0, 1000),
+                application_url: a.href,
                 source_url: window.location.href,
               });
             }
@@ -357,7 +392,7 @@ export class BrowserEngine {
         await checkboxes.nth(i).check();
       }
 
-      const submitBtn = page.locator('button[type="submit"], input[type="submit"], #submit-application-btn').first();
+      const submitBtn = page.locator('#submit-application-btn:visible, button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Submit application"):visible, button:has-text("Apply"):visible').first();
       if ((await submitBtn.count()) === 0) {
         const shot = await this.saveScreenshot(page, "no_submit_btn");
         return {
@@ -366,7 +401,7 @@ export class BrowserEngine {
           confirmed: false,
           screenshot_path: shot,
           filled_fields: filledFields,
-          error: "Submit button not found on application form",
+          error: "Visible submit button not found on application form",
         };
       }
 
@@ -374,7 +409,7 @@ export class BrowserEngine {
         page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {}),
         submitBtn.click(),
       ]);
-      await page.waitForTimeout(300);
+      await page.waitForTimeout(1500);
 
       const postShot = await this.saveScreenshot(page, "confirmation");
       const verify = await page.evaluate(() => {
@@ -385,7 +420,7 @@ export class BrowserEngine {
           const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
           if (m) ref = m[0];
         }
-        const confirmed = /successfully submitted|thank you for applying|application received|application confirmed|eingangsbestätigung/i.test(text);
+        const confirmed = /successfully submitted|thank you for applying|thank you for your application|application received|application confirmed|we have received your application|application has been sent|eingangsbestätigung|vielen dank für ihre bewerbung|bewerbung.*erfolgreich/i.test(text);
         const duplicate = /duplicate application|already applied|already received/i.test(text);
         return { text: text.slice(0, 1500), ref, confirmed, duplicate };
       });

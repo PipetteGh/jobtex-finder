@@ -460,8 +460,11 @@ func deterministicParse(raw string) *ExtractedProfile {
 				p.Education = append(p.Education, ed)
 			}
 		case "certifications":
-			clean := strings.TrimSpace(strings.TrimLeft(line, "-•* "))
+			clean := strings.TrimSpace(strings.TrimLeft(line, "-•*▪●❖ "))
 			parts := splitPipeOrComma(clean)
+			if len(parts) == 0 {
+				continue
+			}
 			c := ExtractedCert{Name: parts[0]}
 			if len(parts) >= 2 {
 				c.Issuer = parts[1]
