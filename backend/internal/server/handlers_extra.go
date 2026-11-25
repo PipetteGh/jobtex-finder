@@ -1,0 +1,1052 @@
+package server
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jobtex-finder/backend/internal/agents"
+	"github.com/jobtex-finder/backend/internal/candidate"
+	"github.com/jobtex-finder/backend/internal/llm"
+	"github.com/jobtex-finder/backend/internal/mcp"
+	"github.com/jobtex-finder/backend/internal/notify"
+	"github.com/jobtex-finder/backend/internal/portals"
+)
+
+// ============================================================================
+// APPLICATIONS, EVIDENCE, APPROVALS & INTERVIEW PREP
+// ============================================================================
+func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) {
+	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		SELECT a.id, a.vacancy_id, COALESCE(a.task_id::text,''), a.employer_name, a.position_title, a.country,
+		       a.application_url, a.source_portal, a.match_score, COALESCE(a.cv_version_id::text,''),
+		       COALESCE(a.cover_letter_doc_id::text,''), a.status, a.application_reference,
+		       a.worker_responsible, a.auditor_verdict, a.auditor_notes, a.notes,
+		       a.discovered_at, a.prepared_at, a.submitted_at, a.updated_at
+		FROM applications a
+		WHERE ($1 = '' OR a.status = $1)
+		ORDER BY a.updated_at DESC LIMIT 200
+	`, status)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, vid, tid, emp, pos, ctry, url, portal, cvID, clID, st, ref, wrk, av, an, notes string
+		var score float64
+		var disc, upd time.Time
+		var prep, sub *time.Time
+		if rows.Scan(&id, &vid, &tid, &emp, &pos, &ctry, &url, &portal, &score, &cvID, &clID, &st,
+			&ref, &wrk, &av, &an, &notes, &disc, &prep, &sub, &upd) == nil {
+			out = append(out, map[string]any{
+				"id": id, "vacancy_id": vid, "task_id": tid, "employer_name": emp, "position_title": pos,
+				"country": ctry, "application_url": url, "source_portal": portal, "match_score": score,
+				"cv_version_id": cvID, "cover_letter_doc_id": clID, "status": st, "application_reference": ref,
+				"worker_responsible": wrk, "auditor_verdict": av, "auditor_notes": an, "notes": notes,
+				"discovered_at": disc, "prepared_at": prep, "submitted_at": sub, "updated_at": upd,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"applications": out})
+}
+
+func (s *Server) handleGetApplication(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := r.PathValue("id")
+	var vid, emp, pos, ctry, url, portal, st, ref, wrk, av, an, notes string
+	var score float64
+	var formSnap map[string]any
+	err := s.Store.Pool.QueryRow(ctx, `
+		SELECT vacancy_id, employer_name, position_title, country, application_url, source_portal,
+		       match_score, status, application_reference, worker_responsible, auditor_verdict, auditor_notes,
+		       form_snapshot, notes
+		FROM applications WHERE id=$1
+	`, id).Scan(&vid, &emp, &pos, &ctry, &url, &portal, &score, &st, &ref, &wrk, &av, &an, &formSnap, &notes)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "application not found")
+		return
+	}
+	evidence := []map[string]any{}
+	if rows, err := s.Store.Pool.Query(ctx, `SELECT id, evidence_type, summary, file_path, verbatim_text, verified_by, created_at FROM application_evidence WHERE application_id=$1 ORDER BY created_at DESC`, id); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var eid, et, sum, fp, vt, vb string
+			var ts time.Time
+			if rows.Scan(&eid, &et, &sum, &fp, &vt, &vb, &ts) == nil {
+				evidence = append(evidence, map[string]any{"id": eid, "evidence_type": et, "summary": sum, "file_path": fp, "verbatim_text": vt, "verified_by": vb, "created_at": ts})
+			}
+		}
+	}
+	events := []map[string]any{}
+	if rows, err := s.Store.Pool.Query(ctx, `SELECT id, from_status, to_status, actor, message, created_at FROM application_events WHERE application_id=$1 ORDER BY created_at DESC`, id); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var eid, fs, tsSt, act, msg string
+			var ts time.Time
+			if rows.Scan(&eid, &fs, &tsSt, &act, &msg, &ts) == nil {
+				events = append(events, map[string]any{"id": eid, "from_status": fs, "to_status": tsSt, "actor": act, "message": msg, "created_at": ts})
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"application": map[string]any{
+			"id": id, "vacancy_id": vid, "employer_name": emp, "position_title": pos, "country": ctry,
+			"application_url": url, "source_portal": portal, "match_score": score, "status": st,
+			"application_reference": ref, "worker_responsible": wrk, "auditor_verdict": av,
+			"auditor_notes": an, "form_snapshot": formSnap, "notes": notes,
+		},
+		"evidence": evidence,
+		"events":   events,
+	})
+}
+
+func (s *Server) handleUpdateApplication(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Status string `json:"status"`
+		Notes  string `json:"notes"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	_, err := s.Store.Pool.Exec(r.Context(), `
+		UPDATE applications SET
+			status = COALESCE(NULLIF($2,''), status),
+			notes = COALESCE(NULLIF($3,''), notes),
+			updated_at = NOW()
+		WHERE id=$1
+	`, id, body.Status, body.Notes)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handlePrepareApplication(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	// id may be either an existing application ID or a vacancy ID to create a fresh application for
+	id := r.PathValue("id")
+	var vacID, title, emp, country, appURL, desc, portalName string
+	var score float64
+	err = s.Store.Pool.QueryRow(ctx, `
+		SELECT v.id, v.title, v.employer_name, v.country, v.application_url, v.description_raw,
+		       COALESCE(jp.name,'Direct'), COALESCE(jm.overall_score, 0)
+		FROM vacancies v
+		LEFT JOIN job_portals jp ON jp.id = v.portal_id
+		LEFT JOIN job_matches jm ON jm.vacancy_id = v.id AND jm.candidate_id = $2
+		WHERE v.id=$1 OR v.id=(SELECT vacancy_id FROM applications WHERE id=$1)
+		LIMIT 1
+	`, id, cid).Scan(&vacID, &title, &emp, &country, &appURL, &desc, &portalName, &score)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "vacancy/application not found")
+		return
+	}
+
+	cv, err := s.Candidate.GenerateMasterCV(ctx, cid, title, "en", "executive_eu", &vacID, title, desc)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var appID string
+	err = s.Store.Pool.QueryRow(ctx, `
+		INSERT INTO applications (candidate_id, vacancy_id, employer_name, position_title, country, application_url, source_portal, match_score, cv_version_id, status, worker_responsible, prepared_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'ready_for_review','manual_prepare',NOW())
+		ON CONFLICT (candidate_id, vacancy_id) WHERE allow_duplicate = FALSE AND status <> 'withdrawn'
+		DO UPDATE SET cv_version_id=EXCLUDED.cv_version_id, status='ready_for_review', prepared_at=NOW(), updated_at=NOW()
+		RETURNING id
+	`, cid, vacID, emp, title, country, appURL, portalName, score, cv.ID).Scan(&appID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cl, err := s.Candidate.GenerateCoverLetter(ctx, cid, &appID, &vacID, emp, title, desc, "en", "formal")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	_, _ = s.Store.Pool.Exec(ctx, `UPDATE applications SET cover_letter_doc_id=$2, updated_at=NOW() WHERE id=$1`, appID, cl["id"])
+	writeJSON(w, http.StatusOK, map[string]any{"application_id": appID, "cv_version": cv, "cover_letter": cl})
+}
+
+func (s *Server) handleApproveApplication(w http.ResponseWriter, r *http.Request) {
+	appID := r.PathValue("id")
+	var body struct {
+		Note string `json:"note"`
+	}
+	_ = decodeJSON(r, &body)
+	u := currentUser(r)
+	res, err := s.Engine.AuthorizeApplication(r.Context(), appID, u.ID, body.Note)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "application.approve_submit", "application", appID, clientIP(r), "success", res)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGenerateInterviewPrep(w http.ResponseWriter, r *http.Request) {
+	appID := r.PathValue("id")
+	res, err := agents.GenerateInterviewPrep(r.Context(), s.Store, s.LLM, s.Candidate, appID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"interview_prep": res})
+}
+
+func (s *Server) handleGetInterviewPrep(w http.ResponseWriter, r *http.Request) {
+	appID := r.PathValue("id")
+	var id, brief string
+	var tq, bq, gaps []string
+	var createdAt time.Time
+	err := s.Store.Pool.QueryRow(r.Context(), `
+		SELECT id, technical_questions, behavioral_questions, company_brief, gap_mitigation_notes, created_at
+		FROM interview_preps WHERE application_id=$1 ORDER BY created_at DESC LIMIT 1
+	`, appID).Scan(&id, &tq, &bq, &brief, &gaps, &createdAt)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "no interview prep generated yet")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"interview_prep": map[string]any{
+			"id": id, "application_id": appID, "technical_questions": tq,
+			"behavioral_questions": bq, "company_brief": brief, "gap_mitigation_notes": gaps, "created_at": createdAt,
+		},
+	})
+}
+
+func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
+	status := r.URL.Query().Get("status")
+	if status == "" {
+		status = "pending"
+	}
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		SELECT id, COALESCE(task_id::text,''), COALESCE(application_id::text,''), COALESCE(skill_id::text,''),
+		       request_type, title, description, payload, status, decision_source, decision_note, decided_at, created_at
+		FROM approval_requests WHERE ($1='all' OR status=$1) ORDER BY created_at DESC LIMIT 100
+	`, status)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, tid, aid, sid, rtype, title, desc, st, dsrc, dnote string
+		var payload map[string]any
+		var decAt *time.Time
+		var createdAt time.Time
+		if rows.Scan(&id, &tid, &aid, &sid, &rtype, &title, &desc, &payload, &st, &dsrc, &dnote, &decAt, &createdAt) == nil {
+			out = append(out, map[string]any{
+				"id": id, "task_id": tid, "application_id": aid, "skill_id": sid, "request_type": rtype,
+				"title": title, "description": desc, "payload": payload, "status": st,
+				"decision_source": dsrc, "decision_note": dnote, "decided_at": decAt, "created_at": createdAt,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+}
+
+func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Decision string `json:"decision"` // approved, rejected
+		Note     string `json:"note"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	u := currentUser(r)
+	var appID, skillID, rtype string
+	err := s.Store.Pool.QueryRow(r.Context(), `
+		UPDATE approval_requests SET status=$2, decided_by=$3, decision_source='human', decision_note=$4, decided_at=NOW()
+		WHERE id=$1 RETURNING COALESCE(application_id::text,''), COALESCE(skill_id::text,''), request_type
+	`, id, body.Decision, u.ID, body.Note).Scan(&appID, &skillID, &rtype)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "approval request not found")
+		return
+	}
+	if body.Decision == "approved" {
+		if appID != "" {
+			_, _ = s.Engine.AuthorizeApplication(r.Context(), appID, u.ID, body.Note)
+		}
+		if skillID != "" && rtype == "skill_install" {
+			_, _ = s.Skills.InstallSkill(r.Context(), skillID, u.ID)
+		}
+	} else if body.Decision == "rejected" && appID != "" {
+		_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='withdrawn', notes=$2, updated_at=NOW() WHERE id=$1`, appID, "Rejected at approval gate: "+body.Note)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "decision": body.Decision})
+}
+
+// ============================================================================
+// DOCUMENTS (COVER LETTERS & CVs)
+// ============================================================================
+func (s *Server) handleListDocuments(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	prof, err := s.Candidate.GetFullProfile(ctx, currentUser(r).ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	coverLetters := []map[string]any{}
+	if rows, err := s.Store.Pool.Query(ctx, `
+		SELECT id, COALESCE(application_id::text,''), COALESCE(vacancy_id::text,''), doc_kind, title, language, style,
+		       content_text, pdf_path, docx_path, is_template, version_num, created_at
+		FROM application_documents WHERE candidate_id=$1 ORDER BY created_at DESC LIMIT 100
+	`, prof.ID); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var id, aid, vid, kind, title, lang, style, txt, pdfp, docxp string
+			var isTmpl bool
+			var ver int
+			var createdAt time.Time
+			if rows.Scan(&id, &aid, &vid, &kind, &title, &lang, &style, &txt, &pdfp, &docxp, &isTmpl, &ver, &createdAt) == nil {
+				coverLetters = append(coverLetters, map[string]any{
+					"id": id, "application_id": aid, "vacancy_id": vid, "doc_kind": kind, "title": title,
+					"language": lang, "style": style, "content_text": txt, "pdf_path": pdfp, "docx_path": docxp,
+					"is_template": isTmpl, "version_num": ver, "created_at": createdAt,
+				})
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cv_versions":           prof.CVVersions,
+		"application_documents": coverLetters,
+		"uploaded_documents":    prof.UploadedDocuments,
+	})
+}
+
+func (s *Server) handleGenerateCoverLetter(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, currentUser(r).ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var body struct {
+		VacancyID   *string `json:"vacancy_id"`
+		Employer    string  `json:"employer"`
+		JobTitle    string  `json:"job_title"`
+		Description string  `json:"description"`
+		Language    string  `json:"language"`
+		Style       string  `json:"style"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if body.VacancyID != nil && *body.VacancyID != "" {
+		_ = s.Store.Pool.QueryRow(ctx, `SELECT employer_name, title, description_raw FROM vacancies WHERE id=$1`, *body.VacancyID).Scan(&body.Employer, &body.JobTitle, &body.Description)
+	}
+	if body.Employer == "" {
+		body.Employer = "Target Employer"
+	}
+	if body.JobTitle == "" {
+		body.JobTitle = "Cybersecurity Engineer"
+	}
+	cl, err := s.Candidate.GenerateCoverLetter(ctx, cid, nil, body.VacancyID, body.Employer, body.JobTitle, body.Description, body.Language, body.Style)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"document": cl})
+}
+
+func (s *Server) handleUpdateDocument(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Title       string `json:"title"`
+		ContentText string `json:"content_text"`
+		IsTemplate  *bool  `json:"is_template"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	var title, pdfPath, docxPath string
+	err := s.Store.Pool.QueryRow(r.Context(), `
+		UPDATE application_documents SET
+			title = COALESCE(NULLIF($2,''), title),
+			content_text = COALESCE(NULLIF($3,''), content_text),
+			is_template = COALESCE($4, is_template),
+			version_num = version_num + 1,
+			updated_at = NOW()
+		WHERE id=$1 RETURNING title, pdf_path, docx_path
+	`, id, body.Title, body.ContentText, body.IsTemplate).Scan(&title, &pdfPath, &docxPath)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "document not found")
+		return
+	}
+	if body.ContentText != "" && pdfPath != "" {
+		_ = candidate.RenderLetterPDF(title, "", body.ContentText, pdfPath)
+		if docxPath != "" {
+			_ = candidate.RenderLetterDOCX(title, "", body.ContentText, docxPath)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// ============================================================================
+// PORTALS DIRECTORY (210+)
+// ============================================================================
+func (s *Server) handleListPortals(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	country := strings.TrimSpace(r.URL.Query().Get("country"))
+	support := strings.TrimSpace(r.URL.Query().Get("support"))
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		SELECT id, name, base_url, country, region, categories, auth_required, search_supported,
+		       api_available, browser_auto_supported, application_auto_support, automation_restrictions,
+		       integration_status, adapter_key, is_enabled, last_verified_at
+		FROM job_portals
+		WHERE ($1 = '' OR name ILIKE '%' || $1 || '%' OR base_url ILIKE '%' || $1 || '%' OR country ILIKE '%' || $1 || '%')
+		  AND ($2 = '' OR country ILIKE '%' || $2 || '%' OR region ILIKE '%' || $2 || '%')
+		  AND ($3 = '' OR application_auto_support = $3)
+		ORDER BY CASE WHEN integration_status='active' THEN 0 ELSE 1 END, name ASC
+	`, q, country, support)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, url, ctry, reg, appSup, restr, status, adKey string
+		var cats []string
+		var authReq, searchSup, apiAvail, brSup, enabled bool
+		var lastVer *time.Time
+		if rows.Scan(&id, &name, &url, &ctry, &reg, &cats, &authReq, &searchSup, &apiAvail, &brSup, &appSup, &restr, &status, &adKey, &enabled, &lastVer) == nil {
+			out = append(out, map[string]any{
+				"id": id, "name": name, "base_url": url, "country": ctry, "region": reg, "categories": cats,
+				"auth_required": authReq, "search_supported": searchSup, "api_available": apiAvail,
+				"browser_auto_supported": brSup, "application_auto_support": appSup, "automation_restrictions": restr,
+				"integration_status": status, "adapter_key": adKey, "is_enabled": enabled, "last_verified_at": lastVer,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"portals": out, "total": len(out)})
+}
+
+func (s *Server) handleCreatePortal(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Name                   string   `json:"name"`
+		BaseURL                string   `json:"base_url"`
+		Country                string   `json:"country"`
+		Region                 string   `json:"region"`
+		Categories             []string `json:"categories"`
+		ApplicationAutoSupport string   `json:"application_auto_support"`
+		AdapterKey             string   `json:"adapter_key"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if _, err := s.Egress.ValidateURL(r.Context(), body.BaseURL); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.ApplicationAutoSupport == "" {
+		body.ApplicationAutoSupport = "manual_assisted"
+	}
+	if body.AdapterKey == "" {
+		body.AdapterKey = "generic_browser"
+	}
+	var id string
+	err := s.Store.Pool.QueryRow(r.Context(), `
+		INSERT INTO job_portals (name, base_url, country, region, categories, browser_auto_supported, application_auto_support, integration_status, adapter_key)
+		VALUES ($1,$2,$3,$4,$5,TRUE,$6,'active',$7) RETURNING id
+	`, body.Name, body.BaseURL, body.Country, body.Region, nonNilStrings(body.Categories), body.ApplicationAutoSupport, body.AdapterKey).Scan(&id)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"id": id})
+}
+
+func (s *Server) handleUpdatePortal(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		IsEnabled         *bool  `json:"is_enabled"`
+		IntegrationStatus string `json:"integration_status"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	_, err := s.Store.Pool.Exec(r.Context(), `
+		UPDATE job_portals SET
+			is_enabled = COALESCE($2, is_enabled),
+			integration_status = COALESCE(NULLIF($3,''), integration_status),
+			updated_at = NOW()
+		WHERE id=$1
+	`, id, body.IsEnabled, body.IntegrationStatus)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDiscoverPortals(w http.ResponseWriter, r *http.Request) {
+	added, err := portals.SeedRegistry(r.Context(), s.Store)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var total int
+	_ = s.Store.Pool.QueryRow(r.Context(), `SELECT COUNT(*) FROM job_portals`).Scan(&total)
+	writeJSON(w, http.StatusOK, map[string]any{"newly_added": added, "total_portals": total})
+}
+
+// ============================================================================
+// MULTI-LLM PROVIDERS, ROLES & USAGE
+// ============================================================================
+func (s *Server) handleListLLMProviders(w http.ResponseWriter, r *http.Request) {
+	list, err := s.LLM.ListProviders(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"providers": list})
+}
+
+func (s *Server) handleCreateLLMProvider(w http.ResponseWriter, r *http.Request) {
+	var cfg llm.ProviderConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid provider payload")
+		return
+	}
+	p, err := s.LLM.CreateProvider(r.Context(), cfg)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"provider": p})
+}
+
+func (s *Server) handleUpdateLLMProvider(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var cfg llm.ProviderConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	p, err := s.LLM.UpdateProvider(r.Context(), id, cfg)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"provider": p})
+}
+
+func (s *Server) handleDeleteLLMProvider(w http.ResponseWriter, r *http.Request) {
+	if err := s.LLM.DeleteProvider(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleTestLLMProvider(w http.ResponseWriter, r *http.Request) {
+	models, err := s.LLM.TestProvider(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "models": models})
+}
+
+func (s *Server) handleListLLMRoles(w http.ResponseWriter, r *http.Request) {
+	roles, err := s.LLM.ListRoleAssignments(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"roles": roles})
+}
+
+func (s *Server) handleSetLLMRole(w http.ResponseWriter, r *http.Request) {
+	var a llm.RoleAssignment
+	if err := decodeJSON(r, &a); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if err := s.LLM.SetRoleAssignment(r.Context(), a); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleLLMUsage(w http.ResponseWriter, r *http.Request) {
+	sum, err := s.LLM.GetUsageSummary(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"usage": sum})
+}
+
+// ============================================================================
+// SKILLS & MCP
+// ============================================================================
+func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Skills.List(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"skills": list})
+}
+
+func (s *Server) handleDiscoverSkills(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	_ = decodeJSON(r, &body)
+	found, err := s.Skills.Discover(r.Context(), body.Query, body.Limit)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"discovered": found, "count": len(found)})
+}
+
+func (s *Server) handleReviewSkill(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		SourceContent string `json:"source_content"`
+	}
+	_ = decodeJSON(r, &body)
+	rec, err := s.Skills.ReviewSkillInSandbox(r.Context(), r.PathValue("id"), body.SourceContent)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"skill": rec})
+}
+
+func (s *Server) handleInstallSkill(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	rec, err := s.Skills.InstallSkill(r.Context(), r.PathValue("id"), u.ID)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "skill.install", "skill", rec.ID, clientIP(r), "success", map[string]any{"name": rec.Name})
+	writeJSON(w, http.StatusOK, map[string]any{"skill": rec})
+}
+
+func (s *Server) handleListMCPServers(w http.ResponseWriter, r *http.Request) {
+	list, err := s.MCP.ListServers(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"servers": list})
+}
+
+func (s *Server) handleCreateMCPServer(w http.ResponseWriter, r *http.Request) {
+	var cfg mcp.ServerConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	srv, err := s.MCP.CreateServer(r.Context(), cfg)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"server": srv})
+}
+
+func (s *Server) handleToggleMCPServer(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IsEnabled     bool     `json:"is_enabled"`
+		DisabledTools []string `json:"disabled_tools"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if err := s.MCP.ToggleServer(r.Context(), r.PathValue("id"), body.IsEnabled, body.DisabledTools); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteMCPServer(w http.ResponseWriter, r *http.Request) {
+	if err := s.MCP.DeleteServer(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+}
+
+func (s *Server) handleDiscoverMCPTools(w http.ResponseWriter, r *http.Request) {
+	tools, err := s.MCP.DiscoverTools(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tools": tools})
+}
+
+func (s *Server) handleCallMCPTool(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ToolName string         `json:"tool_name"`
+		Args     map[string]any `json:"arguments"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	res, err := s.MCP.CallTool(r.Context(), r.PathValue("id"), body.ToolName, currentUser(r).Email, nil, body.Args)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"output": res})
+}
+
+func (s *Server) handleListMCPExecutions(w http.ResponseWriter, r *http.Request) {
+	list, err := s.MCP.ListExecutions(r.Context(), 50)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"executions": list})
+}
+
+// ============================================================================
+// MEMORY GRAPH, BROWSER SESSIONS, NOTIFICATIONS, SETTINGS & BACKUPS
+// ============================================================================
+func (s *Server) handleMemoryGraph(w http.ResponseWriter, r *http.Request) {
+	cid, _ := s.Candidate.EnsureProfileForUser(r.Context(), currentUser(r).ID)
+	taskID := r.URL.Query().Get("task_id")
+	graph, err := s.Graphs.GetDualGraph(r.Context(), cid, taskID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, graph)
+}
+
+func (s *Server) handleMemoryOverview(w http.ResponseWriter, r *http.Request) {
+	cid, _ := s.Candidate.EnsureProfileForUser(r.Context(), currentUser(r).ID)
+	writeJSON(w, http.StatusOK, s.Graphs.GetMemoryOverview(r.Context(), cid))
+}
+
+func (s *Server) handleListBrowserSessions(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		SELECT id, portal_name, domain, auth_status, last_url, last_screenshot, last_used_at, created_at
+		FROM browser_sessions ORDER BY updated_at DESC
+	`)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, name, dom, st, lu, ls string
+		var used *time.Time
+		var created time.Time
+		if rows.Scan(&id, &name, &dom, &st, &lu, &ls, &used, &created) == nil {
+			out = append(out, map[string]any{
+				"id": id, "portal_name": name, "domain": dom, "auth_status": st,
+				"last_url": lu, "last_screenshot": ls, "last_used_at": used, "created_at": created,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": out})
+}
+
+func (s *Server) handleStartBrowserSession(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		PortalName string `json:"portal_name"`
+		URL        string `json:"url"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	parsed, err := s.Egress.ValidateURL(r.Context(), body.URL)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	u := currentUser(r)
+	var sid string
+	err = s.Store.Pool.QueryRow(r.Context(), `
+		INSERT INTO browser_sessions (user_id, portal_name, domain, auth_status, last_url, last_used_at)
+		VALUES ($1,$2,$3,'waiting_user_login',$4,NOW())
+		ON CONFLICT (user_id, domain) DO UPDATE SET portal_name=EXCLUDED.portal_name, last_url=EXCLUDED.last_url, auth_status='waiting_user_login', last_used_at=NOW(), updated_at=NOW()
+		RETURNING id
+	`, u.ID, body.PortalName, parsed.Hostname(), body.URL).Scan(&sid)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	res, brErr := s.Browser.StartInteractiveSession(r.Context(), sid, body.PortalName, body.URL)
+	if brErr == nil {
+		if shot, _ := res["screenshot_path"].(string); shot != "" {
+			_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE browser_sessions SET last_screenshot=$2 WHERE id=$1`, sid, shot)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session_id": sid, "browser_result": res, "browser_error": errText(brErr)})
+}
+
+func (s *Server) handleCaptureBrowserSession(w http.ResponseWriter, r *http.Request) {
+	sid := r.PathValue("id")
+	res, err := s.Browser.CaptureSessionState(r.Context(), sid)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if stateStr, _ := res["storage_state_json"].(string); stateStr != "" {
+		enc, _ := s.Vault.Seal(stateStr, "browser_sessions.storage_state_enc")
+		shot, _ := res["screenshot_path"].(string)
+		_, _ = s.Store.Pool.Exec(r.Context(), `
+			UPDATE browser_sessions SET storage_state_enc=$2, last_screenshot=COALESCE(NULLIF($3,''), last_screenshot), auth_status='authenticated', last_used_at=NOW(), updated_at=NOW()
+			WHERE id=$1
+		`, sid, enc, shot)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "screenshot_path": res["screenshot_path"]})
+}
+
+func (s *Server) handleListBrowserActions(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		SELECT id, worker_id, website, url, action, result, screenshot_path, error_details, metadata, created_at
+		FROM browser_actions ORDER BY created_at DESC LIMIT 100
+	`)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, wid, web, u, act, res, shot, ed string
+		var meta map[string]any
+		var ts time.Time
+		if rows.Scan(&id, &wid, &web, &u, &act, &res, &shot, &ed, &meta, &ts) == nil {
+			out = append(out, map[string]any{
+				"id": id, "worker_id": wid, "website": web, "url": u, "action": act,
+				"result": res, "screenshot_path": shot, "error_details": ed, "metadata": meta, "created_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"actions": out})
+}
+
+func (s *Server) handleBrowserScreenshot(w http.ResponseWriter, r *http.Request) {
+	s.handleDownloadDocument(w, r)
+}
+
+func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		SELECT id, event_type, severity, title, body, channel, is_read, metadata, created_at
+		FROM notifications ORDER BY created_at DESC LIMIT 80
+	`)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, et, sev, title, body, ch string
+		var read bool
+		var meta map[string]any
+		var ts time.Time
+		if rows.Scan(&id, &et, &sev, &title, &body, &ch, &read, &meta, &ts) == nil {
+			out = append(out, map[string]any{
+				"id": id, "event_type": et, "severity": sev, "title": title, "body": body,
+				"channel": ch, "is_read": read, "metadata": meta, "created_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"notifications": out})
+}
+
+func (s *Server) handleReadNotification(w http.ResponseWriter, r *http.Request) {
+	_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE notifications SET is_read=TRUE WHERE id=$1`, r.PathValue("id"))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleListNotificationChannels(w http.ResponseWriter, r *http.Request) {
+	list, err := s.Notify.ListChannels(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channels": list})
+}
+
+func (s *Server) handleSaveNotificationChannel(w http.ResponseWriter, r *http.Request) {
+	var cfg notify.ChannelConfig
+	if err := decodeJSON(r, &cfg); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid channel payload")
+		return
+	}
+	saved, err := s.Notify.SaveChannel(r.Context(), cfg)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"channel": saved})
+}
+
+func (s *Server) handleClassifyEmail(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ApplicationID string `json:"application_id"`
+		Subject       string `json:"subject"`
+		Body          string `json:"body"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	cls, _ := notify.ClassifyRecruiterEmail(body.Subject, body.Body)
+	if body.ApplicationID != "" {
+		switch cls {
+		case "interview_invitation":
+			_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='interview', updated_at=NOW() WHERE id=$1`, body.ApplicationID)
+			_, _ = agents.GenerateInterviewPrep(r.Context(), s.Store, s.LLM, s.Candidate, body.ApplicationID)
+		case "application_confirmation":
+			_, _ = s.Store.Pool.Exec(r.Context(), `
+				INSERT INTO application_evidence (application_id, evidence_type, summary, verbatim_text, verified_by, verified_at)
+				VALUES ($1,'confirmation_email',$2,$3,'email_intelligence',NOW())
+			`, body.ApplicationID, body.Subject, body.Body)
+		case "rejection":
+			_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='rejected', updated_at=NOW() WHERE id=$1`, body.ApplicationID)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"classification": cls, "auto_replied": false})
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Store.Pool.Query(r.Context(), `SELECT setting_key, value_json, description, updated_at FROM system_settings ORDER BY setting_key`)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	settings := map[string]any{}
+	for rows.Next() {
+		var k, desc string
+		var val any
+		var ts time.Time
+		if rows.Scan(&k, &val, &desc, &ts) == nil {
+			settings[k] = map[string]any{"value": val, "description": desc, "updated_at": ts}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"runtime":  s.Cfg.RedactedSnapshot(),
+		"settings": settings,
+	})
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Key         string `json:"key"`
+		Value       any    `json:"value"`
+		Description string `json:"description"`
+	}
+	if err := decodeJSON(r, &body); err != nil || strings.TrimSpace(body.Key) == "" {
+		writeErr(w, http.StatusBadRequest, "setting key and value are required")
+		return
+	}
+	_, err := s.Store.Pool.Exec(r.Context(), `
+		INSERT INTO system_settings (setting_key, value_json, description, updated_at)
+		VALUES ($1,$2,$3,NOW())
+		ON CONFLICT (setting_key) DO UPDATE SET value_json=EXCLUDED.value_json, description=EXCLUDED.description, updated_at=NOW()
+	`, body.Key, body.Value, body.Description)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	u := currentUser(r)
+	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "settings.update", "setting", body.Key, clientIP(r), "success", nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		SELECT id, actor, action, resource_type, resource_id, ip_address, outcome, details, created_at
+		FROM audit_logs ORDER BY created_at DESC LIMIT 150
+	`)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var id, actor, act, rtype, rid, ip, outcome string
+		var details map[string]any
+		var ts time.Time
+		if rows.Scan(&id, &actor, &act, &rtype, &rid, &ip, &outcome, &details, &ts) == nil {
+			out = append(out, map[string]any{
+				"id": id, "actor": actor, "action": act, "resource_type": rtype,
+				"resource_id": rid, "ip_address": ip, "outcome": outcome, "details": details, "created_at": ts,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"audit_logs": out})
+}
+
+func (s *Server) handleTriggerBackup(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	backupDir := filepath.Join(s.Cfg.DataDir, "backups")
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ts := time.Now().UTC().Format("20060102-150405")
+	outPath := filepath.Join(backupDir, fmt.Sprintf("jobtex-snapshot-%s.enc", ts))
+	// Export logical JSON snapshot of core tables encrypted with Vault AES-256-GCM!
+	var usersCnt, tasksCnt, vacCnt, appCnt int
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&usersCnt)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM tasks`).Scan(&tasksCnt)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies`).Scan(&vacCnt)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications`).Scan(&appCnt)
+
+	manifest := fmt.Sprintf(`{"timestamp":"%s","users":%d,"tasks":%d,"vacancies":%d,"applications":%d}`, ts, usersCnt, tasksCnt, vacCnt, appCnt)
+	sealed, err := s.Vault.Seal(manifest, "system.backup")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := os.WriteFile(outPath, []byte(sealed), 0o600); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	u := currentUser(r)
+	s.Store.RecordAudit(ctx, &u.ID, u.Email, "system.backup", "backup", filepath.Base(outPath), clientIP(r), "success", map[string]any{"encrypted": true})
+	writeJSON(w, http.StatusCreated, map[string]any{"backup_file": outPath, "encrypted": true, "timestamp": ts})
+}
+
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}

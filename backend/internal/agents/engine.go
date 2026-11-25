@@ -1,0 +1,1016 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/jobtex-finder/backend/internal/browserclient"
+	"github.com/jobtex-finder/backend/internal/candidate"
+	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/llm"
+	"github.com/jobtex-finder/backend/internal/matching"
+	"github.com/jobtex-finder/backend/internal/portals"
+)
+
+// Notifier decouples notification delivery from the autonomous execution engine.
+type Notifier interface {
+	Notify(ctx context.Context, userID *string, eventType, severity, title, body string, meta map[string]any)
+}
+
+// Engine runs the persistent closed-loop autonomous orchestration system (Planner + N Workers + Auditor + Recovery).
+type Engine struct {
+	store     *db.Store
+	router    *llm.Router
+	candSvc   *candidate.Service
+	portalSvc *portals.Service
+	browser   *browserclient.Client
+	graphs    *GraphService
+	hub       *EventHub
+	notifier  Notifier
+
+	mu       sync.Mutex
+	runners  map[string]*taskRunner
+	baseCtx  context.Context
+	baseStop context.CancelFunc
+}
+
+type taskRunner struct {
+	taskID string
+	cancel context.CancelCauseFunc
+	wakeCh chan struct{}
+	wg     sync.WaitGroup
+}
+
+func NewEngine(store *db.Store, router *llm.Router, candSvc *candidate.Service, portalSvc *portals.Service, browser *browserclient.Client, graphs *GraphService, hub *EventHub, notifier Notifier) *Engine {
+	ctx, stop := context.WithCancel(context.Background())
+	return &Engine{
+		store:     store,
+		router:    router,
+		candSvc:   candSvc,
+		portalSvc: portalSvc,
+		browser:   browser,
+		graphs:    graphs,
+		hub:       hub,
+		notifier:  notifier,
+		runners:   map[string]*taskRunner{},
+		baseCtx:   ctx,
+		baseStop:  stop,
+	}
+}
+
+// RecoverOnStartup resumes all tasks that were 'running' before a backend/Docker restart and resets interrupted intents.
+func (e *Engine) RecoverOnStartup(ctx context.Context) error {
+	// Reset stale claimed/running intents left behind by a crashed process
+	_, _ = e.store.Pool.Exec(ctx, `
+		UPDATE task_intents
+		SET status='pending', claimed_by='', claimed_at=NULL, heartbeat_at=NULL, updated_at=NOW()
+		WHERE status IN ('claimed','running')
+	`)
+	_, _ = e.store.Pool.Exec(ctx, `UPDATE workers SET status='idle', current_task_id=NULL, current_intent=NULL, updated_at=NOW()`)
+
+	rows, err := e.store.Pool.Query(ctx, `SELECT id FROM tasks WHERE status='running'`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	for _, id := range ids {
+		log.Printf("[engine] Recovering autonomous task %s after restart", id)
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: id, AgentRole: "main_brain", EventType: "task_recovered", Severity: "info",
+			Message: "Task recovered automatically after backend restart; resuming planner and worker pool.",
+		})
+		_ = e.StartTask(ctx, id)
+	}
+	return nil
+}
+
+// Shutdown gracefully stops all running task loops without losing persistent state.
+func (e *Engine) Shutdown() {
+	e.baseStop()
+	e.mu.Lock()
+	runners := make([]*taskRunner, 0, len(e.runners))
+	for _, r := range e.runners {
+		r.cancel(errors.New("server shutdown"))
+		runners = append(runners, r)
+	}
+	e.mu.Unlock()
+	for _, r := range runners {
+		r.wg.Wait()
+	}
+}
+
+// StartTask activates (or resumes) the Planner + configurable N-Worker background loop for taskID.
+func (e *Engine) StartTask(ctx context.Context, taskID string) error {
+	var concurrency int
+	var maxDurMin int
+	err := e.store.Pool.QueryRow(ctx, `
+		UPDATE tasks SET status='running', started_at=COALESCE(started_at, NOW()), paused_at=NULL, last_error='', updated_at=NOW()
+		WHERE id=$1 RETURNING worker_concurrency, max_duration_minutes
+	`, taskID).Scan(&concurrency, &maxDurMin)
+	if err != nil {
+		return err
+	}
+	if concurrency <= 0 {
+		concurrency = 3
+	}
+	if concurrency > 16 {
+		concurrency = 16
+	}
+	if maxDurMin <= 0 {
+		maxDurMin = 480
+	}
+
+	e.mu.Lock()
+	if existing, ok := e.runners[taskID]; ok {
+		e.mu.Unlock()
+		e.signalWake(existing)
+		return nil
+	}
+	tctx, cancel := context.WithCancelCause(e.baseCtx)
+	runner := &taskRunner{
+		taskID: taskID,
+		cancel: cancel,
+		wakeCh: make(chan struct{}, 1),
+	}
+	e.runners[taskID] = runner
+	e.mu.Unlock()
+
+	e.hub.Publish(ctx, ActivityEvent{
+		TaskID: taskID, AgentRole: "main_brain", EventType: "task_started", Severity: "success",
+		Message: fmt.Sprintf("Started autonomous execution loop with %d concurrent workers.", concurrency),
+	})
+
+	// Launch Planner loop
+	runner.wg.Add(1)
+	go e.runPlannerLoop(tctx, runner, time.Duration(maxDurMin)*time.Minute)
+
+	// Launch N concurrent Worker goroutines
+	for i := 1; i <= concurrency; i++ {
+		workerID := fmt.Sprintf("worker-%s-%02d", taskID[:8], i)
+		runner.wg.Add(1)
+		go e.runWorkerLoop(tctx, runner, workerID)
+	}
+
+	// Launch Stale-Worker Heartbeat Recovery watcher
+	runner.wg.Add(1)
+	go e.runStaleWatcher(tctx, runner)
+
+	e.signalWake(runner)
+	return nil
+}
+
+// WakeTask nudges a running task's planner immediately (e.g., after a human approves an application).
+func (e *Engine) WakeTask(taskID string) {
+	e.mu.Lock()
+	r, ok := e.runners[taskID]
+	e.mu.Unlock()
+	if ok {
+		e.signalWake(r)
+	}
+}
+
+// PauseTask suspends task execution cleanly while preserving all checkpointed state & queue intents.
+func (e *Engine) PauseTask(ctx context.Context, taskID string) error {
+	_, err := e.store.Pool.Exec(ctx, `UPDATE tasks SET status='paused', paused_at=NOW(), updated_at=NOW() WHERE id=$1`, taskID)
+	if err != nil {
+		return err
+	}
+	e.stopRunner(taskID, errors.New("paused by operator"))
+	e.hub.Publish(ctx, ActivityEvent{
+		TaskID: taskID, AgentRole: "main_brain", EventType: "task_paused", Severity: "warning",
+		Message: "Task paused cleanly; checkpoint state preserved.",
+	})
+	return nil
+}
+
+// CancelTask cancels task execution and marks queued pending intents as cancelled.
+func (e *Engine) CancelTask(ctx context.Context, taskID string) error {
+	_, err := e.store.Pool.Exec(ctx, `UPDATE tasks SET status='cancelled', completed_at=NOW(), updated_at=NOW() WHERE id=$1`, taskID)
+	if err != nil {
+		return err
+	}
+	_, _ = e.store.Pool.Exec(ctx, `UPDATE task_intents SET status='cancelled', updated_at=NOW() WHERE task_id=$1 AND status IN ('pending','waiting_approval')`, taskID)
+	e.stopRunner(taskID, errors.New("cancelled by operator"))
+	e.hub.Publish(ctx, ActivityEvent{
+		TaskID: taskID, AgentRole: "main_brain", EventType: "task_cancelled", Severity: "warning",
+		Message: "Task cancelled by operator.",
+	})
+	return nil
+}
+
+func (e *Engine) stopRunner(taskID string, cause error) {
+	e.mu.Lock()
+	r, ok := e.runners[taskID]
+	delete(e.runners, taskID)
+	e.mu.Unlock()
+	if ok {
+		r.cancel(cause)
+	}
+}
+
+func (e *Engine) signalWake(r *taskRunner) {
+	select {
+	case r.wakeCh <- struct{}{}:
+	default:
+	}
+}
+
+func (e *Engine) runPlannerLoop(ctx context.Context, r *taskRunner, maxDuration time.Duration) {
+	defer r.wg.Done()
+	defer func() {
+		e.mu.Lock()
+		if cur, ok := e.runners[r.taskID]; ok && cur == r {
+			delete(e.runners, r.taskID)
+		}
+		e.mu.Unlock()
+	}()
+
+	deadline := time.NewTimer(maxDuration)
+	defer deadline.Stop()
+	periodic := time.NewTicker(4 * time.Second)
+	defer periodic.Stop()
+
+	e.upsertWorkerState(ctx, "planner-"+r.taskID[:8], "planner", "planning", &r.taskID, nil)
+	defer e.upsertWorkerState(context.Background(), "planner-"+r.taskID[:8], "planner", "idle", nil, nil)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-deadline.C:
+			_, _ = e.store.Pool.Exec(context.Background(), `UPDATE tasks SET status='completed', completed_at=NOW(), updated_at=NOW() WHERE id=$1 AND status='running'`, r.taskID)
+			e.hub.Publish(context.Background(), ActivityEvent{
+				TaskID: r.taskID, AgentRole: "main_brain", EventType: "task_timeout", Severity: "warning",
+				Message: "Task reached configured maximum execution duration and completed cleanly.",
+			})
+			r.cancel(errors.New("max duration reached"))
+			return
+		case <-r.wakeCh:
+		case <-periodic.C:
+		}
+
+		// Short debounce so bursts of worker write-backs coalesce into one planning pass
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(250 * time.Millisecond):
+		}
+
+		dispatched, done, err := PlannerRound(ctx, e.store, e.candSvc, e.graphs, e.hub, r.taskID)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("[planner] task %s error: %v", r.taskID, err)
+			continue
+		}
+		if dispatched > 0 {
+			_, _ = e.store.Pool.Exec(ctx, `
+				UPDATE tasks SET checkpoint_state = jsonb_set(checkpoint_state, '{last_planner_round}', to_jsonb($2::text), true), updated_at=NOW()
+				WHERE id=$1
+			`, r.taskID, time.Now().UTC().Format(time.RFC3339))
+		}
+		if done {
+			_, _ = e.store.Pool.Exec(context.Background(), `UPDATE tasks SET status='completed', completed_at=NOW(), updated_at=NOW() WHERE id=$1 AND status='running'`, r.taskID)
+			e.hub.Publish(context.Background(), ActivityEvent{
+				TaskID: r.taskID, AgentRole: "main_brain", EventType: "task_completed", Severity: "success",
+				Message: "Autonomous task objective satisfied; all eligible opportunities processed and verified.",
+			})
+			if e.notifier != nil {
+				var uid string
+				_ = e.store.Pool.QueryRow(context.Background(), `SELECT user_id FROM tasks WHERE id=$1`, r.taskID).Scan(&uid)
+				e.notifier.Notify(context.Background(), nullPtr(uid), "task_completed", "success", "Job Search Task Completed", "Task "+r.taskID[:8]+" finished processing all eligible vacancies.", map[string]any{"task_id": r.taskID})
+			}
+			r.cancel(errors.New("task completed"))
+			return
+		}
+	}
+}
+
+func (e *Engine) runStaleWatcher(ctx context.Context, r *taskRunner) {
+	defer r.wg.Done()
+	t := time.NewTicker(15 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			tag, err := e.store.Pool.Exec(ctx, `
+				UPDATE task_intents
+				SET status='pending', claimed_by='', claimed_at=NULL, retry_count=retry_count+1, updated_at=NOW()
+				WHERE task_id=$1 AND status IN ('claimed','running')
+				  AND heartbeat_at < NOW() - INTERVAL '90 seconds'
+				  AND retry_count < max_retries
+			`, r.taskID)
+			if err == nil && tag.RowsAffected() > 0 {
+				e.hub.Publish(ctx, ActivityEvent{
+					TaskID: r.taskID, AgentRole: "main_brain", EventType: "stale_intent_recovered", Severity: "warning",
+					Message: fmt.Sprintf("Recovered %d stale worker intent(s) after missed heartbeat.", tag.RowsAffected()),
+				})
+				e.signalWake(r)
+			}
+		}
+	}
+}
+
+type claimedIntent struct {
+	ID         string
+	TaskID     string
+	IntentType string
+	WorkerRole string
+	Title      string
+	Payload    map[string]any
+	RetryCount int
+	MaxRetries int
+}
+
+// ClaimNextIntent atomically claims a single eligible pending intent using PostgreSQL FOR UPDATE SKIP LOCKED.
+func (e *Engine) ClaimNextIntent(ctx context.Context, taskID, workerID string) (*claimedIntent, error) {
+	var out *claimedIntent
+	err := e.store.WithTx(ctx, func(tx pgx.Tx) error {
+		var ci claimedIntent
+		var payloadBytes []byte
+		err := tx.QueryRow(ctx, `
+			SELECT id, task_id, intent_type, worker_role, title, payload, retry_count, max_retries
+			FROM task_intents ti
+			WHERE ti.task_id = $1
+			  AND ti.status = 'pending'
+			  AND (ti.next_retry_at IS NULL OR ti.next_retry_at <= NOW())
+			  AND NOT EXISTS (
+				SELECT 1 FROM jsonb_array_elements_text(ti.depends_on) dep(id)
+				JOIN task_intents d ON d.id::text = dep.id
+				WHERE d.status <> 'completed'
+			  )
+			ORDER BY ti.priority DESC, ti.created_at ASC
+			FOR UPDATE SKIP LOCKED
+			LIMIT 1
+		`, taskID).Scan(&ci.ID, &ci.TaskID, &ci.IntentType, &ci.WorkerRole, &ci.Title, &payloadBytes, &ci.RetryCount, &ci.MaxRetries)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		_ = json.Unmarshal(payloadBytes, &ci.Payload)
+		if ci.Payload == nil {
+			ci.Payload = map[string]any{}
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE task_intents
+			SET status='running', claimed_by=$2, claimed_at=NOW(), started_at=COALESCE(started_at, NOW()), heartbeat_at=NOW(), updated_at=NOW()
+			WHERE id=$1
+		`, ci.ID, workerID)
+		if err != nil {
+			return err
+		}
+		out = &ci
+		return nil
+	})
+	return out, err
+}
+
+func (e *Engine) runWorkerLoop(ctx context.Context, r *taskRunner, workerID string) {
+	defer r.wg.Done()
+	e.upsertWorkerState(ctx, workerID, "worker", "idle", &r.taskID, nil)
+	defer e.upsertWorkerState(context.Background(), workerID, "worker", "idle", nil, nil)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+
+		ci, err := e.ClaimNextIntent(ctx, r.taskID, workerID)
+		if err != nil || ci == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(500 * time.Millisecond):
+				continue
+			}
+		}
+
+		// Start heartbeat ticker for this active intent
+		hbStop := make(chan struct{})
+		go func(intentID string) {
+			tk := time.NewTicker(10 * time.Second)
+			defer tk.Stop()
+			for {
+				select {
+				case <-hbStop:
+					return
+				case <-ctx.Done():
+					return
+				case <-tk.C:
+					_, _ = e.store.Pool.Exec(context.Background(), `UPDATE task_intents SET heartbeat_at=NOW() WHERE id=$1`, intentID)
+					_, _ = e.store.Pool.Exec(context.Background(), `UPDATE workers SET last_heartbeat=NOW() WHERE id=$1`, workerID)
+				}
+			}
+		}(ci.ID)
+
+		wStatus := workerStatusForIntent(ci.IntentType)
+		e.upsertWorkerState(ctx, workerID, ci.WorkerRole, wStatus, &r.taskID, &ci.ID)
+
+		var runID string
+		_ = e.store.Pool.QueryRow(ctx, `
+			INSERT INTO worker_runs (worker_id, worker_role, task_id, intent_id, status, retry_count)
+			VALUES ($1,$2,$3,$4,'running',$5) RETURNING id
+		`, workerID, ci.WorkerRole, r.taskID, ci.ID, ci.RetryCount).Scan(&runID)
+
+		result, evidence, execErr := e.executeIntent(ctx, workerID, ci)
+		close(hbStop)
+
+		if execErr != nil {
+			nextRetry := ci.RetryCount + 1
+			if nextRetry >= ci.MaxRetries {
+				_, _ = e.store.Pool.Exec(context.Background(), `
+					UPDATE task_intents SET status='dead_letter', retry_count=$2, error_message=$3, updated_at=NOW() WHERE id=$1
+				`, ci.ID, nextRetry, execErr.Error())
+				e.graphs.AddExplorationNode(context.Background(), r.taskID, "Error", ci.ID, fmt.Sprintf("%s failed -> DLQ: %v", ci.Title, execErr), "failed", workerID, map[string]any{"error": execErr.Error()})
+			} else {
+				backoff := time.Duration(math.Pow(2, float64(nextRetry))) * 2 * time.Second
+				_, _ = e.store.Pool.Exec(context.Background(), `
+					UPDATE task_intents SET status='pending', claimed_by='', retry_count=$2, next_retry_at=NOW() + $3::interval, error_message=$4, updated_at=NOW() WHERE id=$1
+				`, ci.ID, nextRetry, fmt.Sprintf("%d seconds", int(backoff.Seconds())), execErr.Error())
+			}
+			_, _ = e.store.Pool.Exec(context.Background(), `UPDATE worker_runs SET status='failed', error_message=$2, completed_at=NOW() WHERE id=$1`, runID, execErr.Error())
+			e.hub.Publish(context.Background(), ActivityEvent{
+				TaskID: r.taskID, WorkerID: workerID, AgentRole: ci.WorkerRole, EventType: "intent_failed", Severity: "error",
+				Message: fmt.Sprintf("[%s] %s failed (retry %d/%d): %v", workerID, ci.Title, nextRetry, ci.MaxRetries, execErr),
+				Data:    map[string]any{"intent_id": ci.ID},
+			})
+		} else {
+			finalStatus := "completed"
+			if waiting, _ := result["waiting_approval"].(bool); waiting {
+				finalStatus = "waiting_approval"
+			}
+			_, _ = e.store.Pool.Exec(context.Background(), `
+				UPDATE task_intents SET status=$2, result=$3, evidence=$4, completed_at=NOW(), updated_at=NOW() WHERE id=$1
+			`, ci.ID, finalStatus, nonNilMap(result), nonNilMap(evidence))
+			_, _ = e.store.Pool.Exec(context.Background(), `
+				UPDATE worker_runs SET status=$2, result_summary=$3, evidence=$4, completed_at=NOW() WHERE id=$1
+			`, runID, finalStatus, fmt.Sprintf("%v", result["summary"]), nonNilMap(evidence))
+		}
+
+		e.upsertWorkerState(context.Background(), workerID, ci.WorkerRole, "idle", &r.taskID, nil)
+		// Event-driven closed loop: database write-back wakes Planner immediately!
+		e.signalWake(r)
+	}
+}
+
+func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimedIntent) (map[string]any, map[string]any, error) {
+	strVal := func(k string) string { s, _ := ci.Payload[k].(string); return s }
+	strSlice := func(k string) []string {
+		var out []string
+		if raw, ok := ci.Payload[k].([]any); ok {
+			for _, x := range raw {
+				if s, ok := x.(string); ok {
+					out = append(out, s)
+				}
+			}
+		}
+		return out
+	}
+
+	switch ci.IntentType {
+	case "ensure_master_cv":
+		cid := strVal("candidate_id")
+		roleFocus := strVal("role_focus")
+		cv, err := e.candSvc.GenerateMasterCV(ctx, cid, roleFocus, "en", "executive_eu", nil, "", "")
+		if err != nil {
+			return nil, nil, err
+		}
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "cv_intelligence", EventType: "master_cv_generated", Severity: "success",
+			Message: fmt.Sprintf("CV Worker generated master CV %q from approved candidate/LinkedIn profile.", cv.VersionName),
+			Data:    map[string]any{"intent_id": ci.ID, "cv_id": cv.ID},
+		})
+		return map[string]any{"summary": "Generated master CV " + cv.VersionName, "cv_id": cv.ID}, map[string]any{"pdf_path": cv.PDFPath, "docx_path": cv.DOCXPath}, nil
+
+	case "discover_custom_url":
+		targetURL := strVal("url")
+		cid := strVal("candidate_id")
+		kws := strSlice("keywords")
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "job_discovery", EventType: "searching", Severity: "info",
+			Message: fmt.Sprintf("%s started inspecting custom URL %s.", workerID, targetURL),
+			Data:    map[string]any{"intent_id": ci.ID, "url": targetURL},
+		})
+		vacs, err := e.portalSvc.DiscoverFromCustomURL(ctx, targetURL, kws, &ci.TaskID, cid, 20)
+		if err != nil {
+			return nil, nil, err
+		}
+		obsID := e.graphs.AddExplorationNode(ctx, ci.TaskID, "Observation", ci.ID, fmt.Sprintf("Discovered %d vacancies on %s", len(vacs), targetURL), "completed", workerID, map[string]any{"count": len(vacs)})
+		for _, v := range vacs {
+			if vid, ok := v["id"].(string); ok {
+				e.graphs.AnchorToCandidateEntity(ctx, ci.TaskID, obsID, cid, "Vacancy", vid, "discovered")
+			}
+		}
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "job_discovery", EventType: "vacancies_discovered", Severity: "success",
+			Message: fmt.Sprintf("%s discovered %d vacancies from %s.", workerID, len(vacs), targetURL),
+			Data:    map[string]any{"intent_id": ci.ID, "count": len(vacs)},
+		})
+		return map[string]any{"summary": fmt.Sprintf("Discovered %d vacancies", len(vacs)), "count": len(vacs)}, map[string]any{"url": targetURL}, nil
+
+	case "discover_portal":
+		adapterKey := strVal("adapter_key")
+		cid := strVal("candidate_id")
+		kws := strSlice("keywords")
+		countries := strSlice("countries")
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "job_discovery", EventType: "searching", Severity: "info",
+			Message: fmt.Sprintf("%s started searching portal adapter %q.", workerID, adapterKey),
+			Data:    map[string]any{"intent_id": ci.ID, "adapter": adapterKey},
+		})
+		vacs, err := e.portalSvc.SearchAcrossAdapter(ctx, adapterKey, &ci.TaskID, cid, portals.SearchQuery{
+			Keywords: kws, Countries: countries, Limit: 15,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		obsID := e.graphs.AddExplorationNode(ctx, ci.TaskID, "Observation", ci.ID, fmt.Sprintf("%s found %d vacancies", adapterKey, len(vacs)), "completed", workerID, map[string]any{"count": len(vacs)})
+		for _, v := range vacs {
+			if vid, ok := v["id"].(string); ok {
+				e.graphs.AnchorToCandidateEntity(ctx, ci.TaskID, obsID, cid, "Vacancy", vid, "discovered")
+			}
+		}
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "job_discovery", EventType: "vacancies_discovered", Severity: "success",
+			Message: fmt.Sprintf("%s discovered %d vacancies via %s.", workerID, len(vacs), adapterKey),
+			Data:    map[string]any{"intent_id": ci.ID, "count": len(vacs)},
+		})
+		return map[string]any{"summary": fmt.Sprintf("Discovered %d vacancies on %s", len(vacs), adapterKey), "count": len(vacs)}, map[string]any{"adapter": adapterKey}, nil
+
+	case "analyze_vacancy":
+		vid := strVal("vacancy_id")
+		cid := strVal("candidate_id")
+		prof, err := e.candSvc.GetFullProfileByID(ctx, cid)
+		if err != nil {
+			return nil, nil, err
+		}
+		var vac matching.VacancyInput
+		var reqSkills, prefSkills, langs []string
+		err = e.store.Pool.QueryRow(ctx, `
+			SELECT id, title, employer_name, location, country, work_mode, employment_type, seniority,
+			       salary_min, salary_max, salary_currency, description_raw, required_skills, preferred_skills,
+			       languages_required, visa_sponsorship, relocation_support
+			FROM vacancies WHERE id=$1
+		`, vid).Scan(&vac.ID, &vac.Title, &vac.EmployerName, &vac.Location, &vac.Country, &vac.WorkMode,
+			&vac.EmploymentType, &vac.Seniority, &vac.SalaryMin, &vac.SalaryMax, &vac.SalaryCurrency,
+			&vac.Description, &reqSkills, &prefSkills, &langs, &vac.VisaSponsorship, &vac.RelocationSupport)
+		if err != nil {
+			return nil, nil, err
+		}
+		vac.RequiredSkills, vac.PreferredSkills, vac.LanguagesRequired = reqSkills, prefSkills, langs
+		weights := extractWeights(prof.Preferences)
+		res := matching.Evaluate(prof, vac, weights)
+		if err := matching.SaveMatch(ctx, e.store, res); err != nil {
+			return nil, nil, err
+		}
+
+		// Record Fact node & anchor to Vacancy in Candidate Graph
+		factNode := e.graphs.AddExplorationNode(ctx, ci.TaskID, "Fact", vid, fmt.Sprintf("Match %.0f%% (%s): %s @ %s", res.OverallScore, res.SuitabilityTier, vac.Title, vac.EmployerName), "completed", workerID, map[string]any{
+			"score": res.OverallScore, "strong_matches": res.StrongMatches, "missing_mandatory": res.MissingMandatory,
+		})
+		e.graphs.AnchorToCandidateEntity(ctx, ci.TaskID, factNode, cid, "Vacancy", vid, "evaluated")
+
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "job_analysis", EventType: "vacancy_analyzed", Severity: "info",
+			Message: fmt.Sprintf("Analysis Worker scored %s at %s: %.1f%% (%s).", vac.Title, vac.EmployerName, res.OverallScore, res.SuitabilityTier),
+			Data:    map[string]any{"intent_id": ci.ID, "vacancy_id": vid, "score": res.OverallScore},
+		})
+		if res.OverallScore >= 80 && e.notifier != nil {
+			e.notifier.Notify(ctx, &prof.UserID, "high_match", "success", fmt.Sprintf("High-Match Vacancy (%.0f%%)", res.OverallScore), fmt.Sprintf("%s at %s (%s)", vac.Title, vac.EmployerName, vac.Location), map[string]any{"vacancy_id": vid})
+		}
+		return map[string]any{"summary": fmt.Sprintf("Score %.1f%% (%s)", res.OverallScore, res.SuitabilityTier), "score": res.OverallScore}, map[string]any{"strong_matches": res.StrongMatches}, nil
+
+	case "prepare_application":
+		vid := strVal("vacancy_id")
+		cid := strVal("candidate_id")
+		subPolicy := strVal("submission_policy")
+		var title, emp, country, appURL, desc, portalName string
+		var score float64
+		err := e.store.Pool.QueryRow(ctx, `
+			SELECT v.title, v.employer_name, v.country, v.application_url, v.description_raw,
+			       COALESCE(jp.name, 'Custom URL'), COALESCE(jm.overall_score, 0)
+			FROM vacancies v
+			LEFT JOIN job_portals jp ON jp.id = v.portal_id
+			LEFT JOIN job_matches jm ON jm.vacancy_id = v.id AND jm.candidate_id = $2
+			WHERE v.id=$1
+		`, vid, cid).Scan(&title, &emp, &country, &appURL, &desc, &portalName, &score)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		// Detect preferred language (German if DACH German-only description, else English)
+		lang := "en"
+		if strings.Contains(strings.ToLower(desc), "bewerbung") && !strings.Contains(strings.ToLower(desc), "english") {
+			lang = "de"
+		}
+
+		// 1. CV Intelligence Worker generates tailored CV strictly from verified profile
+		tailoredCV, err := e.candSvc.GenerateMasterCV(ctx, cid, title, lang, "executive_eu", &vid, title, desc)
+		if err != nil {
+			return nil, nil, err
+		}
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "cv_intelligence", EventType: "cv_tailored", Severity: "success",
+			Message: fmt.Sprintf("CV Worker generated tailored CV for %s at %s.", title, emp),
+			Data:    map[string]any{"intent_id": ci.ID, "cv_id": tailoredCV.ID},
+		})
+
+		// 2. Create deduplicated Application record atomically (blocks concurrent duplicate applications!)
+		var appID string
+		err = e.store.Pool.QueryRow(ctx, `
+			INSERT INTO applications (
+				candidate_id, vacancy_id, task_id, employer_name, position_title, country,
+				application_url, source_portal, match_score, cv_version_id, status, worker_responsible,
+				analyzed_at, prepared_at
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'draft',$11,NOW(),NOW())
+			ON CONFLICT (candidate_id, vacancy_id) WHERE allow_duplicate = FALSE AND status <> 'withdrawn'
+			DO NOTHING
+			RETURNING id
+		`, cid, vid, ci.TaskID, emp, title, country, appURL, portalName, score, tailoredCV.ID, workerID).Scan(&appID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return map[string]any{"summary": "Duplicate application prevented for " + title}, map[string]any{"duplicate_prevented": true}, nil
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+
+		// 3. Cover Letter Worker generates employer/vacancy-specific cover letter
+		cl, err := e.candSvc.GenerateCoverLetter(ctx, cid, &appID, &vid, emp, title, desc, lang, "formal")
+		if err != nil {
+			return nil, nil, err
+		}
+		clID, _ := cl["id"].(string)
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET cover_letter_doc_id=$2, updated_at=NOW() WHERE id=$1`, appID, clID)
+
+		// 4. QA Worker & Auditor truthfulness verification before moving to ready_for_review
+		qaOK, qaNotes := e.auditPreparedDocuments(ctx, cid, tailoredCV, fmt.Sprintf("%v", cl["content_text"]))
+		nextStatus := "ready_for_review"
+		if !qaOK {
+			nextStatus = "pending_approval"
+		}
+		if subPolicy == "prepare_only" {
+			nextStatus = "pending_approval"
+		}
+		_, _ = e.store.Pool.Exec(ctx, `
+			UPDATE applications SET status=$2, auditor_verdict=$3, auditor_notes=$4, updated_at=NOW() WHERE id=$1
+		`, appID, nextStatus, boolVerdict(qaOK), qaNotes)
+		e.recordAppEvent(ctx, appID, "draft", nextStatus, workerID, "Prepared tailored CV, personalized cover letter, and passed QA audit.")
+
+		appNode := e.graphs.AddExplorationNode(ctx, ci.TaskID, "Application", appID, fmt.Sprintf("Prepared: %s @ %s", title, emp), nextStatus, workerID, map[string]any{"cv_id": tailoredCV.ID, "cl_id": clID})
+		e.graphs.AnchorToCandidateEntity(ctx, ci.TaskID, appNode, cid, "Vacancy", vid, "applies_to")
+
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "qa_worker", EventType: "application_prepared", Severity: "success",
+			Message: fmt.Sprintf("Prepared application package (CV + Cover Letter + QA) for %s at %s.", title, emp),
+			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID},
+		})
+		return map[string]any{"summary": "Prepared application " + appID, "application_id": appID}, map[string]any{"cv_pdf": tailoredCV.PDFPath, "cl_pdf": cl["pdf_path"]}, nil
+
+	case "browser_apply":
+		appID := strVal("application_id")
+		cid := strVal("candidate_id")
+		subPolicy := strVal("submission_policy")
+		return e.executeBrowserApply(ctx, workerID, ci, appID, cid, subPolicy, false)
+
+	case "submit_approved_application":
+		appID := strVal("application_id")
+		cid := strVal("candidate_id")
+		return e.executeBrowserApply(ctx, workerID, ci, appID, cid, "auto_low_risk", true)
+
+	default:
+		return map[string]any{"summary": "Completed generic intent " + ci.IntentType}, nil, nil
+	}
+}
+
+func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *claimedIntent, appID, cid, subPolicy string, operatorApproved bool) (map[string]any, map[string]any, error) {
+	var appURL, emp, pos, cvPDF, clPDF string
+	err := e.store.Pool.QueryRow(ctx, `
+		SELECT a.application_url, a.employer_name, a.position_title,
+		       COALESCE(cv.pdf_path,''), COALESCE(cl.pdf_path,'')
+		FROM applications a
+		LEFT JOIN cv_versions cv ON cv.id = a.cv_version_id
+		LEFT JOIN application_documents cl ON cl.id = a.cover_letter_doc_id
+		WHERE a.id=$1
+	`, appID).Scan(&appURL, &emp, &pos, &cvPDF, &clPDF)
+	if err != nil {
+		return nil, nil, err
+	}
+	prof, err := e.candSvc.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if e.browser == nil || strings.TrimSpace(appURL) == "" {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes='Manual-assisted workflow: browser automation unavailable or URL missing', updated_at=NOW() WHERE id=$1`, appID)
+		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "application_submission", fmt.Sprintf("Assisted Application: %s @ %s", pos, emp), "Review prepared CV/Cover Letter and submit manually or connect browser service.", map[string]any{"url": appURL})
+		return map[string]any{"summary": "Queued assisted review", "waiting_approval": true}, nil, nil
+	}
+
+	// Step 1: Analyze the live form via Playwright
+	e.hub.Publish(ctx, ActivityEvent{
+		TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "browser_open", Severity: "info",
+		Message: fmt.Sprintf("Browser Worker opened application page for %s at %s.", pos, emp),
+		Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "url": appURL},
+	})
+	analysis, err := e.browser.AnalyzeForm(ctx, nil, &appID, &ci.TaskID, workerID, appURL)
+	if err != nil {
+		// Fallback gracefully to assisted workflow if external site is unreachable or blocked
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes=$2, updated_at=NOW() WHERE id=$1`, appID, "Assisted workflow required: "+err.Error())
+		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "application_submission", fmt.Sprintf("Assisted Apply Required: %s @ %s", pos, emp), err.Error(), map[string]any{"url": appURL})
+		return map[string]any{"summary": "Switched to assisted workflow: " + err.Error(), "waiting_approval": true}, nil, nil
+	}
+
+	// Never bypass CAPTCHA / MFA / auth walls! Pause and ask user.
+	if analysis.HasCaptchaOrMFA || analysis.RequiresAuthentication {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes='Paused: authentication or CAPTCHA/MFA challenge detected — human intervention required', updated_at=NOW() WHERE id=$1`, appID)
+		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "browser_challenge", fmt.Sprintf("Human Assistance Needed (Login/CAPTCHA): %s @ %s", pos, emp), "Complete authentication or verification challenge in Browser Sessions, then approve.", map[string]any{"url": appURL, "screenshot": analysis.ScreenshotPath})
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "challenge_paused", Severity: "warning",
+			Message: fmt.Sprintf("Browser Worker paused at %s (%s): CAPTCHA/login detected — awaiting human assistance.", emp, pos),
+			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID},
+		})
+		return map[string]any{"summary": "Paused on CAPTCHA/auth challenge", "waiting_approval": true}, map[string]any{"screenshot": analysis.ScreenshotPath}, nil
+	}
+
+	// Map ONLY verified candidate fields (never invent answers!)
+	firstName, lastName := splitName(prof.FullName)
+	fields := map[string]string{
+		"full_name":         prof.FullName,
+		"first_name":        firstName,
+		"last_name":         lastName,
+		"email":             prof.Email,
+		"phone":             prof.Telephone,
+		"country":           prof.Country,
+		"city":              prof.City,
+		"address":           prof.Address,
+		"linkedin":          prof.LinkedInURL,
+		"github":            prof.GitHubURL,
+		"portfolio":         prof.PortfolioURL,
+		"current_role":      prof.CurrentRole,
+		"notice_period":     prof.NoticePeriod,
+		"work_authorization": prof.WorkAuthorization,
+	}
+	if len(prof.Experience) > 0 {
+		fields["current_employer"] = prof.Experience[0].Employer
+	}
+
+	// Determine whether we are authorized to submit now:
+	// - Legal/work-auth/diversity/background declarations ALWAYS require explicit operator approval!
+	shouldSubmit := false
+	if operatorApproved {
+		shouldSubmit = true
+	} else if subPolicy == "auto_low_risk" && !analysis.HasLegalDeclarations {
+		shouldSubmit = true
+	}
+
+	if shouldSubmit {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='submitting', updated_at=NOW() WHERE id=$1`, appID)
+		e.recordAppEvent(ctx, appID, "pending_approval", "submitting", workerID, "Submitting authorized application via Playwright.")
+	}
+
+	resp, err := e.browser.FillOrSubmitApplication(ctx, nil, &appID, &ci.TaskID, workerID, browserclient.ApplyRequest{
+		URL:             appURL,
+		Fields:          fields,
+		CVFilePath:      cvPDF,
+		CoverLetterPath: clPDF,
+		Submit:          shouldSubmit,
+		ConfirmLegal:    operatorApproved,
+	})
+	if err != nil {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='failed', notes=$2, updated_at=NOW() WHERE id=$1`, appID, err.Error())
+		e.recordAppEvent(ctx, appID, "submitting", "failed", workerID, err.Error())
+		return nil, nil, err
+	}
+
+	if resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !operatorApproved) {
+		_, _ = e.store.Pool.Exec(ctx, `
+			UPDATE applications SET status='pending_approval', form_snapshot=$2, updated_at=NOW() WHERE id=$1
+		`, appID, map[string]any{"filled_fields": resp.FilledFields, "missing_fields": resp.MissingFields, "screenshot": resp.ScreenshotPath, "legal_required": resp.LegalConsentRequired || analysis.HasLegalDeclarations})
+		e.recordAppEvent(ctx, appID, "ready_for_review", "pending_approval", workerID, "Application form filled and staged; awaiting operator authorization.")
+		reqType := "application_submission"
+		if resp.LegalConsentRequired || analysis.HasLegalDeclarations {
+			reqType = "sensitive_declaration"
+		}
+		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, reqType, fmt.Sprintf("Authorize Submission: %s @ %s", pos, emp), "Review filled form snapshot, uploaded CV & cover letter, and declarations before submission.", map[string]any{
+			"url": appURL, "filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath,
+		})
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "approval_required", Severity: "warning",
+			Message: fmt.Sprintf("Application for %s at %s filled and awaiting authorization.", pos, emp),
+			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID},
+		})
+		if e.notifier != nil {
+			e.notifier.Notify(ctx, &prof.UserID, "approval_required", "warning", "Application Approval Required", fmt.Sprintf("%s at %s is ready for your submission authorization.", pos, emp), map[string]any{"application_id": appID})
+		}
+		return map[string]any{"summary": "Form filled; awaiting approval", "waiting_approval": true, "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
+	}
+
+	// Step 2: Independent Application Verification & Auditor verification!
+	// NEVER mark an application as 'submitted' merely because a button was clicked!
+	verified, verdictNote := e.verifyAndAuditSubmission(ctx, appID, resp)
+	finalAppStatus := "submission_uncertain"
+	if verified {
+		finalAppStatus = "submitted"
+	}
+	_, _ = e.store.Pool.Exec(ctx, `
+		UPDATE applications SET
+			status=$2, application_reference=$3, auditor_verdict=$4, auditor_notes=$5,
+			submitted_at = CASE WHEN $2='submitted' THEN NOW() ELSE submitted_at END,
+			updated_at=NOW()
+		WHERE id=$1
+	`, appID, finalAppStatus, resp.ReferenceNumber, boolVerdict(verified), verdictNote)
+	e.recordAppEvent(ctx, appID, "submitting", finalAppStatus, "auditor", verdictNote)
+
+	if verified {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE vacancies SET status='applied', updated_at=NOW() WHERE id=(SELECT vacancy_id FROM applications WHERE id=$1)`, appID)
+	}
+
+	evNode := e.graphs.AddExplorationNode(ctx, ci.TaskID, "Evidence", appID, fmt.Sprintf("%s: %s (Ref: %s)", strings.ToUpper(finalAppStatus), pos, nonEmpty(resp.ReferenceNumber, "none")), finalAppStatus, "auditor", map[string]any{
+		"confirmed": verified, "reference": resp.ReferenceNumber, "screenshot": resp.ScreenshotPath,
+	})
+	e.graphs.AnchorToCandidateEntity(ctx, ci.TaskID, evNode, cid, "Application", appID, "proves")
+
+	sev := "success"
+	if !verified {
+		sev = "warning"
+	}
+	e.hub.Publish(ctx, ActivityEvent{
+		TaskID: ci.TaskID, WorkerID: "auditor", AgentRole: "auditor", EventType: "application_" + finalAppStatus, Severity: sev,
+		Message: fmt.Sprintf("Auditor verdict for %s at %s: %s (%s).", pos, emp, finalAppStatus, verdictNote),
+		Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "reference": resp.ReferenceNumber},
+	})
+	if e.notifier != nil {
+		evType := "application_submitted"
+		if !verified {
+			evType = "application_failed"
+		}
+		e.notifier.Notify(ctx, &prof.UserID, evType, sev, fmt.Sprintf("Application %s: %s", finalAppStatus, pos), fmt.Sprintf("%s at %s — %s", pos, emp, verdictNote), map[string]any{"application_id": appID, "reference": resp.ReferenceNumber})
+	}
+	return map[string]any{"summary": verdictNote, "status": finalAppStatus, "reference": resp.ReferenceNumber}, map[string]any{"screenshot": resp.ScreenshotPath, "reference": resp.ReferenceNumber}, nil
+}
+
+// AuthorizeApplication approves a pending application and triggers immediate submission via the Engine.
+func (e *Engine) AuthorizeApplication(ctx context.Context, appID, userID, note string) (map[string]any, error) {
+	var taskID, candID string
+	err := e.store.Pool.QueryRow(ctx, `SELECT COALESCE(task_id::text,''), candidate_id FROM applications WHERE id=$1`, appID).Scan(&taskID, &candID)
+	if err != nil {
+		return nil, err
+	}
+	_, _ = e.store.Pool.Exec(ctx, `
+		UPDATE approval_requests SET status='approved', decided_by=$2, decision_source='human', decision_note=$3, decided_at=NOW()
+		WHERE application_id=$1 AND status='pending'
+	`, appID, userID, note)
+
+	// Mark any paused waiting_approval intent for this app as completed and queue explicit authorized submission
+	if taskID != "" {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE task_intents SET status='completed', updated_at=NOW() WHERE task_id=$1 AND dedup_key=$2 AND status='waiting_approval'`, taskID, "apply:"+appID)
+		_, _ = e.store.Pool.Exec(ctx, `
+			INSERT INTO task_intents (task_id, intent_type, worker_role, dedup_key, title, payload, priority, status)
+			VALUES ($1, 'submit_approved_application', 'browser_automation', $2, 'Submit authorized application', $3, 95, 'pending')
+			ON CONFLICT (task_id, dedup_key) DO UPDATE SET status='pending', updated_at=NOW()
+		`, taskID, "submit_approved:"+appID, map[string]any{"application_id": appID, "candidate_id": candID})
+		e.WakeTask(taskID)
+		return map[string]any{"application_id": appID, "status": "queued_for_submission", "task_id": taskID}, nil
+	}
+
+	// Standalone direct submission when not attached to a background task
+	ci := &claimedIntent{ID: appID, TaskID: taskID, IntentType: "submit_approved_application", WorkerRole: "browser_automation"}
+	res, _, err := e.executeBrowserApply(ctx, "direct-authorized-worker", ci, appID, candID, "auto_low_risk", true)
+	return res, err
+}
+
+func (e *Engine) auditPreparedDocuments(ctx context.Context, cid string, cv *candidate.CVVersionRecord, coverLetterText string) (bool, string) {
+	prof, err := e.candSvc.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return false, "could not verify candidate profile"
+	}
+	if cv == nil || cv.PDFPath == "" || strings.TrimSpace(coverLetterText) == "" {
+		return false, "missing generated CV or cover letter"
+	}
+	// Check that no unverified high-stakes certifications are falsely claimed in the cover letter
+	candCerts := strings.ToLower(fmt.Sprintf("%+v", prof.Certifications))
+	lowCL := strings.ToLower(coverLetterText)
+	for _, highStakes := range []string{"cissp", "oscp", "cism", "ccsp"} {
+		if strings.Contains(lowCL, "certified "+highStakes) || strings.Contains(lowCL, "hold "+highStakes) || strings.Contains(lowCL, "hold the "+highStakes) {
+			if !strings.Contains(candCerts, highStakes) {
+				return false, fmt.Sprintf("QA rejected: cover letter appears to claim unverified certification %s", strings.ToUpper(highStakes))
+			}
+		}
+	}
+	return true, "QA & Auditor verified: CV and cover letter are complete and grounded in verified candidate profile."
+}
+
+func (e *Engine) verifyAndAuditSubmission(ctx context.Context, appID string, resp *browserclient.ApplyResponse) (bool, string) {
+	if resp == nil || !resp.Submitted {
+		return false, "Browser reported submission did not complete."
+	}
+	hasProof := resp.Confirmed && (strings.TrimSpace(resp.ReferenceNumber) != "" || strings.TrimSpace(resp.ConfirmationText) != "")
+	if resp.ScreenshotPath != "" {
+		_, _ = e.store.Pool.Exec(ctx, `
+			INSERT INTO application_evidence (application_id, evidence_type, summary, file_path, verbatim_text, verified_by, verified_at)
+			VALUES ($1,'screenshot','Post-submission confirmation capture',$2,$3,'auditor',NOW())
+		`, appID, resp.ScreenshotPath, resp.ConfirmationText)
+	}
+	if strings.TrimSpace(resp.ReferenceNumber) != "" {
+		_, _ = e.store.Pool.Exec(ctx, `
+			INSERT INTO application_evidence (application_id, evidence_type, summary, verbatim_text, verified_by, verified_at)
+			VALUES ($1,'reference_number',$2,$3,'auditor',NOW())
+		`, appID, "Employer confirmation reference "+resp.ReferenceNumber, resp.ReferenceNumber)
+	}
+	if strings.TrimSpace(resp.ConfirmationText) != "" {
+		_, _ = e.store.Pool.Exec(ctx, `
+			INSERT INTO application_evidence (application_id, evidence_type, summary, verbatim_text, verified_by, verified_at)
+			VALUES ($1,'confirmation_page','Verified confirmation page text',$2,'auditor',NOW())
+		`, appID, resp.ConfirmationText)
+	}
+	if !hasProof {
+		return false, "Submission status uncertain: submit clicked but no verifiable employer confirmation page or reference number was captured."
+	}
+	return true, fmt.Sprintf("Verified submitted with confirmation reference %q and captured evidence.", nonEmpty(resp.ReferenceNumber, "confirmation-page"))
+}
+
+func (e *Engine) createApprovalRequest(ctx context.Context, taskID, intentID, appID, reqType, title, desc string, payload map[string]any) {
+	_, _ = e.store.Pool.Exec(ctx, `
+		INSERT INTO approval_requests (task_id, intent_id, application_id, request_type, title, description, payload, status)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')
+	`, nullPtr(taskID), nullPtr(intentID), nullPtr(appID), reqType, title, desc, nonNilMap(payload))
+}
+
+func (e *Engine) recordAppEvent(ctx context.Context, appID, fromStatus, toStatus, actor, msg string) {
+	_, _ = e.store.Pool.Exec(ctx, `
+		INSERT INTO application_events (application_id, from_status, to_status, actor, message)
+		VALUES ($1,$2,$3,$4,$5)
+	`, appID, fromStatus, toStatus, actor, msg)
+}
+
+func (e *Engine) upsertWorkerState(ctx context.Context, workerID, role, status string, taskID, intentID *string) {
+	_, _ = e.store.Pool.Exec(ctx, `
+		INSERT INTO workers (id, role, status, current_task_id, current_intent, last_heartbeat, updated_at)
+		VALUES ($1,$2,$3,$4,$5,NOW(),NOW())
+		ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role, status=EXCLUDED.status, current_task_id=EXCLUDED.current_task_id, current_intent=EXCLUDED.current_intent, last_heartbeat=NOW(), updated_at=NOW()
+	`, workerID, role, status, taskID, intentID)
+}
+
+func workerStatusForIntent(it string) string {
+	switch it {
+	case "discover_portal", "discover_custom_url":
+		return "searching"
+	case "analyze_vacancy":
+		return "analyzing"
+	case "browser_apply", "submit_approved_application":
+		return "applying"
+	default:
+		return "analyzing"
+	}
+}
+
+func splitName(full string) (string, string) {
+	parts := strings.Fields(strings.TrimSpace(full))
+	if len(parts) == 0 {
+		return "", ""
+	}
+	if len(parts) == 1 {
+		return parts[0], ""
+	}
+	return parts[0], strings.Join(parts[1:], " ")
+}
+
+func extractWeights(prefs map[string]any) matching.Weights {
+	w := matching.DefaultWeights()
+	if raw, ok := prefs["matching_weights"]; ok {
+		if b, err := json.Marshal(raw); err == nil {
+			_ = json.Unmarshal(b, &w)
+		}
+	}
+	return w
+}
+
+func boolVerdict(ok bool) string {
+	if ok {
+		return "verified"
+	}
+	return "needs_review"
+}

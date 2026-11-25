@@ -1,0 +1,940 @@
+package portals
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/matching"
+	"github.com/jobtex-finder/backend/internal/security"
+)
+
+// SearchQuery parameterizes a portal vacancy search.
+type SearchQuery struct {
+	Keywords  []string `json:"keywords"`
+	Countries []string `json:"countries"`
+	Cities    []string `json:"cities"`
+	Remote    bool     `json:"remote"`
+	CustomURL string   `json:"custom_url"`
+	Limit     int      `json:"limit"`
+}
+
+// DiscoveredVacancy represents a normalized vacancy extracted from a live API or browser workflow.
+type DiscoveredVacancy struct {
+	ExternalID        string   `json:"external_id"`
+	Title             string   `json:"title"`
+	EmployerName      string   `json:"employer_name"`
+	Location          string   `json:"location"`
+	Country           string   `json:"country"`
+	WorkMode          string   `json:"work_mode"`
+	EmploymentType    string   `json:"employment_type"`
+	Seniority         string   `json:"seniority"`
+	SalaryMin         *int     `json:"salary_min,omitempty"`
+	SalaryMax         *int     `json:"salary_max,omitempty"`
+	SalaryCurrency    string   `json:"salary_currency"`
+	Description       string   `json:"description"`
+	RequiredSkills    []string `json:"required_skills"`
+	PreferredSkills   []string `json:"preferred_skills"`
+	LanguagesRequired []string `json:"languages_required"`
+	VisaSponsorship   *bool    `json:"visa_sponsorship,omitempty"`
+	RelocationSupport *bool    `json:"relocation_support,omitempty"`
+	ApplicationURL    string   `json:"application_url"`
+	SourceURL         string   `json:"source_url"`
+	SourcePortal      string   `json:"source_portal"`
+}
+
+// PortalAdapter defines the standard recruitment portal integration contract (Section 11).
+type PortalAdapter interface {
+	Key() string
+	DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error)
+	SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error)
+	GetJobDetails(ctx context.Context, jobURL string) (*DiscoveredVacancy, error)
+	GetApplicationURL(vac DiscoveredVacancy) string
+}
+
+// BrowserDiscoverer lets the CustomURLAdapter delegate JS-heavy websites to the Playwright microservice.
+type BrowserDiscoverer interface {
+	DiscoverVacancies(ctx context.Context, targetURL string, keywords []string, limit int) ([]DiscoveredVacancy, error)
+}
+
+// Service manages the 200+ portal directory, live adapters, custom URL discovery, and vacancy persistence/deduplication.
+type Service struct {
+	store      *db.Store
+	egress     *security.EgressGuard
+	httpClient *http.Client
+	browser    BrowserDiscoverer
+	adapters   map[string]PortalAdapter
+}
+
+func NewService(store *db.Store, egress *security.EgressGuard, browser BrowserDiscoverer) *Service {
+	hc := egress.NewHTTPClient(20 * time.Second)
+	s := &Service{
+		store:      store,
+		egress:     egress,
+		httpClient: hc,
+		browser:    browser,
+		adapters:   map[string]PortalAdapter{},
+	}
+	for _, a := range []PortalAdapter{
+		&arbeitnowAdapter{http: hc},
+		&remotiveAdapter{http: hc},
+		&remoteOKAdapter{http: hc},
+		&greenhouseAdapter{http: hc},
+		&leverAdapter{http: hc},
+		&smartRecruitersAdapter{http: hc},
+		&customURLAdapter{http: hc, egress: egress, browser: browser},
+		&mockEmployerAdapter{http: hc},
+	} {
+		s.adapters[a.Key()] = a
+	}
+	return s
+}
+
+// SearchAcrossAdapter runs a live search on the named adapter and persists deduplicated vacancies to PostgreSQL.
+func (s *Service) SearchAcrossAdapter(ctx context.Context, adapterKey string, taskID *string, candidateID string, q SearchQuery) ([]map[string]any, error) {
+	if q.Limit <= 0 {
+		q.Limit = 20
+	}
+	ad, ok := s.adapters[adapterKey]
+	if !ok {
+		ad = s.adapters["generic_browser"]
+	}
+	discovered, err := ad.SearchJobs(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return s.PersistVacancies(ctx, discovered, taskID, candidateID)
+}
+
+// DiscoverFromCustomURL implements Mode A (user-provided website URL such as stellenanzeigen.de or a mock employer site).
+func (s *Service) DiscoverFromCustomURL(ctx context.Context, targetURL string, keywords []string, taskID *string, candidateID string, limit int) ([]map[string]any, error) {
+	if _, err := s.egress.ValidateURL(ctx, targetURL); err != nil {
+		return nil, err
+	}
+	q := SearchQuery{CustomURL: targetURL, Keywords: keywords, Limit: limit}
+	// If pointing at a local mock employer JSON API or test portal, try mock/custom cleanly
+	ad := s.adapters["generic_browser"]
+	if strings.Contains(targetURL, "/mock-employer") {
+		ad = s.adapters["mock_test"]
+	}
+	vacs, err := ad.SearchJobs(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	return s.PersistVacancies(ctx, vacs, taskID, candidateID)
+}
+
+// PersistVacancies deduplicates and stores discovered vacancies, employers, requirements, and Candidate Graph nodes.
+func (s *Service) PersistVacancies(ctx context.Context, items []DiscoveredVacancy, taskID *string, candidateID string) ([]map[string]any, error) {
+	var saved []map[string]any
+	for _, v := range items {
+		if strings.TrimSpace(v.Title) == "" || strings.TrimSpace(v.EmployerName) == "" {
+			continue
+		}
+		normDesc := normalizeDesc(v.Description)
+		fp := ComputeVacancyFingerprint(v.EmployerName, v.Title, v.Location, v.ExternalID, v.ApplicationURL, normDesc)
+
+		if len(v.RequiredSkills) == 0 {
+			v.RequiredSkills, v.PreferredSkills = matching.ExtractRequirementsFromText(v.Title + "\n" + v.Description)
+		}
+		if v.WorkMode == "" {
+			v.WorkMode = inferWorkMode(v.Title + " " + v.Location + " " + v.Description)
+		}
+		if v.Country == "" {
+			v.Country = inferCountry(v.Location + " " + v.Description)
+		}
+		if v.SalaryCurrency == "" {
+			v.SalaryCurrency = "EUR"
+		}
+		if v.ApplicationURL == "" {
+			v.ApplicationURL = v.SourceURL
+		}
+
+		// Upsert employer
+		var empID string
+		normEmp := strings.ToLower(strings.TrimSpace(v.EmployerName))
+		_ = s.store.Pool.QueryRow(ctx, `
+			INSERT INTO employers (name, normalized_name) VALUES ($1,$2)
+			ON CONFLICT (normalized_name) DO UPDATE SET updated_at=NOW()
+			RETURNING id
+		`, v.EmployerName, normEmp).Scan(&empID)
+
+		// Resolve portal ID if cataloged
+		var portalID *string
+		var pid string
+		if err := s.store.Pool.QueryRow(ctx, `SELECT id FROM job_portals WHERE LOWER(name)=LOWER($1) OR adapter_key=$1 LIMIT 1`, v.SourcePortal).Scan(&pid); err == nil {
+			portalID = &pid
+		}
+
+		emb := matching.SimpleEmbedding(v.Title + " " + v.EmployerName + " " + normDesc)
+		var vacID string
+		var isNew bool
+		err := s.store.Pool.QueryRow(ctx, `
+			INSERT INTO vacancies (
+				employer_id, portal_id, task_id, external_id, dedup_fingerprint,
+				title, employer_name, location, country, work_mode, employment_type, seniority,
+				salary_min, salary_max, salary_currency, description_raw, description_norm,
+				required_skills, preferred_skills, languages_required, visa_sponsorship, relocation_support,
+				application_url, source_url, embedding
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
+			ON CONFLICT (dedup_fingerprint) DO UPDATE SET
+				updated_at = NOW(),
+				application_url = COALESCE(NULLIF(EXCLUDED.application_url,''), vacancies.application_url)
+			RETURNING id, (xmax = 0) AS inserted
+		`, nullIfEmpty(empID), portalID, taskID, v.ExternalID, fp,
+			v.Title, v.EmployerName, v.Location, v.Country, v.WorkMode, nonEmptyStr(v.EmploymentType, "full-time"), v.Seniority,
+			v.SalaryMin, v.SalaryMax, v.SalaryCurrency, v.Description, normDesc,
+			nonNilStrSlice(v.RequiredSkills), nonNilStrSlice(v.PreferredSkills), nonNilStrSlice(v.LanguagesRequired),
+			v.VisaSponsorship, v.RelocationSupport, v.ApplicationURL, v.SourceURL, emb,
+		).Scan(&vacID, &isNew)
+		if err != nil {
+			continue
+		}
+
+		if isNew {
+			for _, sk := range v.RequiredSkills {
+				_, _ = s.store.Pool.Exec(ctx, `INSERT INTO vacancy_requirements (vacancy_id, category, requirement, is_mandatory) VALUES ($1,'skill',$2,TRUE)`, vacID, sk)
+			}
+			for _, sk := range v.PreferredSkills {
+				_, _ = s.store.Pool.Exec(ctx, `INSERT INTO vacancy_requirements (vacancy_id, category, requirement, is_mandatory) VALUES ($1,'skill',$2,FALSE)`, vacID, sk)
+			}
+		}
+
+		// Sync into Candidate & Opportunity Graph
+		if candidateID != "" {
+			s.linkVacancyInGraph(ctx, candidateID, vacID, v)
+		}
+
+		saved = append(saved, map[string]any{
+			"id":              vacID,
+			"is_new":          isNew,
+			"title":           v.Title,
+			"employer_name":   v.EmployerName,
+			"location":        v.Location,
+			"country":         v.Country,
+			"work_mode":       v.WorkMode,
+			"application_url": v.ApplicationURL,
+			"source_portal":   v.SourcePortal,
+		})
+	}
+	return saved, nil
+}
+
+func (s *Service) linkVacancyInGraph(ctx context.Context, cid, vacID string, v DiscoveredVacancy) {
+	upsert := func(nt, ref, lbl string, props map[string]any) string {
+		var id string
+		_ = s.store.Pool.QueryRow(ctx, `
+			INSERT INTO candidate_graph_nodes (candidate_id, node_type, entity_ref_id, label, properties, updated_at)
+			VALUES ($1,$2,$3,$4,$5,NOW())
+			ON CONFLICT (candidate_id, node_type, entity_ref_id) DO UPDATE SET label=EXCLUDED.label, updated_at=NOW()
+			RETURNING id
+		`, cid, nt, ref, lbl, props).Scan(&id)
+		return id
+	}
+	edge := func(src, dst, rel string) {
+		if src == "" || dst == "" {
+			return
+		}
+		_, _ = s.store.Pool.Exec(ctx, `
+			INSERT INTO candidate_graph_edges (candidate_id, source_node_id, target_node_id, relation)
+			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING
+		`, cid, src, dst, rel)
+	}
+	vn := upsert("Vacancy", vacID, v.Title, map[string]any{"employer": v.EmployerName, "country": v.Country, "url": v.ApplicationURL})
+	en := upsert("Employer", strings.ToLower(v.EmployerName), v.EmployerName, map[string]any{})
+	edge(vn, en, "BELONGS_TO_EMPLOYER")
+	if v.SourcePortal != "" {
+		pn := upsert("JobPortal", strings.ToLower(v.SourcePortal), v.SourcePortal, map[string]any{})
+		edge(vn, pn, "FOUND_ON_PORTAL")
+	}
+	for _, sk := range v.RequiredSkills {
+		sn := upsert("Skill", strings.ToLower(sk), sk, map[string]any{})
+		edge(vn, sn, "REQUIRES_SKILL")
+	}
+}
+
+// ComputeVacancyFingerprint builds a deterministic multi-factor deduplication fingerprint (Section 18).
+func ComputeVacancyFingerprint(employer, title, location, externalID, appURL, normDesc string) string {
+	key := strings.ToLower(strings.TrimSpace(employer)) + "|" +
+		strings.ToLower(strings.TrimSpace(title)) + "|" +
+		strings.ToLower(strings.TrimSpace(location))
+	if externalID != "" {
+		key += "|ext:" + strings.ToLower(strings.TrimSpace(externalID))
+	} else if appURL != "" {
+		if u, err := url.Parse(appURL); err == nil {
+			key += "|url:" + strings.ToLower(u.Host+u.Path)
+		}
+	} else if len(normDesc) > 40 {
+		key += "|desc:" + normDesc[:minInt(len(normDesc), 120)]
+	}
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:])
+}
+
+// ============================================================================
+// LIVE PUBLIC RECRUITMENT API ADAPTERS
+// ============================================================================
+
+type arbeitnowAdapter struct{ http *http.Client }
+
+func (a *arbeitnowAdapter) Key() string { return "arbeitnow" }
+func (a *arbeitnowAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *arbeitnowAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, fmt.Errorf("use SearchJobs for Arbeitnow listings (%s)", u)
+}
+func (a *arbeitnowAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *arbeitnowAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.arbeitnow.com/api/job-board-api", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("arbeitnow returned HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Data []struct {
+			Slug        string   `json:"slug"`
+			CompanyName string   `json:"company_name"`
+			Title       string   `json:"title"`
+			Description string   `json:"description"`
+			Remote      bool     `json:"remote"`
+			URL         string   `json:"url"`
+			Tags        []string `json:"tags"`
+			Location    string   `json:"location"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	var out []DiscoveredVacancy
+	for _, j := range payload.Data {
+		desc := stripHTML(j.Description)
+		if !matchesFilters(j.Title+" "+desc+" "+strings.Join(j.Tags, " "), j.Location, q) {
+			continue
+		}
+		wm := "onsite"
+		if j.Remote {
+			wm = "remote"
+		}
+		visa := strings.Contains(strings.ToLower(desc), "visa")
+		out = append(out, DiscoveredVacancy{
+			ExternalID:      j.Slug,
+			Title:           j.Title,
+			EmployerName:    j.CompanyName,
+			Location:        j.Location,
+			Country:         inferCountry(j.Location),
+			WorkMode:        wm,
+			Description:     desc,
+			VisaSponsorship: &visa,
+			ApplicationURL:  j.URL,
+			SourceURL:       j.URL,
+			SourcePortal:    "Arbeitnow",
+		})
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+type remotiveAdapter struct{ http *http.Client }
+
+func (a *remotiveAdapter) Key() string { return "remotive" }
+func (a *remotiveAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *remotiveAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, fmt.Errorf("remotive single fetch via SearchJobs")
+}
+func (a *remotiveAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *remotiveAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	searchTerm := "security"
+	if len(q.Keywords) > 0 {
+		searchTerm = q.Keywords[0]
+	}
+	endpoint := fmt.Sprintf("https://remotive.com/api/remote-jobs?search=%s&limit=%d", url.QueryEscape(searchTerm), maxInt(q.Limit, 20))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("remotive HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Jobs []struct {
+			ID          int    `json:"id"`
+			URL         string `json:"url"`
+			Title       string `json:"title"`
+			CompanyName string `json:"company_name"`
+			JobType     string `json:"job_type"`
+			Location    string `json:"candidate_required_location"`
+			Description string `json:"description"`
+		} `json:"jobs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	var out []DiscoveredVacancy
+	for _, j := range payload.Jobs {
+		out = append(out, DiscoveredVacancy{
+			ExternalID:     fmt.Sprintf("%d", j.ID),
+			Title:          j.Title,
+			EmployerName:   j.CompanyName,
+			Location:       j.Location,
+			Country:        inferCountry(j.Location),
+			WorkMode:       "remote",
+			EmploymentType: nonEmptyStr(j.JobType, "full-time"),
+			Description:    stripHTML(j.Description),
+			ApplicationURL: j.URL,
+			SourceURL:      j.URL,
+			SourcePortal:   "Remotive",
+		})
+	}
+	return out, nil
+}
+
+type remoteOKAdapter struct{ http *http.Client }
+
+func (a *remoteOKAdapter) Key() string { return "remoteok" }
+func (a *remoteOKAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *remoteOKAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, fmt.Errorf("use SearchJobs")
+}
+func (a *remoteOKAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *remoteOKAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://remoteok.com/api", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("remoteok HTTP %d", resp.StatusCode)
+	}
+	var items []map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+		return nil, err
+	}
+	var out []DiscoveredVacancy
+	for _, item := range items {
+		title, _ := item["position"].(string)
+		company, _ := item["company"].(string)
+		if title == "" || company == "" {
+			continue
+		}
+		descRaw, _ := item["description"].(string)
+		desc := stripHTML(descRaw)
+		loc, _ := item["location"].(string)
+		if !matchesFilters(title+" "+desc, loc, q) {
+			continue
+		}
+		applyURL, _ := item["apply_url"].(string)
+		srcURL, _ := item["url"].(string)
+		if applyURL == "" {
+			applyURL = srcURL
+		}
+		idStr := fmt.Sprintf("%v", item["id"])
+		out = append(out, DiscoveredVacancy{
+			ExternalID:     idStr,
+			Title:          title,
+			EmployerName:   company,
+			Location:       nonEmptyStr(loc, "Remote"),
+			Country:        inferCountry(loc),
+			WorkMode:       "remote",
+			Description:    desc,
+			ApplicationURL: applyURL,
+			SourceURL:      srcURL,
+			SourcePortal:   "Remote OK",
+		})
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+type greenhouseAdapter struct{ http *http.Client }
+
+func (a *greenhouseAdapter) Key() string { return "greenhouse" }
+func (a *greenhouseAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *greenhouseAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, fmt.Errorf("use SearchJobs")
+}
+func (a *greenhouseAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *greenhouseAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	boards := []struct{ slug, name string }{
+		{"cloudflare", "Cloudflare"},
+		{"datadog", "Datadog"},
+		{"gitlab", "GitLab"},
+		{"snyk", "Snyk"},
+		{"elastic", "Elastic"},
+		{"celonis", "Celonis"},
+	}
+	var out []DiscoveredVacancy
+	for _, b := range boards {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs?content=true", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID          int    `json:"id"`
+				Title       string `json:"title"`
+				AbsoluteURL string `json:"absolute_url"`
+				Content     string `json:"content"`
+				Location    struct {
+					Name string `json:"name"`
+				} `json:"location"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, j := range payload.Jobs {
+			desc := stripHTML(j.Content)
+			if !matchesFilters(j.Title+" "+desc, j.Location.Name, q) {
+				continue
+			}
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     fmt.Sprintf("gh_%s_%d", b.slug, j.ID),
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       j.Location.Name,
+				Country:        inferCountry(j.Location.Name),
+				WorkMode:       inferWorkMode(j.Location.Name + " " + desc),
+				Description:    desc,
+				ApplicationURL: j.AbsoluteURL,
+				SourceURL:      j.AbsoluteURL,
+				SourcePortal:   "Greenhouse Career Pages",
+			})
+			if q.Limit > 0 && len(out) >= q.Limit {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+type leverAdapter struct{ http *http.Client }
+
+func (a *leverAdapter) Key() string { return "lever" }
+func (a *leverAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *leverAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *leverAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) { return a.SearchJobs(ctx, q) }
+func (a *leverAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	boards := []struct{ slug, name string }{{"palantir", "Palantir"}, {"spotify", "Spotify"}}
+	var out []DiscoveredVacancy
+	for _, b := range boards {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://api.lever.co/v0/postings/%s?mode=json&limit=30", b.slug), nil)
+		if err != nil {
+			continue
+		}
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var postings []struct {
+			ID               string `json:"id"`
+			Text             string `json:"text"`
+			DescriptionPlain string `json:"descriptionPlain"`
+			ApplyURL         string `json:"applyUrl"`
+			HostedURL        string `json:"hostedUrl"`
+			Categories       struct {
+				Location   string `json:"location"`
+				Commitment string `json:"commitment"`
+			} `json:"categories"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&postings)
+		resp.Body.Close()
+		for _, p := range postings {
+			if !matchesFilters(p.Text+" "+p.DescriptionPlain, p.Categories.Location, q) {
+				continue
+			}
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     p.ID,
+				Title:          p.Text,
+				EmployerName:   b.name,
+				Location:       p.Categories.Location,
+				Country:        inferCountry(p.Categories.Location),
+				WorkMode:       inferWorkMode(p.Categories.Location + " " + p.DescriptionPlain),
+				EmploymentType: nonEmptyStr(p.Categories.Commitment, "full-time"),
+				Description:    p.DescriptionPlain,
+				ApplicationURL: nonEmptyStr(p.ApplyURL, p.HostedURL),
+				SourceURL:      p.HostedURL,
+				SourcePortal:   "Lever Career Pages",
+			})
+			if q.Limit > 0 && len(out) >= q.Limit {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
+type smartRecruitersAdapter struct{ http *http.Client }
+
+func (a *smartRecruitersAdapter) Key() string { return "smartrecruiters" }
+func (a *smartRecruitersAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *smartRecruitersAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *smartRecruitersAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) { return a.SearchJobs(ctx, q) }
+func (a *smartRecruitersAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	term := "security"
+	if len(q.Keywords) > 0 {
+		term = q.Keywords[0]
+	}
+	companies := []string{"BoschGroup", "Visa"}
+	var out []DiscoveredVacancy
+	for _, comp := range companies {
+		u := fmt.Sprintf("https://api.smartrecruiters.com/v1/companies/%s/postings?q=%s&limit=15", comp, url.QueryEscape(term))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Content []struct {
+				ID       string `json:"id"`
+				Name     string `json:"name"`
+				Company  struct{ Name string `json:"name"` } `json:"company"`
+				Location struct {
+					City    string `json:"city"`
+					Country string `json:"country"`
+					Remote  bool   `json:"remote"`
+				} `json:"location"`
+			} `json:"content"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, p := range payload.Content {
+			loc := strings.TrimSpace(p.Location.City + ", " + strings.ToUpper(p.Location.Country))
+			applyURL := fmt.Sprintf("https://jobs.smartrecruiters.com/%s/%s", comp, p.ID)
+			wm := "onsite"
+			if p.Location.Remote {
+				wm = "remote"
+			}
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     p.ID,
+				Title:          p.Name,
+				EmployerName:   nonEmptyStr(p.Company.Name, comp),
+				Location:       loc,
+				Country:        inferCountry(loc),
+				WorkMode:       wm,
+				Description:    p.Name + " at " + nonEmptyStr(p.Company.Name, comp) + " (" + loc + ")",
+				ApplicationURL: applyURL,
+				SourceURL:      applyURL,
+				SourcePortal:   "SmartRecruiters Career Pages",
+			})
+			if q.Limit > 0 && len(out) >= q.Limit {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
+// customURLAdapter inspects arbitrary user-supplied URLs via Playwright (when available) + Schema.org JobPosting JSON-LD extraction.
+type customURLAdapter struct {
+	http    *http.Client
+	egress  *security.EgressGuard
+	browser BrowserDiscoverer
+}
+
+func (a *customURLAdapter) Key() string { return "generic_browser" }
+func (a *customURLAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *customURLAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	list, err := a.SearchJobs(ctx, SearchQuery{CustomURL: u, Limit: 1})
+	if err != nil || len(list) == 0 {
+		return nil, err
+	}
+	return &list[0], nil
+}
+func (a *customURLAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *customURLAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	if strings.TrimSpace(q.CustomURL) == "" {
+		return nil, fmt.Errorf("custom URL is required for generic_browser adapter")
+	}
+	if _, err := a.egress.ValidateURL(ctx, q.CustomURL); err != nil {
+		return nil, err
+	}
+	// Prefer live Playwright Browser Service when reachable (handles JS-rendered portals like stellenanzeigen.de!)
+	if a.browser != nil {
+		if vacs, err := a.browser.DiscoverVacancies(ctx, q.CustomURL, q.Keywords, maxInt(q.Limit, 15)); err == nil && len(vacs) > 0 {
+			return vacs, nil
+		}
+	}
+	// HTTP fallback: parse Schema.org JobPosting JSON-LD blocks & job links
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, q.CustomURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2*1024*1024))
+	return extractJobPostingsFromHTML(q.CustomURL, string(body)), nil
+}
+
+// mockEmployerAdapter queries the local sandbox Mock Employer portal (/mock-employer/api/jobs) for deterministic E2E tests.
+type mockEmployerAdapter struct{ http *http.Client }
+
+func (a *mockEmployerAdapter) Key() string { return "mock_test" }
+func (a *mockEmployerAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *mockEmployerAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *mockEmployerAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) { return a.SearchJobs(ctx, q) }
+func (a *mockEmployerAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	base := strings.TrimRight(q.CustomURL, "/")
+	if base == "" {
+		base = "http://127.0.0.1:9388/mock-employer"
+	}
+	endpoint := base + "/api/jobs"
+	if len(q.Keywords) > 0 {
+		endpoint += "?q=" + url.QueryEscape(strings.Join(q.Keywords, " "))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := a.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mock employer returned HTTP %d", resp.StatusCode)
+	}
+	var payload struct {
+		Jobs []DiscoveredVacancy `json:"jobs"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	for i := range payload.Jobs {
+		if payload.Jobs[i].SourcePortal == "" {
+			payload.Jobs[i].SourcePortal = "Local Mock Employer Test Portal"
+		}
+	}
+	return payload.Jobs, nil
+}
+
+func extractJobPostingsFromHTML(pageURL, rawHTML string) []DiscoveredVacancy {
+	var out []DiscoveredVacancy
+	reLD := regexp.MustCompile(`(?is)<script[^>]*type=["']application/ld\+json["'][^>]*>(.*?)</script>`)
+	matches := reLD.FindAllStringSubmatch(rawHTML, -1)
+	parsedBase, _ := url.Parse(pageURL)
+	hostLabel := pageURL
+	if parsedBase != nil && parsedBase.Host != "" {
+		hostLabel = parsedBase.Host
+	}
+	for _, m := range matches {
+		var obj map[string]any
+		if json.Unmarshal([]byte(strings.TrimSpace(m[1])), &obj) != nil {
+			continue
+		}
+		if t, _ := obj["@type"].(string); strings.EqualFold(t, "JobPosting") {
+			title, _ := obj["title"].(string)
+			desc, _ := obj["description"].(string)
+			emp := hostLabel
+			if org, ok := obj["hiringOrganization"].(map[string]any); ok {
+				if n, _ := org["name"].(string); n != "" {
+					emp = n
+				}
+			}
+			applyURL, _ := obj["url"].(string)
+			if applyURL == "" {
+				applyURL = pageURL
+			}
+			out = append(out, DiscoveredVacancy{
+				Title:          title,
+				EmployerName:   emp,
+				Description:    stripHTML(desc),
+				ApplicationURL: applyURL,
+				SourceURL:      pageURL,
+				SourcePortal:   hostLabel,
+			})
+		}
+	}
+	return out
+}
+
+func matchesFilters(haystack, loc string, q SearchQuery) bool {
+	low := strings.ToLower(haystack)
+	if len(q.Keywords) > 0 {
+		matched := false
+		for _, kw := range q.Keywords {
+			for _, tok := range strings.Fields(strings.ToLower(kw)) {
+				if len(tok) >= 3 && strings.Contains(low, tok) {
+					matched = true
+					break
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched {
+			return false
+		}
+	}
+	if len(q.Countries) > 0 {
+		lowLoc := strings.ToLower(loc + " " + haystack)
+		if !strings.Contains(lowLoc, "remote") && !strings.Contains(lowLoc, "europe") && !strings.Contains(lowLoc, "worldwide") {
+			cMatch := false
+			for _, c := range q.Countries {
+				if strings.Contains(lowLoc, strings.ToLower(c)) {
+					cMatch = true
+					break
+				}
+			}
+			if !cMatch {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func stripHTML(in string) string {
+	re := regexp.MustCompile(`<[^>]+>`)
+	txt := html.UnescapeString(re.ReplaceAllString(in, " "))
+	reSpace := regexp.MustCompile(`\s+`)
+	return strings.TrimSpace(reSpace.ReplaceAllString(txt, " "))
+}
+
+func normalizeDesc(s string) string {
+	re := regexp.MustCompile(`[^a-z0-9\s]+`)
+	return strings.TrimSpace(re.ReplaceAllString(strings.ToLower(s), " "))
+}
+
+func inferWorkMode(s string) string {
+	low := strings.ToLower(s)
+	if strings.Contains(low, "remote") || strings.Contains(low, "homeoffice") || strings.Contains(low, "home office") {
+		if strings.Contains(low, "hybrid") {
+			return "hybrid"
+		}
+		return "remote"
+	}
+	if strings.Contains(low, "hybrid") {
+		return "hybrid"
+	}
+	if strings.Contains(low, "on-site") || strings.Contains(low, "onsite") || strings.Contains(low, "vor ort") {
+		return "onsite"
+	}
+	return "unknown"
+}
+
+func inferCountry(s string) string {
+	low := strings.ToLower(s)
+	table := map[string]string{
+		"germany": "Germany", "deutschland": "Germany", "berlin": "Germany", "munich": "Germany", "münchen": "Germany", "frankfurt": "Germany", "hamburg": "Germany", "de": "Germany",
+		"austria": "Austria", "österreich": "Austria", "vienna": "Austria", "wien": "Austria",
+		"switzerland": "Switzerland", "zurich": "Switzerland", "zürich": "Switzerland", "geneva": "Switzerland",
+		"united kingdom": "United Kingdom", "uk": "United Kingdom", "london": "United Kingdom",
+		"netherlands": "Netherlands", "amsterdam": "Netherlands", "rotterdam": "Netherlands",
+		"france": "France", "paris": "France",
+		"belgium": "Belgium", "brussels": "Belgium",
+		"poland": "Poland", "warsaw": "Poland", "krakow": "Poland",
+		"sweden": "Sweden", "stockholm": "Sweden",
+		"norway": "Norway", "oslo": "Norway",
+		"denmark": "Denmark", "copenhagen": "Denmark",
+		"türkiye": "Türkiye", "turkey": "Türkiye", "istanbul": "Türkiye",
+		"united states": "United States", "usa": "United States",
+		"canada": "Canada", "australia": "Australia", "europe": "Europe",
+	}
+	for k, v := range table {
+		if strings.Contains(low, k) {
+			return v
+		}
+	}
+	return "Global"
+}
+
+func nonEmptyStr(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+func nonNilStrSlice(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func nullIfEmpty(s string) *string {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return &s
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

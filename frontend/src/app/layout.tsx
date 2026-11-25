@@ -1,0 +1,22 @@
+import type { Metadata } from "next";
+import "./globals.css";
+import AppShell from "@/components/AppShell";
+import { Geist } from "next/font/google";
+import { cn } from "@/lib/utils";
+
+const geist = Geist({subsets:['latin'],variable:'--font-sans'});
+
+export const metadata: Metadata = {
+  title: "Jobtex-Finder — Autonomous AI Job Discovery & Application Platform",
+  description: "Self-hosted multi-agent recruitment intelligence, CV/LinkedIn optimization, and Playwright application automation.",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" className={cn("dark", "font-sans", geist.variable)} suppressHydrationWarning>
+      <body>
+        <AppShell>{children}</AppShell>
+      </body>
+    </html>
+  );
+}

@@ -1,0 +1,296 @@
+package auth
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/security"
+)
+
+// User represents an authenticated Jobtex-Finder user.
+type User struct {
+	ID          string     `json:"id"`
+	Email       string     `json:"email"`
+	FullName    string     `json:"full_name"`
+	Role        string     `json:"role"`
+	IsActive    bool       `json:"is_active"`
+	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt   time.Time  `json:"created_at"`
+}
+
+// Service manages first-run setup tokens, authentication, sessions, and RBAC.
+type Service struct {
+	store      *db.Store
+	vault      *security.Vault
+	mu         sync.RWMutex
+	setupToken string
+	sessionTTL time.Duration
+}
+
+// NewService constructs an Auth Service and ensures a one-time setup token exists if no admin is configured.
+func NewService(ctx context.Context, store *db.Store, vault *security.Vault, initEmail, initPassword string) (*Service, error) {
+	s := &Service{
+		store:      store,
+		vault:      vault,
+		sessionTTL: 7 * 24 * time.Hour,
+	}
+
+	hasUsers, err := s.HasAnyUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !hasUsers {
+		if strings.TrimSpace(initEmail) != "" && len(initPassword) >= 8 {
+			if _, err := s.createAdminInternal(ctx, initEmail, "Administrator", initPassword); err != nil {
+				return nil, fmt.Errorf("bootstrap initial admin: %w", err)
+			}
+			log.Printf("[auth] Bootstrapped initial administrator account (%s) from environment", initEmail)
+		} else {
+			tok, err := security.RandomToken(24)
+			if err != nil {
+				return nil, err
+			}
+			s.setupToken = tok
+			log.Printf("[auth] No administrator exists. One-time Setup token for /setup: %s", tok)
+		}
+	}
+	return s, nil
+}
+
+// SetupToken returns the active one-time setup token (empty once setup completes).
+func (s *Service) SetupToken() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.setupToken
+}
+
+// NeedsSetup returns true when no user account has been initialized yet.
+func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
+	has, err := s.HasAnyUsers(ctx)
+	return !has, err
+}
+
+// HasAnyUsers returns true if at least one row exists in users.
+func (s *Service) HasAnyUsers(ctx context.Context) (bool, error) {
+	var count int
+	if err := s.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM users`).Scan(&count); err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+// CompleteSetup validates the one-time setup token and creates the first administrator account.
+func (s *Service) CompleteSetup(ctx context.Context, token, email, fullName, password, ip, ua string) (*User, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	hasUsers, err := s.HasAnyUsers(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if hasUsers {
+		return nil, "", errors.New("system is already initialized")
+	}
+	if s.setupToken == "" || subtle.ConstantTimeCompare([]byte(strings.TrimSpace(token)), []byte(s.setupToken)) != 1 {
+		return nil, "", errors.New("invalid one-time setup token")
+	}
+
+	user, err := s.createAdminInternal(ctx, email, fullName, password)
+	if err != nil {
+		return nil, "", err
+	}
+	s.setupToken = ""
+	jwtToken, err := s.createSession(ctx, user, ip, ua)
+	if err != nil {
+		return nil, "", err
+	}
+	s.store.RecordAudit(ctx, &user.ID, user.Email, "system.setup", "user", user.ID, ip, "success", map[string]any{"role": "admin"})
+	return user, jwtToken, nil
+}
+
+func (s *Service) createAdminInternal(ctx context.Context, email, fullName, password string) (*User, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" || !strings.Contains(email, "@") {
+		return nil, errors.New("valid email address is required")
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(fullName) == "" {
+		fullName = "Administrator"
+	}
+
+	var u User
+	err = s.store.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO users (email, full_name, password_hash, role, is_active)
+			VALUES ($1, $2, $3, 'admin', TRUE)
+			RETURNING id, email, full_name, role, is_active, last_login_at, created_at
+		`, email, fullName, hash).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
+			return err
+		}
+		var candID string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO candidate_profiles (user_id, full_name, email)
+			VALUES ($1, $2, $3)
+			RETURNING id
+		`, u.ID, fullName, email).Scan(&candID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO candidate_preferences (candidate_id) VALUES ($1)`, candID)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create admin: %w", err)
+	}
+	return &u, nil
+}
+
+// CreateUser allows an admin to provision additional operator/viewer/admin users.
+func (s *Service) CreateUser(ctx context.Context, email, fullName, password, role string) (*User, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	if email == "" || !strings.Contains(email, "@") {
+		return nil, errors.New("valid email address is required")
+	}
+	if role != "admin" && role != "operator" && role != "viewer" {
+		return nil, errors.New("role must be admin, operator, or viewer")
+	}
+	hash, err := security.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	var u User
+	err = s.store.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO users (email, full_name, password_hash, role, is_active)
+			VALUES ($1, $2, $3, $4, TRUE)
+			RETURNING id, email, full_name, role, is_active, last_login_at, created_at
+		`, email, fullName, hash, role).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
+			return err
+		}
+		var candID string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO candidate_profiles (user_id, full_name, email)
+			VALUES ($1, $2, $3)
+			RETURNING id
+		`, u.ID, fullName, email).Scan(&candID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO candidate_preferences (candidate_id) VALUES ($1)`, candID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+// Login authenticates email + password and issues a tracked JWT session.
+func (s *Service) Login(ctx context.Context, email, password, ip, ua string) (*User, string, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var u User
+	var hash string
+	err := s.store.Pool.QueryRow(ctx, `
+		SELECT id, email, full_name, password_hash, role, is_active, last_login_at, created_at
+		FROM users WHERE email=$1
+	`, email).Scan(&u.ID, &u.Email, &u.FullName, &hash, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt)
+	if err != nil {
+		s.store.RecordAudit(ctx, nil, email, "auth.login", "user", "", ip, "failure", map[string]any{"reason": "not_found"})
+		return nil, "", errors.New("invalid email or password")
+	}
+	if !u.IsActive || !security.VerifyPassword(password, hash) {
+		s.store.RecordAudit(ctx, &u.ID, u.Email, "auth.login", "user", u.ID, ip, "failure", map[string]any{"reason": "bad_credentials"})
+		return nil, "", errors.New("invalid email or password")
+	}
+	_, _ = s.store.Pool.Exec(ctx, `UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id=$1`, u.ID)
+	tok, err := s.createSession(ctx, &u, ip, ua)
+	if err != nil {
+		return nil, "", err
+	}
+	s.store.RecordAudit(ctx, &u.ID, u.Email, "auth.login", "user", u.ID, ip, "success", nil)
+	return &u, tok, nil
+}
+
+func (s *Service) createSession(ctx context.Context, u *User, ip, ua string) (string, error) {
+	sid := uuid.NewString()
+	tok, err := s.vault.IssueToken(u.ID, u.Email, u.Role, sid, s.sessionTTL)
+	if err != nil {
+		return "", err
+	}
+	th := sha256Hex(tok)
+	expires := time.Now().UTC().Add(s.sessionTTL)
+	_, err = s.store.Pool.Exec(ctx, `
+		INSERT INTO user_sessions (id, user_id, token_hash, ip_address, user_agent, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+	`, sid, u.ID, th, ip, ua, expires)
+	if err != nil {
+		return "", err
+	}
+	return tok, nil
+}
+
+// Authenticate verifies a bearer/cookie JWT against both cryptographic signature and active session table.
+func (s *Service) Authenticate(ctx context.Context, tokenStr string) (*User, *security.Claims, error) {
+	claims, err := s.vault.ParseToken(tokenStr)
+	if err != nil {
+		return nil, nil, errors.New("invalid or expired token")
+	}
+	th := sha256Hex(tokenStr)
+	var u User
+	err = s.store.Pool.QueryRow(ctx, `
+		SELECT u.id, u.email, u.full_name, u.role, u.is_active, u.last_login_at, u.created_at
+		FROM user_sessions s
+		JOIN users u ON u.id = s.user_id
+		WHERE s.id = $1 AND s.token_hash = $2 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.is_active = TRUE
+	`, claims.SID, th).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt)
+	if err != nil {
+		return nil, nil, errors.New("session expired or revoked")
+	}
+	return &u, claims, nil
+}
+
+// Logout revokes the active session token.
+func (s *Service) Logout(ctx context.Context, sessionID string, userID, email, ip string) error {
+	_, err := s.store.Pool.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE id=$1`, sessionID)
+	s.store.RecordAudit(ctx, &userID, email, "auth.logout", "session", sessionID, ip, "success", nil)
+	return err
+}
+
+// ListUsers returns all users (admin-only endpoint).
+func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := s.store.Pool.Query(ctx, `
+		SELECT id, email, full_name, role, is_active, last_login_at, created_at
+		FROM users ORDER BY created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		var u User
+		if err := rows.Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}

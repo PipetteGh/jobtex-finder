@@ -1,0 +1,33 @@
+# Environment & secrets
+.env
+.env.local
+keys/
+*.key
+*.pem
+
+# Runtime data & backups
+data/
+backups/
+*.db
+*.sqlite*
+
+# Build outputs
+bin/
+backend/jobtex
+backend/jobtex.exe
+backend/pgdev
+backend/pgdev.exe
+frontend/.next/
+frontend/out/
+browser-service/dist/
+
+# Dependencies
+node_modules/
+frontend/node_modules/
+browser-service/node_modules/
+
+# Logs & OS artifacts
+*.log
+.DS_Store
+Thumbs.db
+.embedded-postgres-go/

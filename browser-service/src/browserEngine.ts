@@ -1,0 +1,461 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { Browser, BrowserContext, chromium, Page } from "playwright-core";
+import { validateBrowserURL } from "./egressGuard.js";
+
+export interface BrowserEngineConfig {
+  dataDir: string;
+  headless: boolean;
+}
+
+interface ActiveSession {
+  id: string;
+  context: BrowserContext;
+  page: Page;
+  portalName: string;
+  createdAt: number;
+}
+
+export class BrowserEngine {
+  private browser: Browser | null = null;
+  private sessions = new Map<string, ActiveSession>();
+  private screenshotsDir: string;
+  private profilesDir: string;
+
+  constructor(private cfg: BrowserEngineConfig) {
+    this.screenshotsDir = path.join(cfg.dataDir, "browser-screenshots");
+    this.profilesDir = path.join(cfg.dataDir, "browser-profiles");
+    fs.mkdirSync(this.screenshotsDir, { recursive: true });
+    fs.mkdirSync(this.profilesDir, { recursive: true });
+  }
+
+  private resolveExecutablePath(): string | undefined {
+    if (process.env.PLAYWRIGHT_EXECUTABLE_PATH && fs.existsSync(process.env.PLAYWRIGHT_EXECUTABLE_PATH)) {
+      return process.env.PLAYWRIGHT_EXECUTABLE_PATH;
+    }
+    const candidates = [
+      "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "/usr/bin/chromium",
+      "/usr/bin/chromium-browser",
+      "/usr/bin/google-chrome",
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
+    return undefined;
+  }
+
+  private async ensureBrowser(): Promise<Browser> {
+    if (this.browser && this.browser.isConnected()) return this.browser;
+    const executablePath = this.resolveExecutablePath();
+    this.browser = await chromium.launch({
+      headless: this.cfg.headless,
+      executablePath,
+      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+    });
+    return this.browser;
+  }
+
+  private async newPage(sessionId?: string): Promise<{ page: Page; cleanup: () => Promise<void> }> {
+    if (sessionId && this.sessions.has(sessionId)) {
+      const s = this.sessions.get(sessionId)!;
+      return { page: s.page, cleanup: async () => {} };
+    }
+    if (sessionId) {
+      const userDir = path.join(this.profilesDir, sessionId.replace(/[^a-zA-Z0-9_-]/g, "_"));
+      fs.mkdirSync(userDir, { recursive: true });
+      const executablePath = this.resolveExecutablePath();
+      const ctx = await chromium.launchPersistentContext(userDir, {
+        headless: this.cfg.headless,
+        executablePath,
+        viewport: { width: 1366, height: 900 },
+        args: ["--no-sandbox", "--disable-dev-shm-usage"],
+      });
+      const page = ctx.pages()[0] || (await ctx.newPage());
+      return { page, cleanup: async () => { await ctx.close(); } };
+    }
+    const browser = await this.ensureBrowser();
+    const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+    const page = await ctx.newPage();
+    return { page, cleanup: async () => { await ctx.close(); } };
+  }
+
+  private async saveScreenshot(page: Page, prefix: string): Promise<string> {
+    const file = path.join(this.screenshotsDir, `${prefix}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.png`);
+    await page.screenshot({ path: file, fullPage: true });
+    return file;
+  }
+
+  private async attachEgressFilter(page: Page) {
+    await page.route("**/*", async (route) => {
+      const u = route.request().url();
+      if (u.startsWith("data:") || u.startsWith("blob:") || u.startsWith("about:")) {
+        return route.continue();
+      }
+      try {
+        await validateBrowserURL(u);
+        return route.continue();
+      } catch {
+        return route.abort("blockedbyclient");
+      }
+    });
+  }
+
+  async discoverVacancies(targetURL: string, keywords: string[], limit = 15) {
+    await validateBrowserURL(targetURL);
+    const { page, cleanup } = await this.newPage();
+    try {
+      await this.attachEgressFilter(page);
+      await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
+
+      // Attempt to fill search box if keywords provided
+      if (keywords.length > 0) {
+        const searchInput = page.locator('input[type="search"], input[name*="q"], input[name*="search"], input[placeholder*="Search" i], input[placeholder*="Such" i]').first();
+        if ((await searchInput.count()) > 0 && (await searchInput.isVisible())) {
+          await searchInput.fill(keywords[0]);
+          await searchInput.press("Enter");
+          await page.waitForLoadState("domcontentloaded", { timeout: 10000 }).catch(() => {});
+        }
+      }
+
+      const shot = await this.saveScreenshot(page, "discover");
+      const pageHost = new URL(page.url()).hostname;
+
+      const jobs = await page.evaluate((maxItems: number) => {
+        const results: Array<Record<string, unknown>> = [];
+        // 1. Parse Schema.org JobPosting JSON-LD if present
+        document.querySelectorAll('script[type="application/ld+json"]').forEach((sc) => {
+          try {
+            const parsed = JSON.parse(sc.textContent || "");
+            const arr = Array.isArray(parsed) ? parsed : [parsed];
+            for (const item of arr) {
+              if (item && item["@type"] === "JobPosting") {
+                results.push({
+                  title: item.title || "",
+                  employer_name: item.hiringOrganization?.name || document.title,
+                  location: item.jobLocation?.address?.addressLocality || "",
+                  description: String(item.description || "").replace(/<[^>]+>/g, " "),
+                  application_url: item.url || window.location.href,
+                  source_url: window.location.href,
+                });
+              }
+            }
+          } catch {}
+        });
+        // 2. Parse job-card DOM elements
+        if (results.length === 0) {
+          document.querySelectorAll("article.job-card, [data-job-id], .job-listing, .job-item").forEach((el) => {
+            if (results.length >= maxItems) return;
+            const titleEl = el.querySelector("h1, h2, h3, a");
+            const applyEl = el.querySelector("a.apply-link, a[href*='apply'], a[href*='job']") as HTMLAnchorElement | null;
+            const empEl = el.querySelector(".employer, .company");
+            const locEl = el.querySelector(".location");
+            const title = titleEl?.textContent?.trim() || "";
+            if (title) {
+              results.push({
+                external_id: el.getAttribute("data-job-id") || "",
+                title,
+                employer_name: empEl?.textContent?.trim() || document.title,
+                location: locEl?.textContent?.trim() || "",
+                description: el.textContent?.trim() || title,
+                application_url: applyEl?.href || window.location.href,
+                source_url: window.location.href,
+              });
+            }
+          });
+        }
+        return results.slice(0, maxItems);
+      }, limit);
+
+      const enriched = jobs.map((j) => ({
+        ...j,
+        source_portal: pageHost,
+      }));
+      return { ok: true, jobs: enriched, screenshot_path: shot };
+    } finally {
+      await cleanup();
+    }
+  }
+
+  async analyzeForm(targetURL: string, sessionId?: string) {
+    await validateBrowserURL(targetURL);
+    const { page, cleanup } = await this.newPage(sessionId);
+    try {
+      await this.attachEgressFilter(page);
+      await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
+      const shot = await this.saveScreenshot(page, "analyze_form");
+
+      const inspection = await page.evaluate(() => {
+        const bodyText = (document.body?.innerText || "").toLowerCase();
+        const fullText = (document.body?.textContent || "").toLowerCase();
+        const hasCaptcha =
+          Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile']")) ||
+          /verify you are human|captcha|two-factor|2fa|one-time passcode/i.test(bodyText);
+        const requiresAuth =
+          /sign in to apply|log in to continue|authwall/i.test(bodyText) &&
+          Boolean(document.querySelector('input[type="password"]'));
+        const hasLegal =
+          /work authorization|background check|equal opportunity|diversity|gdpr|data processing|legal declaration|attest/i.test(fullText) &&
+          Boolean(document.querySelector('input[type="checkbox"]'));
+        const isMultiStep = Boolean(
+          document.querySelector('#next-step-btn, button[data-next], button:not([type="submit"])') &&
+            /step\s*1|next step/i.test(bodyText)
+        );
+        const fields: Array<Record<string, unknown>> = [];
+        document.querySelectorAll("form input, form select, form textarea").forEach((el) => {
+          const inp = el as HTMLInputElement;
+          const label = inp.id ? document.querySelector(`label[for="${inp.id}"]`)?.textContent?.trim() : "";
+          fields.push({
+            tag: el.tagName.toLowerCase(),
+            type: inp.type || "text",
+            name: inp.name || "",
+            id: inp.id || "",
+            label: label || inp.placeholder || inp.getAttribute("aria-label") || "",
+            required: inp.required,
+          });
+        });
+        return {
+          form_found: document.querySelectorAll("form").length > 0 && fields.length > 0,
+          fields,
+          has_captcha_or_mfa: hasCaptcha,
+          requires_authentication: requiresAuth,
+          has_legal_declarations: hasLegal,
+          is_multi_step: isMultiStep,
+        };
+      });
+
+      return { ok: true, url: page.url(), ...inspection, screenshot_path: shot };
+    } finally {
+      await cleanup();
+    }
+  }
+
+  async fillOrSubmitApplication(req: {
+    url: string;
+    session_id?: string;
+    fields: Record<string, string>;
+    cv_file_path?: string;
+    cover_letter_path?: string;
+    submit: boolean;
+    confirm_legal: boolean;
+  }) {
+    await validateBrowserURL(req.url);
+    const { page, cleanup } = await this.newPage(req.session_id);
+    try {
+      await this.attachEgressFilter(page);
+      await page.goto(req.url, { waitUntil: "domcontentloaded", timeout: 25000 });
+
+      // Check CAPTCHA / anti-bot immediately — NEVER bypass!
+      const challengeDetected = await page.evaluate(() => {
+        const txt = (document.body?.innerText || "").toLowerCase();
+        return (
+          Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*='recaptcha']")) ||
+          /verify you are human|captcha|cloudflare turnstile/i.test(txt)
+        );
+      });
+      if (challengeDetected) {
+        const shot = await this.saveScreenshot(page, "challenge");
+        return {
+          ok: true,
+          submitted: false,
+          confirmed: false,
+          challenge_detected: true,
+          screenshot_path: shot,
+          filled_fields: [],
+          missing_fields: [],
+          validation_errors: [],
+          steps_completed: 0,
+        };
+      }
+
+      const filledFields: string[] = [];
+      const tryFill = async (selectors: string[], value: string | undefined, label: string) => {
+        if (!value || !value.trim()) return;
+        for (const sel of selectors) {
+          const loc = page.locator(sel).first();
+          if ((await loc.count()) > 0 && (await loc.isVisible())) {
+            const tag = await loc.evaluate((el) => el.tagName.toLowerCase());
+            if (tag === "select") {
+              await loc.selectOption({ label: value }).catch(async () => {
+                await loc.selectOption({ value }).catch(() => {});
+              });
+            } else {
+              await loc.fill(value);
+            }
+            filledFields.push(label);
+            return;
+          }
+        }
+      };
+
+      const f = req.fields || {};
+      await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]'], f.first_name, "first_name");
+      await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]'], f.last_name, "last_name");
+      await tryFill(['input[name="full_name"]', 'input[name="name"]'], f.full_name, "full_name");
+      await tryFill(['input[type="email"]', 'input[name*="email" i]'], f.email, "email");
+      await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]'], f.phone, "phone");
+      await tryFill(['select[name*="country" i]', 'input[name*="country" i]'], f.country, "country");
+      await tryFill(['input[name*="city" i]'], f.city, "city");
+      await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
+      await tryFill(['input[name*="github" i]'], f.github, "github");
+      await tryFill(['input[name*="notice" i]'], f.notice_period, "notice_period");
+
+      // Upload real CV & Cover Letter files when file inputs exist
+      if (req.cv_file_path && fs.existsSync(req.cv_file_path)) {
+        const cvInput = page.locator('input[type="file"][name*="cv" i], input[type="file"][name*="resume" i], input[type="file"]').first();
+        if ((await cvInput.count()) > 0) {
+          await cvInput.setInputFiles(req.cv_file_path);
+          filledFields.push("cv_upload");
+        }
+      }
+      if (req.cover_letter_path && fs.existsSync(req.cover_letter_path)) {
+        const clInput = page.locator('input[type="file"][name*="cover" i], input[type="file"][name*="letter" i]').first();
+        if ((await clInput.count()) > 0) {
+          await clInput.setInputFiles(req.cover_letter_path);
+          filledFields.push("cover_letter_upload");
+        }
+      }
+
+      let stepsCompleted = 1;
+
+      // Advance multi-step wizard if Next button is present
+      const nextBtn = page.locator('#next-step-btn, button:has-text("Next Step"), button:has-text("Continue")').first();
+      if ((await nextBtn.count()) > 0 && (await nextBtn.isVisible())) {
+        await nextBtn.click();
+        await page.waitForTimeout(300);
+        stepsCompleted = 2;
+      }
+
+      // Check for legal/work-auth/GDPR checkboxes on final step
+      const checkboxes = page.locator('input[type="checkbox"]:visible');
+      const cbCount = await checkboxes.count();
+      const legalConsentRequired = cbCount > 0;
+
+      // Stop here for human review if not authorized to submit OR legal consent not explicitly confirmed
+      if (!req.submit || (legalConsentRequired && !req.confirm_legal)) {
+        const shot = await this.saveScreenshot(page, "staged_form");
+        return {
+          ok: true,
+          submitted: false,
+          confirmed: false,
+          reference_number: "",
+          confirmation_text: "",
+          screenshot_path: shot,
+          filled_fields: filledFields,
+          missing_fields: [],
+          validation_errors: [],
+          challenge_detected: false,
+          legal_consent_required: legalConsentRequired,
+          steps_completed: stepsCompleted,
+        };
+      }
+
+      // User explicitly authorized submission & legal declarations!
+      for (let i = 0; i < cbCount; i++) {
+        await checkboxes.nth(i).check();
+      }
+
+      const submitBtn = page.locator('button[type="submit"], input[type="submit"], #submit-application-btn').first();
+      if ((await submitBtn.count()) === 0) {
+        const shot = await this.saveScreenshot(page, "no_submit_btn");
+        return {
+          ok: false,
+          submitted: false,
+          confirmed: false,
+          screenshot_path: shot,
+          filled_fields: filledFields,
+          error: "Submit button not found on application form",
+        };
+      }
+
+      await Promise.all([
+        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {}),
+        submitBtn.click(),
+      ]);
+      await page.waitForTimeout(300);
+
+      const postShot = await this.saveScreenshot(page, "confirmation");
+      const verify = await page.evaluate(() => {
+        const text = (document.body?.innerText || "").trim();
+        const refEl = document.querySelector("#reference-number");
+        let ref = refEl?.textContent?.trim() || "";
+        if (!ref) {
+          const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
+          if (m) ref = m[0];
+        }
+        const confirmed = /successfully submitted|thank you for applying|application received|application confirmed|eingangsbestätigung/i.test(text);
+        const duplicate = /duplicate application|already applied|already received/i.test(text);
+        return { text: text.slice(0, 1500), ref, confirmed, duplicate };
+      });
+
+      return {
+        ok: !verify.duplicate,
+        submitted: true,
+        confirmed: verify.confirmed && !verify.duplicate,
+        reference_number: verify.ref,
+        confirmation_text: verify.text,
+        screenshot_path: postShot,
+        filled_fields: filledFields,
+        missing_fields: [],
+        validation_errors: verify.duplicate ? ["Employer reported duplicate application"] : [],
+        challenge_detected: false,
+        legal_consent_required: false,
+        steps_completed: stepsCompleted,
+      };
+    } finally {
+      await cleanup();
+    }
+  }
+
+  async startInteractiveSession(sessionId: string, portalName: string, targetURL: string) {
+    await validateBrowserURL(targetURL);
+    const userDir = path.join(this.profilesDir, sessionId.replace(/[^a-zA-Z0-9_-]/g, "_"));
+    fs.mkdirSync(userDir, { recursive: true });
+    if (this.sessions.has(sessionId)) {
+      const existing = this.sessions.get(sessionId)!;
+      await existing.page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
+      const shot = await this.saveScreenshot(existing.page, `session_${sessionId.slice(0, 8)}`);
+      return { ok: true, session_id: sessionId, url: existing.page.url(), screenshot_path: shot };
+    }
+    const executablePath = this.resolveExecutablePath();
+    const ctx = await chromium.launchPersistentContext(userDir, {
+      headless: this.cfg.headless,
+      executablePath,
+      viewport: { width: 1366, height: 900 },
+      args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    });
+    const page = ctx.pages()[0] || (await ctx.newPage());
+    await this.attachEgressFilter(page);
+    await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
+    const shot = await this.saveScreenshot(page, `session_${sessionId.slice(0, 8)}`);
+    this.sessions.set(sessionId, { id: sessionId, context: ctx, page, portalName, createdAt: Date.now() });
+    return { ok: true, session_id: sessionId, url: page.url(), screenshot_path: shot };
+  }
+
+  async captureSession(sessionId: string) {
+    const sess = this.sessions.get(sessionId);
+    if (!sess) throw new Error(`No active interactive session ${sessionId}`);
+    const state = await sess.context.storageState();
+    const shot = await this.saveScreenshot(sess.page, `session_capture_${sessionId.slice(0, 8)}`);
+    return {
+      ok: true,
+      session_id: sessionId,
+      url: sess.page.url(),
+      screenshot_path: shot,
+      storage_state_json: JSON.stringify(state),
+    };
+  }
+
+  async closeAll() {
+    for (const s of this.sessions.values()) {
+      await s.context.close().catch(() => {});
+    }
+    this.sessions.clear();
+    if (this.browser) {
+      await this.browser.close().catch(() => {});
+      this.browser = null;
+    }
+  }
+}

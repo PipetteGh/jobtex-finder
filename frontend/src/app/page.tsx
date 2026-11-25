@@ -1,0 +1,206 @@
+"use client";
+
+import Link from "next/link";
+import React, { useEffect, useState } from "react";
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { ArrowRight, Bot, CheckCircle2, Clock, Cpu, ShieldAlert, Sparkles } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+import { apiFetch, formatTime, statusColor } from "@/lib/api";
+
+export default function OverviewPage() {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = () => {
+    apiFetch("/api/overview")
+      .then((res) => setData(res))
+      .catch(() => {})
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    load();
+    const t = setInterval(load, 6000);
+    return () => clearInterval(t);
+  }, []);
+
+  if (loading) return <div className="text-sm text-muted-foreground">Loading operational metrics…</div>;
+  const k = data?.kpis || {};
+  const kpiCards = [
+    { label: "Jobs Discovered", value: k.total_jobs_discovered ?? 0 },
+    { label: "Jobs Analysed", value: k.total_jobs_analyzed ?? 0 },
+    { label: "Suitable Jobs (≥65%)", value: k.suitable_jobs ?? 0, accent: "text-teal-500" },
+    { label: "Apps Prepared", value: k.applications_prepared ?? 0 },
+    { label: "Apps Submitted", value: k.applications_submitted ?? 0, accent: "text-emerald-500" },
+    { label: "Pending Approvals", value: k.pending_approvals ?? 0, accent: k.pending_approvals > 0 ? "text-amber-500" : "" },
+    { label: "Failed / Uncertain", value: k.failed_applications ?? 0, accent: k.failed_applications > 0 ? "text-rose-500" : "" },
+    { label: "Avg Match Score", value: `${k.average_match_score ?? 0}%` },
+    { label: "Running Tasks", value: k.running_tasks ?? 0, accent: "text-teal-500" },
+    { label: "Active Workers", value: k.active_workers ?? 0 },
+    { label: "AI Tokens Used", value: (k.ai_tokens_used ?? 0).toLocaleString() },
+    { label: "Est. AI Cost", value: `$${Number(k.estimated_ai_cost_usd ?? 0).toFixed(4)}` },
+  ];
+
+  const scoreChart = data?.score_chart?.length ? data.score_chart : [{ bucket: "No matches yet", count: 0 }];
+  const countryChart = data?.performance?.by_country || [];
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Overview Dashboard</h1>
+          <p className="text-sm text-muted-foreground">
+            Autonomous multi-agent job discovery, candidate intelligence, and verified application telemetry.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Link href="/agents">
+            <Button variant="outline" size="sm">
+              <Bot className="w-4 h-4 mr-1.5 text-teal-500" /> AI Agents Studio
+            </Button>
+          </Link>
+          <Link href="/candidate">
+            <Button variant="outline" size="sm">Upload CV / LinkedIn</Button>
+          </Link>
+          <Link href="/tasks">
+            <Button size="sm">
+              <Sparkles className="w-4 h-4 mr-1.5" /> New Autonomous Task
+            </Button>
+          </Link>
+        </div>
+      </div>
+
+      {/* 12 Mandatory KPI Cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+        {kpiCards.map((c) => (
+          <Card key={c.label} size="sm">
+            <CardHeader className="pb-1">
+              <CardDescription className="text-xs font-medium">{c.label}</CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className={`text-2xl font-bold tracking-tight ${c.accent || ""}`}>{c.value}</div>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+
+      {/* Recharts Analytics */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <div>
+              <CardTitle className="text-sm">Vacancy Suitability Distribution</CardTitle>
+              <CardDescription className="text-xs">Weighted scoring across discovered roles</CardDescription>
+            </div>
+            <Link href="/jobs" className="text-xs text-teal-500 flex items-center gap-1 hover:underline">
+              Explore Jobs <ArrowRight className="w-3 h-3" />
+            </Link>
+          </CardHeader>
+          <CardContent>
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={scoreChart}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                  <XAxis dataKey="bucket" tick={{ fontSize: 12, fill: "var(--muted-foreground)" }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "var(--muted-foreground)" }} />
+                  <Tooltip contentStyle={{ background: "var(--card)", border: "1px solid var(--border)", borderRadius: 8 }} />
+                  <Bar dataKey="count" fill="#14b8a6" radius={[6, 6, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <div>
+              <CardTitle className="text-sm">Application Performance by Country</CardTitle>
+              <CardDescription className="text-xs">Prepared vs. verified submitted outcomes</CardDescription>
+            </div>
+            <Link href="/applications" className="text-xs text-teal-500 flex items-center gap-1 hover:underline">
+              Track Pipeline <ArrowRight className="w-3 h-3" />
+            </Link>
+          </CardHeader>
+          <CardContent>
+            {countryChart.length === 0 ? (
+              <div className="h-56 flex items-center justify-center text-sm text-muted-foreground">
+                Performance analytics populate as applications are prepared and submitted.
+              </div>
+            ) : (
+              <div className="h-56">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={countryChart}>
+                    <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
+                    <XAxis dataKey="country" tick={{ fontSize: 12, fill: "var(--muted-foreground)" }} />
+                    <YAxis allowDecimals={false} tick={{ fontSize: 12, fill: "var(--muted-foreground)" }} />
+                    <Tooltip contentStyle={{ background: "var(--card)", border: "1px solid var(--border)", borderRadius: 8 }} />
+                    <Bar dataKey="total" name="Prepared" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="submitted" name="Submitted" fill="#10b981" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Live Recent Activity (shadcn Trace) + Quick Controls */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <Card className="lg:col-span-2">
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-sm flex items-center gap-2">
+              <Clock className="w-4 h-4 text-teal-500" /> Recent Autonomous Execution Traces
+            </CardTitle>
+            <Link href="/activity" className="text-xs text-teal-500 hover:underline">Open SSE Stream →</Link>
+          </CardHeader>
+          <CardContent>
+            <div className="space-y-2 max-h-72 overflow-y-auto">
+              {(data?.recent_events || []).length === 0 ? (
+                <div className="text-muted-foreground py-6 text-center text-xs">
+                  No agent events recorded yet. Launch an autonomous job search task to see live planner & worker traces.
+                </div>
+              ) : (
+                [...(data?.recent_events || [])].reverse().map((ev: any) => (
+                  <Trace key={ev.id} className="p-2 rounded-lg bg-muted/60">
+                    <TraceLine status={ev.severity === "error" ? "error" : undefined}>
+                      <TraceIcon>
+                        <Bot className="size-3.5 text-teal-500" />
+                      </TraceIcon>
+                      <span className={`badge shrink-0 ${statusColor(ev.severity)}`}>{ev.agent_role}</span>
+                      <TraceTitle className="text-xs text-foreground">{ev.message}</TraceTitle>
+                      <TraceDescription className="text-[11px] ml-auto">[{formatTime(ev.timestamp)}]</TraceDescription>
+                    </TraceLine>
+                  </Trace>
+                ))
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-2">
+            <CardTitle className="text-sm">System Readiness & Controls</CardTitle>
+            <CardDescription className="text-xs">Quick operational actions</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2 text-xs">
+            <Link href="/applications" className="flex items-center justify-between p-2.5 rounded-lg bg-muted/60 hover:bg-muted transition">
+              <span className="flex items-center gap-2"><ShieldAlert className="w-4 h-4 text-amber-500" /> Pending Approvals</span>
+              <Badge variant={k.pending_approvals > 0 ? "default" : "secondary"}>{k.pending_approvals ?? 0}</Badge>
+            </Link>
+            <Link href="/providers" className="flex items-center justify-between p-2.5 rounded-lg bg-muted/60 hover:bg-muted transition">
+              <span className="flex items-center gap-2"><Cpu className="w-4 h-4 text-teal-500" /> Multi-LLM Router</span>
+              <span className="text-muted-foreground">Configure →</span>
+            </Link>
+            <Link href="/graph" className="flex items-center justify-between p-2.5 rounded-lg bg-muted/60 hover:bg-muted transition">
+              <span className="flex items-center gap-2"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> Dual-Graph Explorer</span>
+              <span className="text-muted-foreground">Inspect →</span>
+            </Link>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  );
+}

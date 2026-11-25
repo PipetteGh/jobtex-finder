@@ -1,0 +1,562 @@
+package llm
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/security"
+)
+
+const apiKeyAAD = "llm_providers.api_key_enc"
+
+// Router manages multi-provider LLM configs, failover, round-robin rotation, role routing, and usage accounting.
+type Router struct {
+	store      *db.Store
+	vault      *security.Vault
+	egress     *security.EgressGuard
+	httpClient *http.Client
+	rotCounter atomic.Uint64
+}
+
+// NewRouter creates a database-backed multi-provider LLM router.
+func NewRouter(store *db.Store, vault *security.Vault, egress *security.EgressGuard) *Router {
+	return &Router{
+		store:      store,
+		vault:      vault,
+		egress:     egress,
+		httpClient: egress.NewHTTPClient(90 * time.Second),
+	}
+}
+
+// SeedDefaultOllama ensures a local Ollama provider exists on first boot (disabled/ready for local use).
+func (r *Router) SeedDefaultOllama(ctx context.Context, ollamaURL string) {
+	if ollamaURL == "" {
+		ollamaURL = "http://localhost:11434"
+	}
+	_, _ = r.store.Pool.Exec(ctx, `
+		INSERT INTO llm_providers (name, provider_type, base_url, default_model, is_enabled, is_local, priority, context_window, temperature, timeout_seconds, data_sharing_policy, health_status)
+		VALUES ('Local Ollama', 'ollama', $1, 'llama3.1:8b', TRUE, TRUE, 50, 32768, 0.2, 120, 'local_only', 'unknown')
+		ON CONFLICT (name) DO NOTHING
+	`, ollamaURL)
+}
+
+// ListProviders returns all configured providers without leaking raw API keys.
+func (r *Router) ListProviders(ctx context.Context) ([]ProviderConfig, error) {
+	rows, err := r.store.Pool.Query(ctx, `
+		SELECT id, name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
+		       priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
+		       rate_limit_rpm, data_sharing_policy, health_status, last_checked_at, last_error,
+		       extra_config, created_at, updated_at
+		FROM llm_providers
+		ORDER BY priority ASC, created_at ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []ProviderConfig
+	for rows.Next() {
+		var p ProviderConfig
+		var encKey string
+		if err := rows.Scan(
+			&p.ID, &p.Name, &p.ProviderType, &p.BaseURL, &encKey, &p.DefaultModel,
+			&p.IsEnabled, &p.IsLocal, &p.Priority, &p.ContextWindow, &p.Temperature,
+			&p.TimeoutSeconds, &p.MonthlyBudgetUSD, &p.RateLimitRPM, &p.DataSharingPolicy,
+			&p.HealthStatus, &p.LastCheckedAt, &p.LastError, &p.ExtraConfig, &p.CreatedAt, &p.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		p.HasAPIKey = encKey != ""
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (r *Router) getProviderWithSecret(ctx context.Context, id string) (*ProviderConfig, error) {
+	var p ProviderConfig
+	var encKey string
+	err := r.store.Pool.QueryRow(ctx, `
+		SELECT id, name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
+		       priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
+		       rate_limit_rpm, data_sharing_policy, health_status, last_checked_at, last_error,
+		       extra_config, created_at, updated_at
+		FROM llm_providers WHERE id=$1
+	`, id).Scan(
+		&p.ID, &p.Name, &p.ProviderType, &p.BaseURL, &encKey, &p.DefaultModel,
+		&p.IsEnabled, &p.IsLocal, &p.Priority, &p.ContextWindow, &p.Temperature,
+		&p.TimeoutSeconds, &p.MonthlyBudgetUSD, &p.RateLimitRPM, &p.DataSharingPolicy,
+		&p.HealthStatus, &p.LastCheckedAt, &p.LastError, &p.ExtraConfig, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	p.HasAPIKey = encKey != ""
+	if encKey != "" {
+		plain, err := r.vault.Open(encKey, apiKeyAAD)
+		if err != nil {
+			return nil, fmt.Errorf("decrypt provider key: %w", err)
+		}
+		p.APIKey = plain
+	}
+	return &p, nil
+}
+
+// CreateProvider validates SSRF/config, encrypts the API key at rest, and saves a provider.
+func (r *Router) CreateProvider(ctx context.Context, cfg ProviderConfig) (*ProviderConfig, error) {
+	if strings.TrimSpace(cfg.Name) == "" {
+		return nil, errors.New("provider name is required")
+	}
+	if cfg.ContextWindow <= 0 {
+		cfg.ContextWindow = 128000
+	}
+	if cfg.TimeoutSeconds <= 0 {
+		cfg.TimeoutSeconds = 90
+	}
+	if cfg.Priority <= 0 {
+		cfg.Priority = 100
+	}
+	if cfg.MonthlyBudgetUSD <= 0 {
+		cfg.MonthlyBudgetUSD = 50.0
+	}
+	if cfg.RateLimitRPM <= 0 {
+		cfg.RateLimitRPM = 60
+	}
+	if cfg.ProviderType == ProviderOllama {
+		cfg.IsLocal = true
+		if cfg.DataSharingPolicy == "" {
+			cfg.DataSharingPolicy = "local_only"
+		}
+	} else if cfg.DataSharingPolicy == "" {
+		cfg.DataSharingPolicy = "explicit_consent"
+	}
+	if cfg.ExtraConfig == nil {
+		cfg.ExtraConfig = map[string]any{}
+	}
+	encKey, err := r.vault.Seal(cfg.APIKey, apiKeyAAD)
+	if err != nil {
+		return nil, err
+	}
+	var out ProviderConfig
+	err = r.store.Pool.QueryRow(ctx, `
+		INSERT INTO llm_providers (
+			name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
+			priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
+			rate_limit_rpm, data_sharing_policy, extra_config
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+		RETURNING id, name, provider_type, base_url, default_model, is_enabled, is_local,
+		          priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
+		          rate_limit_rpm, data_sharing_policy, health_status, last_checked_at, last_error,
+		          extra_config, created_at, updated_at
+	`, cfg.Name, cfg.ProviderType, cfg.BaseURL, encKey, cfg.DefaultModel, cfg.IsEnabled, cfg.IsLocal,
+		cfg.Priority, cfg.ContextWindow, cfg.Temperature, cfg.TimeoutSeconds, cfg.MonthlyBudgetUSD,
+		cfg.RateLimitRPM, cfg.DataSharingPolicy, cfg.ExtraConfig,
+	).Scan(
+		&out.ID, &out.Name, &out.ProviderType, &out.BaseURL, &out.DefaultModel, &out.IsEnabled, &out.IsLocal,
+		&out.Priority, &out.ContextWindow, &out.Temperature, &out.TimeoutSeconds, &out.MonthlyBudgetUSD,
+		&out.RateLimitRPM, &out.DataSharingPolicy, &out.HealthStatus, &out.LastCheckedAt, &out.LastError,
+		&out.ExtraConfig, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	out.HasAPIKey = encKey != ""
+	return &out, nil
+}
+
+// UpdateProvider modifies provider configuration (preserving existing encrypted key if APIKey is empty).
+func (r *Router) UpdateProvider(ctx context.Context, id string, cfg ProviderConfig) (*ProviderConfig, error) {
+	existing, err := r.getProviderWithSecret(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	keyToStore := existing.APIKey
+	if cfg.APIKey != "" {
+		keyToStore = cfg.APIKey
+	}
+	encKey, err := r.vault.Seal(keyToStore, apiKeyAAD)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Name == "" {
+		cfg.Name = existing.Name
+	}
+	if cfg.ProviderType == "" {
+		cfg.ProviderType = existing.ProviderType
+	}
+	if cfg.BaseURL == "" {
+		cfg.BaseURL = existing.BaseURL
+	}
+	if cfg.DefaultModel == "" {
+		cfg.DefaultModel = existing.DefaultModel
+	}
+	if cfg.ContextWindow <= 0 {
+		cfg.ContextWindow = existing.ContextWindow
+	}
+	if cfg.TimeoutSeconds <= 0 {
+		cfg.TimeoutSeconds = existing.TimeoutSeconds
+	}
+	if cfg.MonthlyBudgetUSD <= 0 {
+		cfg.MonthlyBudgetUSD = existing.MonthlyBudgetUSD
+	}
+	if cfg.DataSharingPolicy == "" {
+		cfg.DataSharingPolicy = existing.DataSharingPolicy
+	}
+	if cfg.ExtraConfig == nil {
+		cfg.ExtraConfig = existing.ExtraConfig
+	}
+
+	var out ProviderConfig
+	err = r.store.Pool.QueryRow(ctx, `
+		UPDATE llm_providers SET
+			name=$2, provider_type=$3, base_url=$4, api_key_enc=$5, default_model=$6,
+			is_enabled=$7, is_local=$8, priority=$9, context_window=$10, temperature=$11,
+			timeout_seconds=$12, monthly_budget_usd=$13, rate_limit_rpm=$14,
+			data_sharing_policy=$15, extra_config=$16, updated_at=NOW()
+		WHERE id=$1
+		RETURNING id, name, provider_type, base_url, default_model, is_enabled, is_local,
+		          priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
+		          rate_limit_rpm, data_sharing_policy, health_status, last_checked_at, last_error,
+		          extra_config, created_at, updated_at
+	`, id, cfg.Name, cfg.ProviderType, cfg.BaseURL, encKey, cfg.DefaultModel,
+		cfg.IsEnabled, cfg.IsLocal, cfg.Priority, cfg.ContextWindow, cfg.Temperature,
+		cfg.TimeoutSeconds, cfg.MonthlyBudgetUSD, cfg.RateLimitRPM, cfg.DataSharingPolicy, cfg.ExtraConfig,
+	).Scan(
+		&out.ID, &out.Name, &out.ProviderType, &out.BaseURL, &out.DefaultModel, &out.IsEnabled, &out.IsLocal,
+		&out.Priority, &out.ContextWindow, &out.Temperature, &out.TimeoutSeconds, &out.MonthlyBudgetUSD,
+		&out.RateLimitRPM, &out.DataSharingPolicy, &out.HealthStatus, &out.LastCheckedAt, &out.LastError,
+		&out.ExtraConfig, &out.CreatedAt, &out.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	out.HasAPIKey = encKey != ""
+	return &out, nil
+}
+
+// DeleteProvider removes a provider by ID.
+func (r *Router) DeleteProvider(ctx context.Context, id string) error {
+	_, err := r.store.Pool.Exec(ctx, `DELETE FROM llm_providers WHERE id=$1`, id)
+	return err
+}
+
+// TestProvider verifies live connectivity and updates health status & discovered models.
+func (r *Router) TestProvider(ctx context.Context, id string) ([]ModelInfo, error) {
+	p, err := r.getProviderWithSecret(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	cl, err := clientForProvider(p.ProviderType, r.httpClient)
+	if err != nil {
+		return nil, err
+	}
+	tctx, cancel := context.WithTimeout(ctx, time.Duration(maxInt(p.TimeoutSeconds, 15))*time.Second)
+	defer cancel()
+
+	if err := cl.TestConnection(tctx, *p); err != nil {
+		_, _ = r.store.Pool.Exec(ctx, `
+			UPDATE llm_providers SET health_status='unavailable', last_error=$2, last_checked_at=NOW(), updated_at=NOW() WHERE id=$1
+		`, id, err.Error())
+		return nil, err
+	}
+	models, _ := cl.ListModels(tctx, *p)
+	for _, m := range models {
+		_, _ = r.store.Pool.Exec(ctx, `
+			INSERT INTO llm_models (provider_id, model_id, display_name, context_window, cost_in_per_1m, cost_out_per_1m, supports_json, supports_streaming)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+			ON CONFLICT (provider_id, model_id) DO UPDATE SET display_name=EXCLUDED.display_name, context_window=EXCLUDED.context_window
+		`, id, m.ModelID, m.DisplayName, m.ContextWindow, m.CostInPer1M, m.CostOutPer1M, m.SupportsJSON, m.SupportsStreaming)
+	}
+	_, _ = r.store.Pool.Exec(ctx, `
+		UPDATE llm_providers SET health_status='healthy', last_error='', last_checked_at=NOW(), updated_at=NOW() WHERE id=$1
+	`, id)
+	return models, nil
+}
+
+// SetRoleAssignment assigns a preferred provider/model and fallbacks to an agent role.
+func (r *Router) SetRoleAssignment(ctx context.Context, a RoleAssignment) error {
+	if a.FallbackIDs == nil {
+		a.FallbackIDs = []string{}
+	}
+	var pid *string
+	if strings.TrimSpace(a.ProviderID) != "" {
+		pid = &a.ProviderID
+	}
+	_, err := r.store.Pool.Exec(ctx, `
+		INSERT INTO llm_role_assignments (agent_role, provider_id, model_id, fallback_ids, updated_at)
+		VALUES ($1, $2, $3, $4, NOW())
+		ON CONFLICT (agent_role) DO UPDATE SET provider_id=EXCLUDED.provider_id, model_id=EXCLUDED.model_id, fallback_ids=EXCLUDED.fallback_ids, updated_at=NOW()
+	`, a.AgentRole, pid, a.ModelID, a.FallbackIDs)
+	return err
+}
+
+// ListRoleAssignments returns all agent-to-model routing rules.
+func (r *Router) ListRoleAssignments(ctx context.Context) ([]RoleAssignment, error) {
+	rows, err := r.store.Pool.Query(ctx, `
+		SELECT agent_role, COALESCE(provider_id::text, ''), model_id, fallback_ids
+		FROM llm_role_assignments ORDER BY agent_role ASC
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []RoleAssignment
+	for rows.Next() {
+		var a RoleAssignment
+		if err := rows.Scan(&a.AgentRole, &a.ProviderID, &a.ModelID, &a.FallbackIDs); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// Complete routes an LLM request across role preferences, provider chains, rotation, and automatic failover.
+func (r *Router) Complete(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
+	candidates, modelOverride, err := r.resolveCandidateProviders(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidates) == 0 {
+		return nil, errors.New("no enabled LLM providers are available")
+	}
+
+	var errs []string
+	for _, p := range candidates {
+		// Enforce candidate CV cloud data-sharing policy
+		if req.ContainsPrivateCV && !p.IsLocal && p.DataSharingPolicy != "allowed" && !req.CloudDataConsent {
+			errs = append(errs, fmt.Sprintf("%s skipped: cloud CV data-sharing consent not enabled", p.Name))
+			continue
+		}
+		// Enforce monthly provider budget
+		if p.MonthlyBudgetUSD > 0 {
+			spent := r.providerMonthlySpend(ctx, p.ID)
+			if spent >= p.MonthlyBudgetUSD {
+				errs = append(errs, fmt.Sprintf("%s skipped: monthly budget ($%.2f) reached", p.Name, p.MonthlyBudgetUSD))
+				continue
+			}
+		}
+
+		cl, err := clientForProvider(p.ProviderType, r.httpClient)
+		if err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", p.Name, err))
+			continue
+		}
+		callReq := req
+		if callReq.Model == "" && modelOverride != "" {
+			callReq.Model = modelOverride
+		}
+		tctx, cancel := context.WithTimeout(ctx, time.Duration(maxInt(p.TimeoutSeconds, 30))*time.Second)
+		resp, err := cl.Complete(tctx, p, callReq)
+		cancel()
+		if err != nil {
+			r.recordUsage(ctx, p, pickModel(callReq.Model, p.DefaultModel, ""), req, 0, 0, 0, 0, false, err.Error())
+			_, _ = r.store.Pool.Exec(ctx, `UPDATE llm_providers SET health_status='degraded', last_error=$2, last_checked_at=NOW() WHERE id=$1`, p.ID, err.Error())
+			errs = append(errs, fmt.Sprintf("%s failed: %v", p.Name, err))
+			continue
+		}
+
+		r.recordUsage(ctx, p, resp.Model, req, resp.TokensIn, resp.TokensOut, resp.CostUSD, resp.LatencyMS, true, "")
+		_, _ = r.store.Pool.Exec(ctx, `UPDATE llm_providers SET health_status='healthy', last_error='', last_checked_at=NOW() WHERE id=$1`, p.ID)
+		return resp, nil
+	}
+	return nil, fmt.Errorf("all LLM providers failed: %s", strings.Join(errs, "; "))
+}
+
+// CompleteJSON invokes Complete with ExpectJSON=true, validates JSON syntax, and unmarshals into dst.
+func (r *Router) CompleteJSON(ctx context.Context, req ChatRequest, dst any) (*ChatResponse, error) {
+	req.ExpectJSON = true
+	var lastErr error
+	for attempt := 0; attempt < 2; attempt++ {
+		resp, err := r.Complete(ctx, req)
+		if err != nil {
+			return nil, err
+		}
+		cleaned := extractJSONPayload(resp.Content)
+		if err := json.Unmarshal([]byte(cleaned), dst); err != nil {
+			lastErr = fmt.Errorf("malformed structured JSON output from %s: %w", resp.ProviderName, err)
+			req.Messages = append(req.Messages,
+				ChatMessage{Role: "assistant", Content: resp.Content},
+				ChatMessage{Role: "user", Content: "Your previous response was not valid JSON. Return ONLY valid raw JSON matching the schema with no markdown fences."},
+			)
+			continue
+		}
+		return resp, nil
+	}
+	return nil, lastErr
+}
+
+func (r *Router) resolveCandidateProviders(ctx context.Context, req ChatRequest) ([]ProviderConfig, string, error) {
+	all, err := r.ListProviders(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	enabledByID := map[string]ProviderConfig{}
+	var enabledOrder []ProviderConfig
+	for _, p := range all {
+		if !p.IsEnabled {
+			continue
+		}
+		full, err := r.getProviderWithSecret(ctx, p.ID)
+		if err != nil {
+			continue
+		}
+		enabledByID[p.ID] = *full
+		enabledOrder = append(enabledOrder, *full)
+	}
+	if len(enabledOrder) == 0 {
+		return nil, "", nil
+	}
+
+	var orderedIDs []string
+	var modelOverride string
+
+	// 1. Explicit preferred provider
+	if req.PreferredProvider != "" {
+		orderedIDs = append(orderedIDs, req.PreferredProvider)
+	}
+	// 2. Role-specific assignment
+	if req.AgentRole != "" {
+		var pid, mid string
+		var fallbacks []string
+		err := r.store.Pool.QueryRow(ctx, `
+			SELECT COALESCE(provider_id::text,''), model_id, fallback_ids
+			FROM llm_role_assignments WHERE agent_role=$1
+		`, req.AgentRole).Scan(&pid, &mid, &fallbacks)
+		if err == nil {
+			if pid != "" {
+				orderedIDs = append(orderedIDs, pid)
+			}
+			if mid != "" {
+				modelOverride = mid
+			}
+			orderedIDs = append(orderedIDs, fallbacks...)
+		}
+	}
+	// 3. Task-level chain with optional rotation
+	if len(req.ProviderChain) > 0 {
+		chain := append([]string(nil), req.ProviderChain...)
+		if req.RotateProviders && len(chain) > 1 {
+			idx := int(r.rotCounter.Add(1)-1) % len(chain)
+			chain = append(chain[idx:], chain[:idx]...)
+		}
+		orderedIDs = append(orderedIDs, chain...)
+	}
+	// 4. All remaining enabled providers sorted by priority as automatic fallback
+	for _, p := range enabledOrder {
+		orderedIDs = append(orderedIDs, p.ID)
+	}
+
+	seen := map[string]bool{}
+	var result []ProviderConfig
+	for _, id := range orderedIDs {
+		if seen[id] {
+			continue
+		}
+		if p, ok := enabledByID[id]; ok {
+			seen[id] = true
+			result = append(result, p)
+		}
+	}
+	return result, modelOverride, nil
+}
+
+func (r *Router) providerMonthlySpend(ctx context.Context, providerID string) float64 {
+	var sum float64
+	_ = r.store.Pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(cost_usd), 0) FROM llm_usage
+		WHERE provider_id = $1 AND created_at >= date_trunc('month', NOW())
+	`, providerID).Scan(&sum)
+	return sum
+}
+
+func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string, req ChatRequest, tin, tout int64, cost float64, latency int, ok bool, errMsg string) {
+	var taskID *string
+	if strings.TrimSpace(req.TaskID) != "" {
+		taskID = &req.TaskID
+	}
+	_, _ = r.store.Pool.Exec(ctx, `
+		INSERT INTO llm_usage (provider_id, provider_name, model_id, task_id, worker_id, agent_role, tokens_in, tokens_out, cost_usd, latency_ms, success, error_message)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+	`, p.ID, p.Name, model, taskID, req.WorkerID, req.AgentRole, tin, tout, cost, latency, ok, errMsg)
+	if taskID != nil && ok {
+		_, _ = r.store.Pool.Exec(ctx, `
+			UPDATE tasks SET tokens_used = tokens_used + $2, spend_usd = spend_usd + $3, updated_at = NOW()
+			WHERE id = $1
+		`, *taskID, tin+tout, cost)
+	}
+}
+
+// GetUsageSummary returns aggregate token & estimated cost telemetry.
+func (r *Router) GetUsageSummary(ctx context.Context) (*UsageSummary, error) {
+	sum := &UsageSummary{
+		ByProvider: map[string]int64{},
+		CostByRole: map[string]float64{},
+	}
+	err := r.store.Pool.QueryRow(ctx, `
+		SELECT COUNT(*), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(cost_usd),0)
+		FROM llm_usage
+	`).Scan(&sum.TotalRequests, &sum.TotalTokensIn, &sum.TotalTokensOut, &sum.TotalCostUSD)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := r.store.Pool.Query(ctx, `SELECT provider_name, COALESCE(SUM(tokens_in+tokens_out),0) FROM llm_usage GROUP BY provider_name`)
+	if err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var k string
+			var v int64
+			if rows.Scan(&k, &v) == nil {
+				sum.ByProvider[k] = v
+			}
+		}
+	}
+	r2, err := r.store.Pool.Query(ctx, `SELECT agent_role, COALESCE(SUM(cost_usd),0) FROM llm_usage GROUP BY agent_role`)
+	if err == nil {
+		defer r2.Close()
+		for r2.Next() {
+			var k string
+			var v float64
+			if r2.Scan(&k, &v) == nil {
+				sum.CostByRole[k] = v
+			}
+		}
+	}
+	return sum, nil
+}
+
+func extractJSONPayload(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "```") {
+		if idx := strings.Index(s, "\n"); idx != -1 {
+			s = s[idx+1:]
+		}
+		if end := strings.LastIndex(s, "```"); end != -1 {
+			s = s[:end]
+		}
+		s = strings.TrimSpace(s)
+	}
+	startObj := strings.Index(s, "{")
+	startArr := strings.Index(s, "[")
+	start := -1
+	endChar := byte('}')
+	if startObj != -1 && (startArr == -1 || startObj < startArr) {
+		start = startObj
+		endChar = '}'
+	} else if startArr != -1 {
+		start = startArr
+		endChar = ']'
+	}
+	if start >= 0 {
+		if end := strings.LastIndexByte(s, endChar); end > start {
+			return s[start : end+1]
+		}
+	}
+	return s
+}

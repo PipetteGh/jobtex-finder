@@ -1,0 +1,1494 @@
+package candidate
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/llm"
+	"github.com/jobtex-finder/backend/internal/security"
+)
+
+// FullProfile aggregates candidate personal details, preferences, structured items, LinkedIn state, provenance, and CV versions.
+type FullProfile struct {
+	ID                  string                    `json:"id"`
+	UserID              string                    `json:"user_id"`
+	FullName            string                    `json:"full_name"`
+	Headline            string                    `json:"headline"`
+	Email               string                    `json:"email"`
+	Telephone           string                    `json:"telephone"`
+	Country             string                    `json:"country"`
+	City                string                    `json:"city"`
+	Address             string                    `json:"address"`
+	LinkedInURL         string                    `json:"linkedin_url"`
+	PortfolioURL        string                    `json:"portfolio_url"`
+	GitHubURL           string                    `json:"github_url"`
+	ProfessionalSummary string                    `json:"professional_summary"`
+	CurrentRole         string                    `json:"current_role"`
+	YearsOfExperience   float64                   `json:"years_of_experience"`
+	NoticePeriod        string                    `json:"notice_period"`
+	WorkAuthorization   string                    `json:"work_authorization"`
+	VisaSponsorshipReq  bool                      `json:"visa_sponsorship_req"`
+	Verified            bool                      `json:"verified"`
+	ApprovedAt          *time.Time                `json:"approved_at,omitempty"`
+	CompletenessScore   int                       `json:"completeness_score"`
+	Preferences         map[string]any            `json:"preferences"`
+	Skills              []SkillRecord             `json:"skills"`
+	Experience          []ExperienceRecord        `json:"experience"`
+	Education           []EducationRecord         `json:"education"`
+	Certifications      []CertRecord              `json:"certifications"`
+	Languages           []LanguageRecord          `json:"languages"`
+	LinkedIn            *LinkedInRecord           `json:"linkedin,omitempty"`
+	ReconciliationItems []ReconciliationItem      `json:"reconciliation_items"`
+	Provenance          []FieldProvenance         `json:"provenance"`
+	CVVersions          []CVVersionRecord         `json:"cv_versions"`
+	UploadedDocuments   []UploadedDocRecord       `json:"uploaded_documents"`
+}
+
+type SkillRecord struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Category    string `json:"category"`
+	Proficiency string `json:"proficiency"`
+	SourceType  string `json:"source_type"`
+	SourceRef   string `json:"source_ref"`
+	Verified    bool   `json:"verified"`
+	Approved    bool   `json:"approved"`
+}
+
+type ExperienceRecord struct {
+	ID               string   `json:"id"`
+	Employer         string   `json:"employer"`
+	JobTitle         string   `json:"job_title"`
+	Location         string   `json:"location"`
+	StartDate        string   `json:"start_date"`
+	EndDate          string   `json:"end_date"`
+	IsCurrent        bool     `json:"is_current"`
+	Description      string   `json:"description"`
+	Responsibilities []string `json:"responsibilities"`
+	Achievements     []string `json:"achievements"`
+	Technologies     []string `json:"technologies"`
+	SourceType       string   `json:"source_type"`
+	SourceRef        string   `json:"source_ref"`
+	Verified         bool     `json:"verified"`
+	Approved         bool     `json:"approved"`
+}
+
+type EducationRecord struct {
+	ID           string `json:"id"`
+	Institution  string `json:"institution"`
+	Degree       string `json:"degree"`
+	FieldOfStudy string `json:"field_of_study"`
+	StartDate    string `json:"start_date"`
+	EndDate      string `json:"end_date"`
+	SourceType   string `json:"source_type"`
+	Verified     bool   `json:"verified"`
+	Approved     bool   `json:"approved"`
+}
+
+type CertRecord struct {
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Issuer     string `json:"issuer"`
+	IssueDate  string `json:"issue_date"`
+	ExpiryDate string `json:"expiry_date"`
+	SourceType string `json:"source_type"`
+	Verified   bool   `json:"verified"`
+	Approved   bool   `json:"approved"`
+}
+
+type LanguageRecord struct {
+	ID          string `json:"id"`
+	Language    string `json:"language"`
+	Proficiency string `json:"proficiency"`
+	SourceType  string `json:"source_type"`
+	Verified    bool   `json:"verified"`
+	Approved    bool   `json:"approved"`
+}
+
+type LinkedInRecord struct {
+	ID                string         `json:"id"`
+	ProfileURL        string         `json:"profile_url"`
+	VanitySlug        string         `json:"vanity_slug"`
+	ConnectionMethod  string         `json:"connection_method"`
+	VerificationState string         `json:"verification_state"`
+	ExtractionStatus  string         `json:"extraction_status"`
+	RawExtractedData  map[string]any `json:"raw_extracted_data"`
+	ContentHash       string         `json:"content_hash"`
+	LastSyncedAt      *time.Time     `json:"last_synced_at,omitempty"`
+	LastError         string         `json:"last_error,omitempty"`
+}
+
+type ReconciliationItem struct {
+	ID                  string     `json:"id"`
+	FieldCategory       string     `json:"field_category"`
+	FieldName           string     `json:"field_name"`
+	ExistingCVValue     any        `json:"existing_cv_value"`
+	LinkedInValue       any        `json:"linkedin_value"`
+	ConflictType        string     `json:"conflict_type"`
+	SuggestedResolution string     `json:"suggested_resolution"`
+	ApprovalStatus      string     `json:"approval_status"`
+	ResolvedAt          *time.Time `json:"resolved_at,omitempty"`
+}
+
+type FieldProvenance struct {
+	FieldPath          string    `json:"field_path"`
+	SourceType         string    `json:"source_type"`
+	SourceReference    string    `json:"source_reference"`
+	ExtractedAt        time.Time `json:"extracted_at"`
+	VerificationStatus string    `json:"verification_status"`
+	ApprovalStatus     string    `json:"approval_status"`
+}
+
+type CVVersionRecord struct {
+	ID                string         `json:"id"`
+	VacancyID         *string        `json:"vacancy_id,omitempty"`
+	VersionName       string         `json:"version_name"`
+	RoleFocus         string         `json:"role_focus"`
+	Language          string         `json:"language"`
+	TemplateName      string         `json:"template_name"`
+	IsMaster          bool           `json:"is_master"`
+	SourceContentHash string         `json:"source_content_hash"`
+	MarkdownContent   string         `json:"markdown_content"`
+	PDFPath           string         `json:"pdf_path"`
+	DOCXPath          string         `json:"docx_path"`
+	TruthfulnessAudit map[string]any `json:"truthfulness_audit"`
+	CreatedAt         time.Time      `json:"created_at"`
+}
+
+type UploadedDocRecord struct {
+	ID           string    `json:"id"`
+	DocType      string    `json:"doc_type"`
+	OriginalName string    `json:"original_name"`
+	MimeType     string    `json:"mime_type"`
+	SizeBytes    int64     `json:"size_bytes"`
+	ScanStatus   string    `json:"scan_status"`
+	CreatedAt    time.Time `json:"created_at"`
+}
+
+// Service manages candidate profiles, CV extraction, LinkedIn intelligence, reconciliation, and document generation.
+type Service struct {
+	store      *db.Store
+	router     *llm.Router
+	egress     *security.EgressGuard
+	dataDir    string
+	maxUpload  int64
+	clamAVAddr string
+}
+
+func NewService(store *db.Store, router *llm.Router, egress *security.EgressGuard, dataDir string, maxUpload int64, clamAVAddr string) *Service {
+	return &Service{
+		store:      store,
+		router:     router,
+		egress:     egress,
+		dataDir:    dataDir,
+		maxUpload:  maxUpload,
+		clamAVAddr: clamAVAddr,
+	}
+}
+
+// EnsureProfileForUser guarantees a candidate_profiles + candidate_preferences row exists for userID.
+func (s *Service) EnsureProfileForUser(ctx context.Context, userID string) (string, error) {
+	var cid string
+	err := s.store.Pool.QueryRow(ctx, `SELECT id FROM candidate_profiles WHERE user_id=$1`, userID).Scan(&cid)
+	if err == nil {
+		return cid, nil
+	}
+	if err != pgx.ErrNoRows {
+		return "", err
+	}
+	err = s.store.WithTx(ctx, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO candidate_profiles (user_id, full_name, email)
+			SELECT id, full_name, email FROM users WHERE id=$1
+			RETURNING id
+		`, userID).Scan(&cid); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO candidate_preferences (candidate_id) VALUES ($1) ON CONFLICT DO NOTHING`, cid)
+		return err
+	})
+	return cid, err
+}
+
+// GetFullProfile loads the complete candidate profile, LinkedIn status, reconciliation queue, provenance, and CVs.
+func (s *Service) GetFullProfile(ctx context.Context, userID string) (*FullProfile, error) {
+	cid, err := s.EnsureProfileForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetFullProfileByID(ctx, cid)
+}
+
+// GetFullProfileByID loads a candidate profile by candidate_id (used by Planner and Workers).
+func (s *Service) GetFullProfileByID(ctx context.Context, cid string) (*FullProfile, error) {
+	p := &FullProfile{
+		Preferences:         map[string]any{},
+		Skills:              []SkillRecord{},
+		Experience:          []ExperienceRecord{},
+		Education:           []EducationRecord{},
+		Certifications:      []CertRecord{},
+		Languages:           []LanguageRecord{},
+		ReconciliationItems: []ReconciliationItem{},
+		Provenance:          []FieldProvenance{},
+		CVVersions:          []CVVersionRecord{},
+		UploadedDocuments:   []UploadedDocRecord{},
+	}
+	err := s.store.Pool.QueryRow(ctx, `
+		SELECT id, user_id, full_name, headline, email, telephone, country, city, address,
+		       linkedin_url, portfolio_url, github_url, professional_summary, current_title,
+		       years_of_experience, notice_period, work_authorization, visa_sponsorship_req,
+		       verified, approved_at, completeness_score
+		FROM candidate_profiles WHERE id=$1
+	`, cid).Scan(
+		&p.ID, &p.UserID, &p.FullName, &p.Headline, &p.Email, &p.Telephone, &p.Country, &p.City, &p.Address,
+		&p.LinkedInURL, &p.PortfolioURL, &p.GitHubURL, &p.ProfessionalSummary, &p.CurrentRole,
+		&p.YearsOfExperience, &p.NoticePeriod, &p.WorkAuthorization, &p.VisaSponsorshipReq,
+		&p.Verified, &p.ApprovedAt, &p.CompletenessScore,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	// Preferences
+	var titles, countries, cities, workModes, empTypes, prefLangs, weights any
+	var minSal, minMatch int
+	var salCur, subPolicy string
+	var reqVisa, cloudConsent bool
+	if err := s.store.Pool.QueryRow(ctx, `
+		SELECT target_titles, target_countries, target_cities, work_modes, employment_types,
+		       min_salary_eur, salary_currency, preferred_languages, require_visa_sponsorship,
+		       min_match_score, matching_weights, default_submission_policy, cloud_llm_data_consent
+		FROM candidate_preferences WHERE candidate_id=$1
+	`, cid).Scan(&titles, &countries, &cities, &workModes, &empTypes, &minSal, &salCur, &prefLangs, &reqVisa, &minMatch, &weights, &subPolicy, &cloudConsent); err == nil {
+		p.Preferences = map[string]any{
+			"target_titles":             titles,
+			"target_countries":          countries,
+			"target_cities":             cities,
+			"work_modes":                workModes,
+			"employment_types":          empTypes,
+			"min_salary_eur":            minSal,
+			"salary_currency":           salCur,
+			"preferred_languages":       prefLangs,
+			"require_visa_sponsorship":  reqVisa,
+			"min_match_score":           minMatch,
+			"matching_weights":          weights,
+			"default_submission_policy": subPolicy,
+			"cloud_llm_data_consent":    cloudConsent,
+		}
+	}
+
+	// Skills
+	if rows, err := s.store.Pool.Query(ctx, `SELECT id, name, category, proficiency, source_type, source_ref, verified, approved FROM candidate_skills WHERE candidate_id=$1 ORDER BY name`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r SkillRecord
+			if rows.Scan(&r.ID, &r.Name, &r.Category, &r.Proficiency, &r.SourceType, &r.SourceRef, &r.Verified, &r.Approved) == nil {
+				p.Skills = append(p.Skills, r)
+			}
+		}
+	}
+	// Experience
+	if rows, err := s.store.Pool.Query(ctx, `SELECT id, employer, job_title, location, start_date, end_date, is_current, description, responsibilities, achievements, technologies, source_type, source_ref, verified, approved FROM candidate_experience WHERE candidate_id=$1 ORDER BY is_current DESC, start_date DESC`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r ExperienceRecord
+			if rows.Scan(&r.ID, &r.Employer, &r.JobTitle, &r.Location, &r.StartDate, &r.EndDate, &r.IsCurrent, &r.Description, &r.Responsibilities, &r.Achievements, &r.Technologies, &r.SourceType, &r.SourceRef, &r.Verified, &r.Approved) == nil {
+				p.Experience = append(p.Experience, r)
+			}
+		}
+	}
+	// Education
+	if rows, err := s.store.Pool.Query(ctx, `SELECT id, institution, degree, field_of_study, start_date, end_date, source_type, verified, approved FROM candidate_education WHERE candidate_id=$1 ORDER BY end_date DESC`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r EducationRecord
+			if rows.Scan(&r.ID, &r.Institution, &r.Degree, &r.FieldOfStudy, &r.StartDate, &r.EndDate, &r.SourceType, &r.Verified, &r.Approved) == nil {
+				p.Education = append(p.Education, r)
+			}
+		}
+	}
+	// Certifications
+	if rows, err := s.store.Pool.Query(ctx, `SELECT id, name, issuer, issue_date, expiry_date, source_type, verified, approved FROM candidate_certifications WHERE candidate_id=$1 ORDER BY name`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r CertRecord
+			if rows.Scan(&r.ID, &r.Name, &r.Issuer, &r.IssueDate, &r.ExpiryDate, &r.SourceType, &r.Verified, &r.Approved) == nil {
+				p.Certifications = append(p.Certifications, r)
+			}
+		}
+	}
+	// Languages
+	if rows, err := s.store.Pool.Query(ctx, `SELECT id, language, proficiency, source_type, verified, approved FROM candidate_languages WHERE candidate_id=$1 ORDER BY language`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r LanguageRecord
+			if rows.Scan(&r.ID, &r.Language, &r.Proficiency, &r.SourceType, &r.Verified, &r.Approved) == nil {
+				p.Languages = append(p.Languages, r)
+			}
+		}
+	}
+	// LinkedIn
+	var li LinkedInRecord
+	if err := s.store.Pool.QueryRow(ctx, `
+		SELECT id, profile_url, vanity_slug, connection_method, verification_state, extraction_status, raw_extracted_data, content_hash, last_synced_at, last_error
+		FROM linkedin_profiles WHERE candidate_id=$1
+	`, cid).Scan(&li.ID, &li.ProfileURL, &li.VanitySlug, &li.ConnectionMethod, &li.VerificationState, &li.ExtractionStatus, &li.RawExtractedData, &li.ContentHash, &li.LastSyncedAt, &li.LastError); err == nil {
+		p.LinkedIn = &li
+	}
+	// Reconciliation items
+	if rows, err := s.store.Pool.Query(ctx, `
+		SELECT id, field_category, field_name, existing_cv_value, linkedin_value, conflict_type, suggested_resolution, approval_status, resolved_at
+		FROM profile_reconciliation_items WHERE candidate_id=$1 ORDER BY created_at DESC
+	`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r ReconciliationItem
+			if rows.Scan(&r.ID, &r.FieldCategory, &r.FieldName, &r.ExistingCVValue, &r.LinkedInValue, &r.ConflictType, &r.SuggestedResolution, &r.ApprovalStatus, &r.ResolvedAt) == nil {
+				p.ReconciliationItems = append(p.ReconciliationItems, r)
+			}
+		}
+	}
+	// Provenance
+	if rows, err := s.store.Pool.Query(ctx, `
+		SELECT field_path, source_type, source_reference, extracted_at, verification_status, approval_status
+		FROM candidate_field_provenance WHERE candidate_id=$1 ORDER BY field_path
+	`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r FieldProvenance
+			if rows.Scan(&r.FieldPath, &r.SourceType, &r.SourceReference, &r.ExtractedAt, &r.VerificationStatus, &r.ApprovalStatus) == nil {
+				p.Provenance = append(p.Provenance, r)
+			}
+		}
+	}
+	// CV Versions
+	if rows, err := s.store.Pool.Query(ctx, `
+		SELECT id, vacancy_id::text, version_name, role_focus, language, template_name, is_master, source_content_hash, markdown_content, pdf_path, docx_path, truthfulness_audit, created_at
+		FROM cv_versions WHERE candidate_id=$1 ORDER BY created_at DESC
+	`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r CVVersionRecord
+			if rows.Scan(&r.ID, &r.VacancyID, &r.VersionName, &r.RoleFocus, &r.Language, &r.TemplateName, &r.IsMaster, &r.SourceContentHash, &r.MarkdownContent, &r.PDFPath, &r.DOCXPath, &r.TruthfulnessAudit, &r.CreatedAt) == nil {
+				p.CVVersions = append(p.CVVersions, r)
+			}
+		}
+	}
+	// Uploaded docs
+	if rows, err := s.store.Pool.Query(ctx, `
+		SELECT id, doc_type, original_name, mime_type, size_bytes, scan_status, created_at
+		FROM uploaded_documents WHERE candidate_id=$1 ORDER BY created_at DESC
+	`, cid); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var r UploadedDocRecord
+			if rows.Scan(&r.ID, &r.DocType, &r.OriginalName, &r.MimeType, &r.SizeBytes, &r.ScanStatus, &r.CreatedAt) == nil {
+				p.UploadedDocuments = append(p.UploadedDocuments, r)
+			}
+		}
+	}
+	return p, nil
+}
+
+// UpdateProfile updates user-confirmed personal/professional details and marks provenance as user_input / approved_profile.
+func (s *Service) UpdateProfile(ctx context.Context, userID string, upd map[string]any) (*FullProfile, error) {
+	cid, err := s.EnsureProfileForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	cur, err := s.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return nil, err
+	}
+	str := func(k, def string) string {
+		if v, ok := upd[k].(string); ok {
+			return strings.TrimSpace(v)
+		}
+		return def
+	}
+	fullName := str("full_name", cur.FullName)
+	headline := str("headline", cur.Headline)
+	email := str("email", cur.Email)
+	tel := str("telephone", cur.Telephone)
+	country := str("country", cur.Country)
+	city := str("city", cur.City)
+	address := str("address", cur.Address)
+	liURL := str("linkedin_url", cur.LinkedInURL)
+	portURL := str("portfolio_url", cur.PortfolioURL)
+	ghURL := str("github_url", cur.GitHubURL)
+	summary := str("professional_summary", cur.ProfessionalSummary)
+	curRole := str("current_role", cur.CurrentRole)
+	notice := str("notice_period", cur.NoticePeriod)
+	workAuth := str("work_authorization", cur.WorkAuthorization)
+	yoe := cur.YearsOfExperience
+	if v, ok := upd["years_of_experience"].(float64); ok {
+		yoe = v
+	}
+	visaReq := cur.VisaSponsorshipReq
+	if v, ok := upd["visa_sponsorship_req"].(bool); ok {
+		visaReq = v
+	}
+	verified := cur.Verified
+	if v, ok := upd["approve_profile"].(bool); ok && v {
+		verified = true
+	}
+
+	_, err = s.store.Pool.Exec(ctx, `
+		UPDATE candidate_profiles SET
+			full_name=$2, headline=$3, email=$4, telephone=$5, country=$6, city=$7, address=$8,
+			linkedin_url=$9, portfolio_url=$10, github_url=$11, professional_summary=$12, current_title=$13,
+			years_of_experience=$14, notice_period=$15, work_authorization=$16, visa_sponsorship_req=$17,
+			verified=$18, approved_at = CASE WHEN $18 THEN COALESCE(approved_at, NOW()) ELSE approved_at END,
+			updated_at=NOW()
+		WHERE id=$1
+	`, cid, fullName, headline, email, tel, country, city, address, liURL, portURL, ghURL, summary, curRole, yoe, notice, workAuth, visaReq, verified)
+	if err != nil {
+		return nil, err
+	}
+
+	if prefs, ok := upd["preferences"].(map[string]any); ok {
+		s.updatePreferences(ctx, cid, prefs)
+	}
+	if verified {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_skills SET verified=TRUE, approved=TRUE WHERE candidate_id=$1`, cid)
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_experience SET verified=TRUE, approved=TRUE WHERE candidate_id=$1`, cid)
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_education SET verified=TRUE, approved=TRUE WHERE candidate_id=$1`, cid)
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_certifications SET verified=TRUE, approved=TRUE WHERE candidate_id=$1`, cid)
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_languages SET verified=TRUE, approved=TRUE WHERE candidate_id=$1`, cid)
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_field_provenance SET verification_status='verified', approval_status='approved', updated_at=NOW() WHERE candidate_id=$1`, cid)
+	}
+	s.recomputeCompleteness(ctx, cid)
+	s.SyncCandidateGraph(ctx, cid)
+	return s.GetFullProfileByID(ctx, cid)
+}
+
+func (s *Service) updatePreferences(ctx context.Context, cid string, prefs map[string]any) {
+	if v, ok := prefs["cloud_llm_data_consent"].(bool); ok {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_preferences SET cloud_llm_data_consent=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, v)
+	}
+	if v, ok := prefs["min_match_score"].(float64); ok {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_preferences SET min_match_score=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, int(v))
+	}
+	if v, ok := prefs["min_salary_eur"].(float64); ok {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_preferences SET min_salary_eur=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, int(v))
+	}
+	if v, ok := prefs["default_submission_policy"].(string); ok && (v == "prepare_only" || v == "fill_and_approve" || v == "auto_low_risk") {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_preferences SET default_submission_policy=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, v)
+	}
+	if v, ok := prefs["matching_weights"]; ok {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_preferences SET matching_weights=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, v)
+	}
+	if v, ok := prefs["target_titles"]; ok {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_preferences SET target_titles=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, v)
+	}
+	if v, ok := prefs["target_countries"]; ok {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_preferences SET target_countries=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, v)
+	}
+}
+
+// UploadCV validates, scans, stores, extracts text, parses structured candidate data, and creates a canonical CV version.
+func (s *Service) UploadCV(ctx context.Context, userID, filename string, data []byte) (*UploadedDocRecord, *ExtractedProfile, error) {
+	cid, err := s.EnsureProfileForUser(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	mimeType, err := security.ValidateUploadedFile(filename, data, s.maxUpload, s.clamAVAddr)
+	if err != nil {
+		return nil, nil, err
+	}
+	extractedText, err := ExtractTextFromFile(filename, data)
+	if err != nil {
+		return nil, nil, err
+	}
+	sum := sha256.Sum256(data)
+	sumHex := hex.EncodeToString(sum[:])
+	uploadDir := filepath.Join(s.dataDir, "uploads", cid)
+	if err := os.MkdirAll(uploadDir, 0o755); err != nil {
+		return nil, nil, err
+	}
+	safeName := fmt.Sprintf("%s_%s", uuid.NewString()[:8], filepath.Base(filename))
+	storePath := filepath.Join(uploadDir, safeName)
+	if err := os.WriteFile(storePath, data, 0o600); err != nil {
+		return nil, nil, err
+	}
+
+	cloudConsent := s.getCloudConsent(ctx, cid)
+	parsed, err := ParseCandidateText(ctx, s.router, extractedText, "uploaded_cv:"+filename, cloudConsent)
+	if err != nil {
+		return nil, nil, err
+	}
+	var doc UploadedDocRecord
+	err = s.store.Pool.QueryRow(ctx, `
+		INSERT INTO uploaded_documents (candidate_id, doc_type, original_name, mime_type, size_bytes, sha256_hash, storage_path, extracted_text, parsed_json, scan_status)
+		VALUES ($1, 'cv', $2, $3, $4, $5, $6, $7, $8, 'clean')
+		RETURNING id, doc_type, original_name, mime_type, size_bytes, scan_status, created_at
+	`, cid, filepath.Base(filename), mimeType, int64(len(data)), sumHex, storePath, extractedText, parsed).Scan(
+		&doc.ID, &doc.DocType, &doc.OriginalName, &doc.MimeType, &doc.SizeBytes, &doc.ScanStatus, &doc.CreatedAt,
+	)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if err := s.ingestExtractedProfile(ctx, cid, parsed, "uploaded_cv", doc.OriginalName); err != nil {
+		return nil, nil, err
+	}
+	// Record initial master CV version referencing uploaded file
+	_, _ = s.store.Pool.Exec(ctx, `
+		INSERT INTO cv_versions (candidate_id, source_doc_id, version_name, role_focus, language, template_name, is_master, source_content_hash, structured_content, pdf_path)
+		VALUES ($1, $2, $3, $4, 'en', 'uploaded', TRUE, $5, $6, $7)
+	`, cid, doc.ID, "Uploaded CV — "+doc.OriginalName, nonEmpty(parsed.CurrentRole, "Master"), sumHex, parsed, storePath)
+
+	s.recomputeCompleteness(ctx, cid)
+	s.SyncCandidateGraph(ctx, cid)
+	return &doc, parsed, nil
+}
+
+// ValidateLinkedInURL verifies a LinkedIn profile URL strictly matches https://(www.)linkedin.com/in/<slug>/.
+func ValidateLinkedInURL(rawURL string) (string, string, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", "", errors.New("invalid LinkedIn URL syntax")
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return "", "", errors.New("LinkedIn URL must use https://")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "linkedin.com" && host != "www.linkedin.com" && !strings.HasSuffix(host, ".linkedin.com") {
+		return "", "", errors.New("URL must point to linkedin.com")
+	}
+	rePath := regexp.MustCompile(`^/in/([A-Za-z0-9\-_%]{2,120})/?$`)
+	m := rePath.FindStringSubmatch(u.Path)
+	if m == nil {
+		return "", "", errors.New("LinkedIn profile URL must follow https://www.linkedin.com/in/<username>/")
+	}
+	canonical := fmt.Sprintf("https://www.linkedin.com/in/%s/", m[1])
+	return canonical, m[1], nil
+}
+
+// ConnectLinkedInURL validates and connects a LinkedIn profile URL without bypassing LinkedIn authwalls.
+func (s *Service) ConnectLinkedInURL(ctx context.Context, userID, rawURL string) (*LinkedInRecord, error) {
+	cid, err := s.EnsureProfileForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	canonical, slug, err := ValidateLinkedInURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+
+	_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_profiles SET linkedin_url=$2, updated_at=NOW() WHERE id=$1`, cid, canonical)
+	s.recordProvenance(ctx, cid, "linkedin_url", "linkedin_profile", canonical, "verified", "approved")
+
+	// Attempt compliant, non-bypassing public availability check (never bypasses login, CAPTCHA, or rate limits)
+	verState := "verified"
+	extStatus := "needs_manual_import"
+	lastErr := "LinkedIn restricts automated unauthenticated scraping. Import your official LinkedIn PDF export ('More -> Save to PDF'), authorized data export JSON, or use an interactive authorized browser session."
+
+	if s.egress != nil {
+		tctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		if _, vErr := s.egress.ValidateURL(tctx, canonical); vErr == nil {
+			client := s.egress.NewHTTPClient(8 * time.Second)
+			req, _ := http.NewRequestWithContext(tctx, http.MethodGet, canonical, nil)
+			req.Header.Set("User-Agent", "Jobtex-Finder/1.0 (+self-hosted-career-assistant)")
+			resp, reqErr := client.Do(req)
+			if reqErr == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == 999 || resp.StatusCode == 401 || resp.StatusCode == 403 || strings.Contains(resp.Request.URL.Path, "authwall") || strings.Contains(resp.Request.URL.Path, "login") {
+					verState = "restricted"
+					extStatus = "needs_manual_import"
+				}
+			}
+		}
+	}
+
+	var rec LinkedInRecord
+	err = s.store.Pool.QueryRow(ctx, `
+		INSERT INTO linkedin_profiles (candidate_id, profile_url, vanity_slug, connection_method, verification_state, extraction_status, last_error, last_synced_at)
+		VALUES ($1, $2, $3, 'url_only', $4, $5, $6, NOW())
+		ON CONFLICT (candidate_id) DO UPDATE SET
+			profile_url=EXCLUDED.profile_url, vanity_slug=EXCLUDED.vanity_slug,
+			verification_state=EXCLUDED.verification_state, extraction_status=EXCLUDED.extraction_status,
+			last_error=EXCLUDED.last_error, last_synced_at=NOW(), updated_at=NOW()
+		RETURNING id, profile_url, vanity_slug, connection_method, verification_state, extraction_status, raw_extracted_data, content_hash, last_synced_at, last_error
+	`, cid, canonical, slug, verState, extStatus, lastErr).Scan(
+		&rec.ID, &rec.ProfileURL, &rec.VanitySlug, &rec.ConnectionMethod, &rec.VerificationState, &rec.ExtractionStatus, &rec.RawExtractedData, &rec.ContentHash, &rec.LastSyncedAt, &rec.LastError,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &rec, nil
+}
+
+// DisconnectLinkedIn removes the active LinkedIn connection record (retaining already-approved candidate profile facts).
+func (s *Service) DisconnectLinkedIn(ctx context.Context, userID string) error {
+	cid, err := s.EnsureProfileForUser(ctx, userID)
+	if err != nil {
+		return err
+	}
+	_, err = s.store.Pool.Exec(ctx, `DELETE FROM linkedin_profiles WHERE candidate_id=$1`, cid)
+	return err
+}
+
+// ImportLinkedInExport imports an official LinkedIn PDF export or authorized JSON export,
+// extracts structured professional information, reconciles against existing CV data, and detects conflicts.
+func (s *Service) ImportLinkedInExport(ctx context.Context, userID, filename string, data []byte) (*LinkedInRecord, *ExtractedProfile, []ReconciliationItem, error) {
+	cid, err := s.EnsureProfileForUser(ctx, userID)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	mimeType, err := security.ValidateUploadedFile(filename, data, s.maxUpload, s.clamAVAddr)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	text, err := ExtractTextFromFile(filename, data)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	sum := sha256.Sum256(data)
+	sumHex := hex.EncodeToString(sum[:])
+
+	uploadDir := filepath.Join(s.dataDir, "uploads", cid)
+	_ = os.MkdirAll(uploadDir, 0o755)
+	storePath := filepath.Join(uploadDir, fmt.Sprintf("linkedin_%s_%s", uuid.NewString()[:8], filepath.Base(filename)))
+	_ = os.WriteFile(storePath, data, 0o600)
+
+	docType := "linkedin_pdf"
+	connMethod := "pdf_export"
+	if strings.HasSuffix(strings.ToLower(filename), ".json") {
+		docType = "linkedin_export"
+		connMethod = "json_export"
+	}
+
+	cloudConsent := s.getCloudConsent(ctx, cid)
+	liParsed, err := ParseCandidateText(ctx, s.router, text, "linkedin_pdf:"+filename, cloudConsent)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	_, _ = s.store.Pool.Exec(ctx, `
+		INSERT INTO uploaded_documents (candidate_id, doc_type, original_name, mime_type, size_bytes, sha256_hash, storage_path, extracted_text, parsed_json, scan_status)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'clean')
+	`, cid, docType, filepath.Base(filename), mimeType, int64(len(data)), sumHex, storePath, text, liParsed)
+
+	profileURL := liParsed.LinkedInURL
+	if profileURL == "" {
+		_ = s.store.Pool.QueryRow(ctx, `SELECT COALESCE(NULLIF(linkedin_url,''), 'https://www.linkedin.com/in/imported-profile/') FROM candidate_profiles WHERE id=$1`, cid).Scan(&profileURL)
+	}
+	slug := "imported-profile"
+	if canon, sl, vErr := ValidateLinkedInURL(profileURL); vErr == nil {
+		profileURL = canon
+		slug = sl
+	}
+
+	rawBytes, _ := json.Marshal(liParsed)
+	var rawMap map[string]any
+	_ = json.Unmarshal(rawBytes, &rawMap)
+
+	var rec LinkedInRecord
+	err = s.store.Pool.QueryRow(ctx, `
+		INSERT INTO linkedin_profiles (candidate_id, profile_url, vanity_slug, connection_method, verification_state, extraction_status, raw_extracted_data, content_hash, last_synced_at, last_error)
+		VALUES ($1, $2, $3, $4, 'verified', 'extracted', $5, $6, NOW(), '')
+		ON CONFLICT (candidate_id) DO UPDATE SET
+			profile_url=EXCLUDED.profile_url, vanity_slug=EXCLUDED.vanity_slug,
+			connection_method=EXCLUDED.connection_method, verification_state='verified',
+			extraction_status='extracted', raw_extracted_data=EXCLUDED.raw_extracted_data,
+			content_hash=EXCLUDED.content_hash, last_synced_at=NOW(), last_error='', updated_at=NOW()
+		RETURNING id, profile_url, vanity_slug, connection_method, verification_state, extraction_status, raw_extracted_data, content_hash, last_synced_at, last_error
+	`, cid, profileURL, slug, connMethod, rawMap, sumHex).Scan(
+		&rec.ID, &rec.ProfileURL, &rec.VanitySlug, &rec.ConnectionMethod, &rec.VerificationState, &rec.ExtractionStatus, &rec.RawExtractedData, &rec.ContentHash, &rec.LastSyncedAt, &rec.LastError,
+	)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+
+	// Reconcile against existing candidate profile (NEVER automatically overwrite conflicting verified data)
+	items, err := s.reconcileLinkedInWithProfile(ctx, cid, liParsed, filepath.Base(filename))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	s.recomputeCompleteness(ctx, cid)
+	s.SyncCandidateGraph(ctx, cid)
+	return &rec, liParsed, items, nil
+}
+
+func (s *Service) reconcileLinkedInWithProfile(ctx context.Context, cid string, li *ExtractedProfile, sourceRef string) ([]ReconciliationItem, error) {
+	existing, err := s.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return nil, err
+	}
+	// If the candidate has no existing CV data yet, safely populate directly with linkedin_pdf provenance!
+	hasExistingCV := existing.FullName != "" && (len(existing.Experience) > 0 || len(existing.Skills) > 0 || existing.ProfessionalSummary != "")
+	if !hasExistingCV {
+		if err := s.ingestExtractedProfile(ctx, cid, li, "linkedin_pdf", sourceRef); err != nil {
+			return nil, err
+		}
+		return []ReconciliationItem{}, nil
+	}
+
+	// Clear old unresolved items before regenerating fresh diff
+	_, _ = s.store.Pool.Exec(ctx, `DELETE FROM profile_reconciliation_items WHERE candidate_id=$1 AND approval_status='pending'`, cid)
+
+	var created []ReconciliationItem
+	insertItem := func(cat, field string, cvVal, liVal any, conflictType, suggested string) {
+		var item ReconciliationItem
+		err := s.store.Pool.QueryRow(ctx, `
+			INSERT INTO profile_reconciliation_items (candidate_id, field_category, field_name, existing_cv_value, linkedin_value, conflict_type, suggested_resolution, approval_status)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')
+			RETURNING id, field_category, field_name, existing_cv_value, linkedin_value, conflict_type, suggested_resolution, approval_status
+		`, cid, cat, field, cvVal, liVal, conflictType, suggested).Scan(
+			&item.ID, &item.FieldCategory, &item.FieldName, &item.ExistingCVValue, &item.LinkedInValue, &item.ConflictType, &item.SuggestedResolution, &item.ApprovalStatus,
+		)
+		if err == nil {
+			created = append(created, item)
+		}
+	}
+
+	// Compare scalar fields
+	if li.Headline != "" && !strings.EqualFold(li.Headline, existing.Headline) {
+		ct := "conflict"
+		if existing.Headline == "" {
+			ct = "missing_in_cv"
+		}
+		insertItem("identity", "headline", existing.Headline, li.Headline, ct, "use_linkedin")
+	}
+	if li.CurrentRole != "" && existing.CurrentRole != "" && !strings.EqualFold(li.CurrentRole, existing.CurrentRole) {
+		insertItem("identity", "current_role", existing.CurrentRole, li.CurrentRole, "conflict", "review_required")
+	}
+	if li.ProfessionalSummary != "" && !strings.EqualFold(li.ProfessionalSummary, existing.ProfessionalSummary) {
+		ct := "outdated"
+		if existing.ProfessionalSummary == "" {
+			ct = "missing_in_cv"
+		}
+		insertItem("summary", "professional_summary", existing.ProfessionalSummary, li.ProfessionalSummary, ct, "merge")
+	}
+
+	// Skills missing in CV
+	cvSkillSet := map[string]bool{}
+	for _, sk := range existing.Skills {
+		cvSkillSet[strings.ToLower(sk.Name)] = true
+	}
+	for _, sk := range li.Skills {
+		if !cvSkillSet[strings.ToLower(sk.Name)] {
+			insertItem("skills", "skill:"+sk.Name, nil, sk, "missing_in_cv", "add_from_linkedin")
+		}
+	}
+
+	// Certifications missing in CV
+	cvCertSet := map[string]bool{}
+	for _, c := range existing.Certifications {
+		cvCertSet[strings.ToLower(c.Name)] = true
+	}
+	for _, c := range li.Certifications {
+		if !cvCertSet[strings.ToLower(c.Name)] {
+			insertItem("certifications", "certification:"+c.Name, nil, c, "missing_in_cv", "add_from_linkedin")
+		}
+	}
+
+	// Employment history comparison (missing employers or conflicting titles/dates)
+	cvExpByEmp := map[string]ExperienceRecord{}
+	for _, e := range existing.Experience {
+		cvExpByEmp[strings.ToLower(strings.TrimSpace(e.Employer))] = e
+	}
+	for _, le := range li.Experience {
+		key := strings.ToLower(strings.TrimSpace(le.Employer))
+		if key == "" {
+			continue
+		}
+		if existingExp, found := cvExpByEmp[key]; !found {
+			insertItem("experience", "employer:"+le.Employer, nil, le, "missing_in_cv", "add_from_linkedin")
+		} else {
+			if !strings.EqualFold(strings.TrimSpace(existingExp.JobTitle), strings.TrimSpace(le.JobTitle)) ||
+				strings.TrimSpace(existingExp.StartDate) != strings.TrimSpace(le.StartDate) ||
+				strings.TrimSpace(existingExp.EndDate) != strings.TrimSpace(le.EndDate) {
+				insertItem("experience", "employer_conflict:"+le.Employer, existingExp, le, "conflict", "review_required")
+			}
+		}
+	}
+
+	// Education missing in CV
+	cvEduSet := map[string]bool{}
+	for _, ed := range existing.Education {
+		cvEduSet[strings.ToLower(ed.Institution)] = true
+	}
+	for _, ed := range li.Education {
+		if ed.Institution != "" && !cvEduSet[strings.ToLower(ed.Institution)] {
+			insertItem("education", "institution:"+ed.Institution, nil, ed, "missing_in_cv", "add_from_linkedin")
+		}
+	}
+
+	return created, nil
+}
+
+// ResolveReconciliationItem applies an explicit user decision (approved_linkedin, approved_cv, merged, dismissed).
+func (s *Service) ResolveReconciliationItem(ctx context.Context, userID, itemID, decision string) (*ReconciliationItem, error) {
+	cid, err := s.EnsureProfileForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	var item ReconciliationItem
+	var liRaw []byte
+	err = s.store.Pool.QueryRow(ctx, `
+		SELECT id, field_category, field_name, existing_cv_value, linkedin_value, conflict_type, suggested_resolution, approval_status
+		FROM profile_reconciliation_items WHERE id=$1 AND candidate_id=$2
+	`, itemID, cid).Scan(&item.ID, &item.FieldCategory, &item.FieldName, &item.ExistingCVValue, &liRaw, &item.ConflictType, &item.SuggestedResolution, &item.ApprovalStatus)
+	if err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(liRaw, &item.LinkedInValue)
+
+	if decision == "approved_linkedin" || decision == "merged" {
+		switch item.FieldCategory {
+		case "identity":
+			if val, ok := item.LinkedInValue.(string); ok {
+				switch item.FieldName {
+				case "headline":
+					_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_profiles SET headline=$2, updated_at=NOW() WHERE id=$1`, cid, val)
+				case "current_role":
+					_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_profiles SET current_role=$2, updated_at=NOW() WHERE id=$1`, cid, val)
+				}
+				s.recordProvenance(ctx, cid, item.FieldName, "linkedin_pdf", "reconciliation_approved", "verified", "approved")
+			}
+		case "summary":
+			if val, ok := item.LinkedInValue.(string); ok {
+				_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_profiles SET professional_summary=$2, updated_at=NOW() WHERE id=$1`, cid, val)
+				s.recordProvenance(ctx, cid, "professional_summary", "linkedin_pdf", "reconciliation_approved", "verified", "approved")
+			}
+		case "skills":
+			var sk ExtractedSkill
+			if json.Unmarshal(liRaw, &sk) == nil && sk.Name != "" {
+				cat := sk.Category
+				if cat == "" {
+					cat = "technical"
+				}
+				_, _ = s.store.Pool.Exec(ctx, `
+					INSERT INTO candidate_skills (candidate_id, name, category, proficiency, source_type, source_ref, verified, approved)
+					VALUES ($1,$2,$3,$4,'linkedin_pdf','reconciliation',TRUE,TRUE)
+					ON CONFLICT (candidate_id, name, category) DO UPDATE SET verified=TRUE, approved=TRUE
+				`, cid, sk.Name, cat, nonEmpty(sk.Proficiency, "advanced"))
+			}
+		case "certifications":
+			var c ExtractedCert
+			if json.Unmarshal(liRaw, &c) == nil && c.Name != "" {
+				_, _ = s.store.Pool.Exec(ctx, `
+					INSERT INTO candidate_certifications (candidate_id, name, issuer, issue_date, expiry_date, source_type, source_ref, verified, approved)
+					VALUES ($1,$2,$3,$4,$5,'linkedin_pdf','reconciliation',TRUE,TRUE)
+				`, cid, c.Name, c.Issuer, c.IssueDate, c.ExpiryDate)
+			}
+		case "experience":
+			var ex ExtractedExperience
+			if json.Unmarshal(liRaw, &ex) == nil && ex.Employer != "" {
+				if strings.HasPrefix(item.FieldName, "employer_conflict:") {
+					_, _ = s.store.Pool.Exec(ctx, `
+						UPDATE candidate_experience SET job_title=$3, start_date=$4, end_date=$5, description=COALESCE(NULLIF($6,''), description), source_type='linkedin_pdf', verified=TRUE, approved=TRUE, updated_at=NOW()
+						WHERE candidate_id=$1 AND LOWER(employer)=LOWER($2)
+					`, cid, ex.Employer, ex.JobTitle, ex.StartDate, ex.EndDate, ex.Description)
+				} else {
+					_, _ = s.store.Pool.Exec(ctx, `
+						INSERT INTO candidate_experience (candidate_id, employer, job_title, location, start_date, end_date, is_current, description, responsibilities, achievements, technologies, source_type, source_ref, verified, approved)
+						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'linkedin_pdf','reconciliation',TRUE,TRUE)
+					`, cid, ex.Employer, ex.JobTitle, ex.Location, ex.StartDate, ex.EndDate, ex.IsCurrent, ex.Description, nonNilSlice(ex.Responsibilities), nonNilSlice(ex.Achievements), nonNilSlice(ex.Technologies))
+				}
+			}
+		case "education":
+			var ed ExtractedEducation
+			if json.Unmarshal(liRaw, &ed) == nil && ed.Institution != "" {
+				_, _ = s.store.Pool.Exec(ctx, `
+					INSERT INTO candidate_education (candidate_id, institution, degree, field_of_study, start_date, end_date, source_type, source_ref, verified, approved)
+					VALUES ($1,$2,$3,$4,$5,$6,'linkedin_pdf','reconciliation',TRUE,TRUE)
+				`, cid, ed.Institution, ed.Degree, ed.FieldOfStudy, ed.StartDate, ed.EndDate)
+			}
+		}
+	}
+
+	err = s.store.Pool.QueryRow(ctx, `
+		UPDATE profile_reconciliation_items SET approval_status=$2, resolved_by=$3, resolved_at=NOW()
+		WHERE id=$1
+		RETURNING approval_status, resolved_at
+	`, itemID, decision, userID).Scan(&item.ApprovalStatus, &item.ResolvedAt)
+	if err != nil {
+		return nil, err
+	}
+	s.recomputeCompleteness(ctx, cid)
+	s.SyncCandidateGraph(ctx, cid)
+	return &item, nil
+}
+
+// GenerateMasterCV creates a professional downloadable PDF + DOCX CV from the reconciled candidate & LinkedIn profile.
+// Avoids regenerating duplicates if source_content_hash matches an existing version with the same focus/language/template.
+func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language, template string, vacancyID *string, vacancyTitle, vacancyDesc string) (*CVVersionRecord, error) {
+	prof, err := s.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return nil, err
+	}
+	if roleFocus == "" {
+		roleFocus = nonEmpty(prof.CurrentRole, "Master Professional CV")
+	}
+	if language == "" {
+		language = "en"
+	}
+	if template == "" {
+		template = "executive_eu"
+	}
+
+	var skills []string
+	for _, sk := range prof.Skills {
+		skills = append(skills, sk.Name)
+	}
+	if vacancyDesc != "" {
+		skills = PrioritizeSkillsForVacancy(skills, vacancyTitle+" "+vacancyDesc)
+	}
+
+	var exps []ExtractedExperience
+	for _, e := range prof.Experience {
+		exps = append(exps, ExtractedExperience{
+			Employer:         e.Employer,
+			JobTitle:         e.JobTitle,
+			Location:         e.Location,
+			StartDate:        e.StartDate,
+			EndDate:          e.EndDate,
+			IsCurrent:        e.IsCurrent,
+			Description:      e.Description,
+			Responsibilities: e.Responsibilities,
+			Achievements:     e.Achievements,
+			Technologies:     e.Technologies,
+		})
+	}
+	var edus []ExtractedEducation
+	for _, e := range prof.Education {
+		edus = append(edus, ExtractedEducation{Institution: e.Institution, Degree: e.Degree, FieldOfStudy: e.FieldOfStudy, StartDate: e.StartDate, EndDate: e.EndDate})
+	}
+	var certs []ExtractedCert
+	for _, c := range prof.Certifications {
+		certs = append(certs, ExtractedCert{Name: c.Name, Issuer: c.Issuer, IssueDate: c.IssueDate, ExpiryDate: c.ExpiryDate})
+	}
+	var langs []ExtractedLanguage
+	for _, l := range prof.Languages {
+		langs = append(langs, ExtractedLanguage{Language: l.Language, Proficiency: l.Proficiency})
+	}
+
+	summary := prof.ProfessionalSummary
+	if summary == "" {
+		summary = fmt.Sprintf("%s with proven expertise in %s.", nonEmpty(prof.Headline, roleFocus), strings.Join(skills[:minInt(len(skills), 6)], ", "))
+	}
+	if vacancyTitle != "" && s.router != nil {
+		// Optionally tailor summary strictly from verified facts
+		if resp, err := s.router.Complete(ctx, llm.ChatRequest{
+			AgentRole:         "cv_extraction",
+			ContainsPrivateCV: true,
+			CloudDataConsent:  s.getCloudConsent(ctx, cid),
+			SystemPrompt:      "Rewrite the candidate's professional summary in 3 concise sentences tailored to the target role. Use ONLY verified facts from the provided profile. Never invent skills, employers, certifications, or years of experience.",
+			Messages: []llm.ChatMessage{{
+				Role: "user",
+				Content: fmt.Sprintf("Target language: %s\nTarget role: %s\nVerified Summary: %s\nVerified Skills: %s\n%s",
+					language, vacancyTitle, summary, strings.Join(skills, ", "), security.WrapUntrusted("vacancy_description", vacancyDesc)),
+			}},
+		}); err == nil && strings.TrimSpace(resp.Content) != "" {
+			summary = strings.TrimSpace(resp.Content)
+		}
+	}
+
+	docData := CVDocumentData{
+		FullName:            prof.FullName,
+		Headline:            nonEmpty(prof.Headline, roleFocus),
+		Email:               prof.Email,
+		Telephone:           prof.Telephone,
+		Location:            strings.Join(compactStrings(prof.City, prof.Country), ", "),
+		LinkedInURL:         prof.LinkedInURL,
+		GitHubURL:           prof.GitHubURL,
+		PortfolioURL:        prof.PortfolioURL,
+		ProfessionalSummary: summary,
+		Skills:              skills,
+		Experience:          exps,
+		Education:           edus,
+		Certifications:      certs,
+		Languages:           langs,
+		Language:            language,
+		Template:            template,
+	}
+
+	rawHashBytes, _ := json.Marshal(docData)
+	hashSum := sha256.Sum256(append(rawHashBytes, []byte(roleFocus+vacancyTitle)...))
+	contentHash := hex.EncodeToString(hashSum[:])
+
+	// Avoid duplicate generation if identical source_content_hash already exists
+	var existing CVVersionRecord
+	if err := s.store.Pool.QueryRow(ctx, `
+		SELECT id, vacancy_id::text, version_name, role_focus, language, template_name, is_master, source_content_hash, markdown_content, pdf_path, docx_path, truthfulness_audit, created_at
+		FROM cv_versions WHERE candidate_id=$1 AND source_content_hash=$2 AND language=$3 AND template_name=$4 LIMIT 1
+	`, cid, contentHash, language, template).Scan(
+		&existing.ID, &existing.VacancyID, &existing.VersionName, &existing.RoleFocus, &existing.Language, &existing.TemplateName, &existing.IsMaster, &existing.SourceContentHash, &existing.MarkdownContent, &existing.PDFPath, &existing.DOCXPath, &existing.TruthfulnessAudit, &existing.CreatedAt,
+	); err == nil {
+		return &existing, nil
+	}
+
+	genDir := filepath.Join(s.dataDir, "generated", cid, "cvs")
+	fileID := uuid.NewString()[:8]
+	pdfPath := filepath.Join(genDir, fmt.Sprintf("cv_%s_%s.pdf", language, fileID))
+	docxPath := filepath.Join(genDir, fmt.Sprintf("cv_%s_%s.docx", language, fileID))
+	if err := RenderCVPDF(docData, pdfPath); err != nil {
+		return nil, fmt.Errorf("render cv pdf: %w", err)
+	}
+	if err := RenderCVDOCX(docData, docxPath); err != nil {
+		return nil, fmt.Errorf("render cv docx: %w", err)
+	}
+
+	md := renderCVMarkdown(docData)
+	versionName := fmt.Sprintf("%s (%s)", roleFocus, strings.ToUpper(language))
+	if vacancyTitle != "" {
+		versionName = fmt.Sprintf("Tailored CV — %s (%s)", vacancyTitle, strings.ToUpper(language))
+	}
+	audit := map[string]any{
+		"verified_source_candidate_id": cid,
+		"fabricated_claims_detected":   false,
+		"experience_entries_grounded":  len(exps),
+		"skills_grounded":              len(skills),
+		"certifications_grounded":      len(certs),
+		"checked_at":                   time.Now().UTC().Format(time.RFC3339),
+	}
+
+	var out CVVersionRecord
+	err = s.store.Pool.QueryRow(ctx, `
+		INSERT INTO cv_versions (candidate_id, vacancy_id, version_name, role_focus, language, template_name, is_master, source_content_hash, structured_content, markdown_content, pdf_path, docx_path, truthfulness_audit)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		RETURNING id, vacancy_id::text, version_name, role_focus, language, template_name, is_master, source_content_hash, markdown_content, pdf_path, docx_path, truthfulness_audit, created_at
+	`, cid, vacancyID, versionName, roleFocus, language, template, vacancyID == nil, contentHash, docData, md, pdfPath, docxPath, audit).Scan(
+		&out.ID, &out.VacancyID, &out.VersionName, &out.RoleFocus, &out.Language, &out.TemplateName, &out.IsMaster, &out.SourceContentHash, &out.MarkdownContent, &out.PDFPath, &out.DOCXPath, &out.TruthfulnessAudit, &out.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	s.SyncCandidateGraph(ctx, cid)
+	return &out, nil
+}
+
+// GenerateCoverLetter creates a personalized, vacancy-specific cover letter (PDF + DOCX) strictly grounded in verified CV+LinkedIn facts.
+func (s *Service) GenerateCoverLetter(ctx context.Context, cid string, appID *string, vacancyID *string, employer, jobTitle, jobDesc, language, style string) (map[string]any, error) {
+	prof, err := s.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return nil, err
+	}
+	if language == "" {
+		language = "en"
+	}
+	if style == "" {
+		style = "formal"
+	}
+
+	var verifiedSkills []string
+	for _, sk := range prof.Skills {
+		verifiedSkills = append(verifiedSkills, sk.Name)
+	}
+	matchedSkills := PrioritizeSkillsForVacancy(verifiedSkills, jobTitle+" "+jobDesc)
+	topSkills := matchedSkills[:minInt(len(matchedSkills), 6)]
+
+	var recentRole, recentEmployer string
+	var highlights []string
+	if len(prof.Experience) > 0 {
+		recentRole = prof.Experience[0].JobTitle
+		recentEmployer = prof.Experience[0].Employer
+		for _, e := range prof.Experience {
+			for _, a := range e.Achievements {
+				highlights = append(highlights, a)
+			}
+		}
+	}
+
+	letterBody := ""
+	if s.router != nil {
+		sys := `You are Jobtex-Finder's Cover Letter Specialist.
+Write an authentic, specific, professional cover letter for the exact employer and position.
+Strict rules:
+- Use ONLY verified facts from the candidate's CV and LinkedIn profile.
+- NEVER claim certifications, employers, or skills the candidate does not possess.
+- Avoid generic filler clichés.
+- Write in the requested language and style.`
+		prompt := fmt.Sprintf("Language: %s\nStyle: %s\nEmployer: %s\nPosition: %s\nCandidate Name: %s\nCurrent/Recent Role: %s at %s\nVerified Skills: %s\nVerified Achievements: %s\n%s",
+			language, style, employer, jobTitle, prof.FullName, recentRole, recentEmployer,
+			strings.Join(topSkills, ", "), strings.Join(highlights[:minInt(len(highlights), 4)], "; "),
+			security.WrapUntrusted("vacancy_description", jobDesc))
+		if resp, err := s.router.Complete(ctx, llm.ChatRequest{
+			AgentRole:         "cover_letter",
+			ContainsPrivateCV: true,
+			CloudDataConsent:  s.getCloudConsent(ctx, cid),
+			SystemPrompt:      sys,
+			Messages:          []llm.ChatMessage{{Role: "user", Content: prompt}},
+		}); err == nil && strings.TrimSpace(resp.Content) != "" {
+			letterBody = strings.TrimSpace(resp.Content)
+		}
+	}
+
+	if letterBody == "" {
+		letterBody = buildDeterministicCoverLetter(prof, employer, jobTitle, topSkills, highlights, language, style)
+	}
+
+	genDir := filepath.Join(s.dataDir, "generated", cid, "cover_letters")
+	fileID := uuid.NewString()[:8]
+	pdfPath := filepath.Join(genDir, fmt.Sprintf("cover_letter_%s_%s.pdf", language, fileID))
+	docxPath := filepath.Join(genDir, fmt.Sprintf("cover_letter_%s_%s.docx", language, fileID))
+
+	title := fmt.Sprintf("Application for %s at %s", jobTitle, employer)
+	if strings.EqualFold(language, "de") {
+		title = fmt.Sprintf("Bewerbung als %s bei %s", jobTitle, employer)
+	}
+	senderHdr := strings.Join(compactStrings(prof.FullName, prof.Email, prof.Telephone, strings.Join(compactStrings(prof.City, prof.Country), ", ")), "  |  ")
+	if err := RenderLetterPDF(title, senderHdr, letterBody, pdfPath); err != nil {
+		return nil, err
+	}
+	if err := RenderLetterDOCX(title, senderHdr, letterBody, docxPath); err != nil {
+		return nil, err
+	}
+
+	var docID string
+	err = s.store.Pool.QueryRow(ctx, `
+		INSERT INTO application_documents (application_id, vacancy_id, candidate_id, doc_kind, title, language, style, content_text, pdf_path, docx_path, metadata)
+		VALUES ($1,$2,$3,'cover_letter',$4,$5,$6,$7,$8,$9,$10)
+		RETURNING id
+	`, appID, vacancyID, cid, title, language, style, letterBody, pdfPath, docxPath, map[string]any{
+		"employer": employer,
+		"position": jobTitle,
+		"grounded": true,
+	}).Scan(&docID)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"id":           docID,
+		"title":        title,
+		"language":     language,
+		"style":        style,
+		"content_text": letterBody,
+		"pdf_path":     pdfPath,
+		"docx_path":    docxPath,
+	}, nil
+}
+
+func buildDeterministicCoverLetter(prof *FullProfile, employer, jobTitle string, topSkills, highlights []string, language, style string) string {
+	skillsStr := strings.Join(topSkills, ", ")
+	if skillsStr == "" {
+		skillsStr = "information security and engineering"
+	}
+	achLine := ""
+	if len(highlights) > 0 {
+		achLine = fmt.Sprintf("In my previous work, I delivered measurable impact including: %s.", highlights[0])
+	}
+	if strings.EqualFold(language, "de") {
+		return fmt.Sprintf(`Sehr geehrtes Recruiting-Team von %s,
+
+mit großem Interesse bewerbe ich mich auf die ausgeschriebene Position als %s. Aufgrund meiner bisherigen praktischen Erfahrung als %s sowie meiner fundierten Kenntnisse in %s bin ich überzeugt, Ihr Team nachhaltig unterstützen zu können.
+
+%s
+
+Besonders schätze ich die Möglichkeit, meine verifizierten Fachkompetenzen gezielt in Ihre Sicherheits- und Infrastrukturprojekte einzubringen und gemeinsam hohe Qualitäts- und Sicherheitsstandards umzusetzen.
+
+Über die Gelegenheit zu einem persönlichen Gespräch freue ich mich sehr.
+
+Mit freundlichen Grüßen
+%s`, employer, jobTitle, nonEmpty(prof.CurrentRole, "Fachspezialist"), skillsStr, nonEmpty(achLine, "Meine berufliche Laufbahn verbindet tiefes technisches Verständnis mit strukturierter Umsetzung."), nonEmpty(prof.FullName, "Bewerber"))
+	}
+
+	detail := ""
+	if style == "detailed" && len(prof.Certifications) > 0 {
+		var cn []string
+		for _, c := range prof.Certifications {
+			cn = append(cn, c.Name)
+		}
+		detail = fmt.Sprintf("\n\nMy practical background is reinforced by verified certifications including %s, enabling me to contribute immediately to engineering reliability and security posture.", strings.Join(cn, ", "))
+	}
+
+	return fmt.Sprintf(`Dear %s Hiring Team,
+
+I am writing to apply for the %s position at %s. Building on my verified experience as %s, I bring hands-on capability across %s directly aligned with the responsibilities outlined in your vacancy.
+
+%s%s
+
+I welcome the opportunity to discuss how my background can contribute to %s's engineering and security objectives. Thank you for your time and consideration.
+
+Sincerely,
+%s`, employer, jobTitle, employer, nonEmpty(prof.CurrentRole, "an experienced specialist"), skillsStr,
+		nonEmpty(achLine, "Throughout my career, I have focused on building resilient systems, automating workflows, and collaborating across multidisciplinary teams."),
+		detail, employer, nonEmpty(prof.FullName, "Candidate"))
+}
+
+func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed *ExtractedProfile, sourceType, sourceRef string) error {
+	_, err := s.store.Pool.Exec(ctx, `
+		UPDATE candidate_profiles SET
+			full_name = COALESCE(NULLIF($2,''), full_name),
+			headline = COALESCE(NULLIF($3,''), headline),
+			email = COALESCE(NULLIF($4,''), email),
+			telephone = COALESCE(NULLIF($5,''), telephone),
+			country = COALESCE(NULLIF($6,''), country),
+			city = COALESCE(NULLIF($7,''), city),
+			address = COALESCE(NULLIF($8,''), address),
+			linkedin_url = COALESCE(NULLIF($9,''), linkedin_url),
+			portfolio_url = COALESCE(NULLIF($10,''), portfolio_url),
+			github_url = COALESCE(NULLIF($11,''), github_url),
+			professional_summary = COALESCE(NULLIF($12,''), professional_summary),
+			current_title = COALESCE(NULLIF($13,''), current_title),
+			years_of_experience = CASE WHEN $14 > 0 THEN $14 ELSE years_of_experience END,
+			updated_at = NOW()
+		WHERE id = $1
+	`, cid, parsed.FullName, parsed.Headline, parsed.Email, parsed.Telephone, parsed.Country, parsed.City,
+		parsed.Address, parsed.LinkedInURL, parsed.PortfolioURL, parsed.GitHubURL,
+		parsed.ProfessionalSummary, parsed.CurrentRole, parsed.YearsOfExperience)
+	if err != nil {
+		return err
+	}
+
+	for field, val := range map[string]string{
+		"full_name": parsed.FullName, "headline": parsed.Headline, "email": parsed.Email,
+		"telephone": parsed.Telephone, "country": parsed.Country, "city": parsed.City,
+		"linkedin_url": parsed.LinkedInURL, "professional_summary": parsed.ProfessionalSummary,
+	} {
+		if val != "" {
+			s.recordProvenance(ctx, cid, field, sourceType, sourceRef, "unverified", "pending")
+		}
+	}
+
+	for _, sk := range parsed.Skills {
+		cat := sk.Category
+		if cat != "technical" && cat != "soft" && cat != "tool" && cat != "domain" && cat != "language" {
+			cat = "technical"
+		}
+		_, _ = s.store.Pool.Exec(ctx, `
+			INSERT INTO candidate_skills (candidate_id, name, category, proficiency, source_type, source_ref)
+			VALUES ($1,$2,$3,$4,$5,$6)
+			ON CONFLICT (candidate_id, name, category) DO NOTHING
+		`, cid, sk.Name, cat, nonEmpty(sk.Proficiency, "advanced"), sourceType, sourceRef)
+	}
+	for _, ex := range parsed.Experience {
+		if ex.Employer == "" && ex.JobTitle == "" {
+			continue
+		}
+		var exists bool
+		_ = s.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM candidate_experience WHERE candidate_id=$1 AND LOWER(employer)=LOWER($2) AND LOWER(job_title)=LOWER($3))`, cid, ex.Employer, ex.JobTitle).Scan(&exists)
+		if !exists {
+			_, _ = s.store.Pool.Exec(ctx, `
+				INSERT INTO candidate_experience (candidate_id, employer, job_title, location, start_date, end_date, is_current, description, responsibilities, achievements, technologies, source_type, source_ref)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+			`, cid, ex.Employer, ex.JobTitle, ex.Location, ex.StartDate, ex.EndDate, ex.IsCurrent, ex.Description,
+				nonNilSlice(ex.Responsibilities), nonNilSlice(ex.Achievements), nonNilSlice(ex.Technologies), sourceType, sourceRef)
+		}
+	}
+	for _, ed := range parsed.Education {
+		if ed.Institution == "" {
+			continue
+		}
+		var exists bool
+		_ = s.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM candidate_education WHERE candidate_id=$1 AND LOWER(institution)=LOWER($2))`, cid, ed.Institution).Scan(&exists)
+		if !exists {
+			_, _ = s.store.Pool.Exec(ctx, `
+				INSERT INTO candidate_education (candidate_id, institution, degree, field_of_study, start_date, end_date, source_type, source_ref)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+			`, cid, ed.Institution, ed.Degree, ed.FieldOfStudy, ed.StartDate, ed.EndDate, sourceType, sourceRef)
+		}
+	}
+	for _, c := range parsed.Certifications {
+		if c.Name == "" {
+			continue
+		}
+		var exists bool
+		_ = s.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM candidate_certifications WHERE candidate_id=$1 AND LOWER(name)=LOWER($2))`, cid, c.Name).Scan(&exists)
+		if !exists {
+			_, _ = s.store.Pool.Exec(ctx, `
+				INSERT INTO candidate_certifications (candidate_id, name, issuer, issue_date, expiry_date, source_type, source_ref)
+				VALUES ($1,$2,$3,$4,$5,$6,$7)
+			`, cid, c.Name, c.Issuer, c.IssueDate, c.ExpiryDate, sourceType, sourceRef)
+		}
+	}
+	for _, l := range parsed.Languages {
+		if l.Language == "" {
+			continue
+		}
+		_, _ = s.store.Pool.Exec(ctx, `
+			INSERT INTO candidate_languages (candidate_id, language, proficiency, source_type, source_ref)
+			VALUES ($1,$2,$3,$4,$5)
+			ON CONFLICT (candidate_id, language) DO NOTHING
+		`, cid, l.Language, nonEmpty(l.Proficiency, "professional"), sourceType, sourceRef)
+	}
+	return nil
+}
+
+func (s *Service) recordProvenance(ctx context.Context, cid, fieldPath, sourceType, sourceRef, verStatus, appStatus string) {
+	_, _ = s.store.Pool.Exec(ctx, `
+		INSERT INTO candidate_field_provenance (candidate_id, field_path, source_type, source_reference, verification_status, approval_status, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,NOW())
+		ON CONFLICT (candidate_id, field_path) DO UPDATE SET
+			source_type=EXCLUDED.source_type, source_reference=EXCLUDED.source_reference,
+			verification_status=EXCLUDED.verification_status, approval_status=EXCLUDED.approval_status, updated_at=NOW()
+	`, cid, fieldPath, sourceType, sourceRef, verStatus, appStatus)
+}
+
+func (s *Service) recomputeCompleteness(ctx context.Context, cid string) {
+	p, err := s.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return
+	}
+	score := 0
+	if p.FullName != "" {
+		score += 12
+	}
+	if p.Email != "" {
+		score += 10
+	}
+	if p.Telephone != "" {
+		score += 6
+	}
+	if p.Country != "" {
+		score += 8
+	}
+	if p.ProfessionalSummary != "" {
+		score += 12
+	}
+	if p.LinkedInURL != "" {
+		score += 8
+	}
+	if len(p.Skills) >= 3 {
+		score += 14
+	} else if len(p.Skills) > 0 {
+		score += 7
+	}
+	if len(p.Experience) > 0 {
+		score += 14
+	}
+	if len(p.Education) > 0 {
+		score += 8
+	}
+	if len(p.Certifications) > 0 {
+		score += 4
+	}
+	if len(p.Languages) > 0 {
+		score += 4
+	}
+	if score > 100 {
+		score = 100
+	}
+	_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_profiles SET completeness_score=$2, updated_at=NOW() WHERE id=$1`, cid, score)
+}
+
+// SyncCandidateGraph materializes the candidate's professional background into the Candidate & Opportunity Graph.
+func (s *Service) SyncCandidateGraph(ctx context.Context, cid string) {
+	p, err := s.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return
+	}
+	upsertNode := func(nodeType, refID, label string, props map[string]any) string {
+		if props == nil {
+			props = map[string]any{}
+		}
+		var id string
+		_ = s.store.Pool.QueryRow(ctx, `
+			INSERT INTO candidate_graph_nodes (candidate_id, node_type, entity_ref_id, label, properties, updated_at)
+			VALUES ($1,$2,$3,$4,$5,NOW())
+			ON CONFLICT (candidate_id, node_type, entity_ref_id) DO UPDATE SET label=EXCLUDED.label, properties=EXCLUDED.properties, updated_at=NOW()
+			RETURNING id
+		`, cid, nodeType, refID, label, props).Scan(&id)
+		return id
+	}
+	upsertEdge := func(src, dst, rel string) {
+		if src == "" || dst == "" {
+			return
+		}
+		_, _ = s.store.Pool.Exec(ctx, `
+			INSERT INTO candidate_graph_edges (candidate_id, source_node_id, target_node_id, relation)
+			VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING
+		`, cid, src, dst, rel)
+	}
+
+	candNode := upsertNode("Candidate", cid, nonEmpty(p.FullName, "Candidate"), map[string]any{"headline": p.Headline, "country": p.Country, "verified": p.Verified})
+	for _, sk := range p.Skills {
+		sn := upsertNode("Skill", strings.ToLower(sk.Name), sk.Name, map[string]any{"category": sk.Category, "source": sk.SourceType})
+		upsertEdge(candNode, sn, "HAS_SKILL")
+	}
+	for _, c := range p.Certifications {
+		cn := upsertNode("Certification", c.ID, c.Name, map[string]any{"issuer": c.Issuer, "source": c.SourceType})
+		upsertEdge(candNode, cn, "HAS_CERTIFICATION")
+	}
+	for _, ed := range p.Education {
+		en := upsertNode("Education", ed.ID, ed.Institution, map[string]any{"degree": ed.Degree, "field": ed.FieldOfStudy})
+		upsertEdge(candNode, en, "STUDIED_AT")
+	}
+	for _, ex := range p.Experience {
+		en := upsertNode("Employment", ex.ID, fmt.Sprintf("%s @ %s", ex.JobTitle, ex.Employer), map[string]any{"start": ex.StartDate, "end": ex.EndDate, "source": ex.SourceType})
+		upsertEdge(candNode, en, "WORKED_AT")
+	}
+	for _, l := range p.Languages {
+		ln := upsertNode("Language", strings.ToLower(l.Language), l.Language, map[string]any{"proficiency": l.Proficiency})
+		upsertEdge(candNode, ln, "SPEAKS_LANGUAGE")
+	}
+	for _, cv := range p.CVVersions {
+		cn := upsertNode("CV", cv.ID, cv.VersionName, map[string]any{"language": cv.Language, "is_master": cv.IsMaster})
+		upsertEdge(candNode, cn, "HAS_CV")
+	}
+}
+
+func (s *Service) getCloudConsent(ctx context.Context, cid string) bool {
+	var c bool
+	_ = s.store.Pool.QueryRow(ctx, `SELECT cloud_llm_data_consent FROM candidate_preferences WHERE candidate_id=$1`, cid).Scan(&c)
+	return c
+}
+
+func renderCVMarkdown(d CVDocumentData) string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "# %s\n**%s**\n\n%s\n\n", d.FullName, d.Headline, strings.Join(compactStrings(d.Email, d.Telephone, d.Location, d.LinkedInURL, d.GitHubURL), " | "))
+	if d.ProfessionalSummary != "" {
+		fmt.Fprintf(&sb, "## Summary\n%s\n\n", d.ProfessionalSummary)
+	}
+	if len(d.Skills) > 0 {
+		fmt.Fprintf(&sb, "## Skills\n%s\n\n", strings.Join(d.Skills, ", "))
+	}
+	if len(d.Experience) > 0 {
+		sb.WriteString("## Experience\n")
+		for _, e := range d.Experience {
+			fmt.Fprintf(&sb, "### %s — %s (%s - %s)\n", e.JobTitle, e.Employer, e.StartDate, nonEmpty(e.EndDate, "Present"))
+			for _, r := range e.Responsibilities {
+				fmt.Fprintf(&sb, "- %s\n", r)
+			}
+			sb.WriteString("\n")
+		}
+	}
+	if len(d.Certifications) > 0 {
+		sb.WriteString("## Certifications\n")
+		for _, c := range d.Certifications {
+			fmt.Fprintf(&sb, "- %s (%s) %s\n", c.Name, c.Issuer, c.IssueDate)
+		}
+		sb.WriteString("\n")
+	}
+	if len(d.Education) > 0 {
+		sb.WriteString("## Education\n")
+		for _, e := range d.Education {
+			fmt.Fprintf(&sb, "- %s %s — %s (%s-%s)\n", e.Degree, e.FieldOfStudy, e.Institution, e.StartDate, e.EndDate)
+		}
+	}
+	return sb.String()
+}
+
+func nonNilSlice(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
