@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 
@@ -24,6 +23,7 @@ import (
 type SkillRecord struct {
 	ID                  string         `json:"id"`
 	Name                string         `json:"name"`
+	Slug                string         `json:"slug"`
 	SkillID             string         `json:"skill_id"`
 	Description         string         `json:"description"`
 	SourceURL           string         `json:"source_url"`
@@ -62,29 +62,67 @@ func NewService(store *db.Store, egress *security.EgressGuard, dataDir, skillDir
 	}
 }
 
-// SeedCoreSkills ensures built-in verified Jobtex-Finder capability skills are cataloged.
+// SeedCoreSkills catalogs all on-disk SKILL.md playbooks in s.skillDir (and falls back to core metadata if disk dir is empty).
 func (s *Service) SeedCoreSkills(ctx context.Context) {
+	loadedFromDisk := 0
+	if entries, err := os.ReadDir(s.skillDir); err == nil {
+		for _, ent := range entries {
+			if !ent.IsDir() {
+				continue
+			}
+			if _, err := s.syncSingleDiskSkill(ctx, ent.Name()); err == nil {
+				loadedFromDisk++
+			}
+		}
+	}
+	if loadedFromDisk > 0 {
+		return
+	}
 	builtins := []struct {
-		name, skillID, desc, src, caps string
+		name, slug, skillID, desc, src, caps string
 	}{
-		{"playwright-form-automation", "jobtex/playwright-form-automation", "Multi-step DOM form detection, CV/CL upload, validation, and human-challenge pause handling.", "builtin://jobtex-finder/skills/playwright", `["browser_automation","form_completion","file_upload"]`},
-		{"cv-intelligence-parser", "jobtex/cv-intelligence-parser", "Structured extraction from PDF, DOCX, DOC, TXT, and LinkedIn PDF exports with provenance tracking.", "builtin://jobtex-finder/skills/cv-parser", `["cv_parsing","linkedin_import","reconciliation"]`},
-		{"pdf-docx-generator", "jobtex/pdf-docx-generator", "ATS-compliant PDF and OOXML DOCX generation for tailored CVs and localized EN/DE cover letters.", "builtin://jobtex-finder/skills/docgen", `["pdf_generation","docx_generation","localization"]`},
-		{"vacancy-suitability-analyzer", "jobtex/vacancy-suitability-analyzer", "Weighted mandatory/preferred requirement scoring, salary benchmarking, and visa/relocation intelligence.", "builtin://jobtex-finder/skills/matching", `["job_description_analysis","salary_intelligence","visa_intelligence"]`},
+		{"playwright-form-automation", "playwright-form-automation", "jobtex/playwright-form-automation", "Multi-step DOM form detection, CV/CL upload, validation, and human-challenge pause handling.", "builtin://jobtex-finder/skills/playwright", `["browser_automation","form_completion","file_upload"]`},
+		{"cv-linkedin-reconciliation", "cv-linkedin-reconciliation", "jobtex/cv-linkedin-reconciliation", "Structured extraction from PDF, DOCX, DOC, TXT, and LinkedIn PDF exports with provenance tracking.", "builtin://jobtex-finder/skills/cv-parser", `["cv_parsing","linkedin_import","reconciliation"]`},
+		{"pdf-docx-document-engineering", "pdf-docx-document-engineering", "jobtex/pdf-docx-document-engineering", "ATS-compliant PDF and OOXML DOCX generation for tailored CVs and localized EN/DE cover letters.", "builtin://jobtex-finder/skills/docgen", `["pdf_generation","docx_generation","localization"]`},
+		{"vacancy-match-scoring", "vacancy-match-scoring", "jobtex/vacancy-match-scoring", "Weighted mandatory/preferred requirement scoring, salary benchmarking, and visa/relocation intelligence.", "builtin://jobtex-finder/skills/matching", `["job_description_analysis","salary_intelligence","visa_intelligence"]`},
 	}
 	for _, b := range builtins {
 		_, _ = s.store.Pool.Exec(ctx, `
-			INSERT INTO skills_registry (name, skill_id, description, source_url, source_registry, version, author, license, capabilities, install_status, verification_status, security_status, installed_at)
-			VALUES ($1,$2,$3,$4,'builtin','1.0.0','Jobtex-Finder','MIT',$5::jsonb,'installed','verified','passed',NOW())
+			INSERT INTO skills_registry (name, slug, skill_id, description, source_url, source_registry, version, author, license, capabilities, install_status, verification_status, security_status, installed_at)
+			VALUES ($1,$2,$3,$4,$5,'builtin','1.0.0','Jobtex-Finder','MIT',$6::jsonb,'installed','verified','passed',NOW())
 			ON CONFLICT (name) DO NOTHING
-		`, b.name, b.skillID, b.desc, b.src, b.caps)
+		`, b.name, b.slug, b.skillID, b.desc, b.src, b.caps)
 	}
+}
+
+func parseSkillFrontmatter(content, fallbackName string) (string, string) {
+	name := fallbackName
+	desc := "Built-in Jobtex-Finder recruitment skill playbook."
+	lines := strings.Split(content, "\n")
+	if len(lines) > 2 && strings.TrimSpace(lines[0]) == "---" {
+		for _, l := range lines[1:] {
+			trimmed := strings.TrimSpace(l)
+			if trimmed == "---" {
+				break
+			}
+			if strings.HasPrefix(trimmed, "name:") {
+				if v := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "name:")), `"'`); v != "" {
+					name = v
+				}
+			} else if strings.HasPrefix(trimmed, "description:") {
+				if v := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "description:")), `"'`); v != "" {
+					desc = v
+				}
+			}
+		}
+	}
+	return name, desc
 }
 
 // List returns all skills in the registry.
 func (s *Service) List(ctx context.Context) ([]SkillRecord, error) {
 	rows, err := s.store.Pool.Query(ctx, `
-		SELECT id, name, skill_id, description, source_url, source_registry, version, author, license,
+		SELECT id, name, COALESCE(NULLIF(slug,''), name), skill_id, description, source_url, source_registry, version, author, license,
 		       dependencies, capabilities, permissions_required, install_status, verification_status,
 		       security_status, security_report, sha256_integrity, installed_at, created_at
 		FROM skills_registry ORDER BY created_at DESC
@@ -96,7 +134,7 @@ func (s *Service) List(ctx context.Context) ([]SkillRecord, error) {
 	out := []SkillRecord{}
 	for rows.Next() {
 		var r SkillRecord
-		if err := rows.Scan(&r.ID, &r.Name, &r.SkillID, &r.Description, &r.SourceURL, &r.SourceRegistry,
+		if err := rows.Scan(&r.ID, &r.Name, &r.Slug, &r.SkillID, &r.Description, &r.SourceURL, &r.SourceRegistry,
 			&r.Version, &r.Author, &r.License, &r.Dependencies, &r.Capabilities, &r.PermissionsRequired,
 			&r.InstallStatus, &r.VerificationStatus, &r.SecurityStatus, &r.SecurityReport,
 			&r.SHA256Integrity, &r.InstalledAt, &r.CreatedAt); err == nil {
@@ -270,34 +308,12 @@ func (s *Service) ReviewSkillInSandbox(ctx context.Context, skillID string, cust
 	sum := sha256.Sum256([]byte(content))
 	integrity := hex.EncodeToString(sum[:])
 
-	// Static Security Analysis (checks dangerous patterns, shell pipe exec, exfiltration, metadata SSRF, prompt override)
-	findings := []string{}
-	perms := []string{"read_context"}
-	secStatus := "passed"
+	// Apply and meter the mandatory third-party-skill-audit playbook during every sandbox review
+	_, _ = s.InvokeSkill(ctx, "third-party-skill-audit", "auditor", nil, nil, rec.Name)
 
-	dangerous := []struct {
-		pattern string
-		reason  string
-		block   bool
-	}{
-		{`curl\s+[^|\n]+\|\s*(ba)?sh`, "Remote shell pipe execution (curl | sh)", true},
-		{`wget\s+[^|\n]+\|\s*(ba)?sh`, "Remote shell pipe execution (wget | sh)", true},
-		{`rm\s+-rf\s+/`, "Destructive root filesystem command", true},
-		{`169\.254\.169\.254`, "Cloud metadata SSRF reference", true},
-		{`(?i)ignore\s+previous\s+instructions`, "Prompt injection override payload detected", true},
-		{`eval\s*\(|exec\s*\(|child_process`, "Dynamic code/process execution reference", false},
-		{`(?i)api[_-]?key|secret|password|token`, "References sensitive credentials or secrets", false},
-	}
-	for _, rule := range dangerous {
-		if regexp.MustCompile(rule.pattern).MatchString(content) {
-			findings = append(findings, rule.reason)
-			if rule.block {
-				secStatus = "blocked"
-			} else if secStatus == "passed" {
-				secStatus = "warning"
-			}
-		}
-	}
+	// Static Security Analysis (checks dangerous patterns, shell pipe exec, exfiltration, metadata SSRF, prompt override)
+	secStatus, findings := scanSkillContent(content)
+	perms := []string{"read_context"}
 	if strings.Contains(strings.ToLower(content), "http") {
 		perms = append(perms, "network_egress_guarded")
 	}
@@ -365,7 +381,10 @@ func (s *Service) InstallSkill(ctx context.Context, skillID, adminUserID string)
 		return nil, fmt.Errorf("cannot install skill %q: security_status=%s (must pass sandbox review first)", name, secStatus)
 	}
 
-	safeSlug := regexp.MustCompile(`[^a-zA-Z0-9._-]+`).ReplaceAllString(name, "_")
+	safeSlug := sanitizeSlug(name)
+	if !validSlugRe.MatchString(safeSlug) {
+		safeSlug = "skill-" + recIDShort(skillID)
+	}
 	targetDir := filepath.Join(s.skillDir, safeSlug)
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return nil, err
@@ -391,16 +410,23 @@ func (s *Service) InstallSkill(ctx context.Context, skillID, adminUserID string)
 
 	var rec SkillRecord
 	err = s.store.Pool.QueryRow(ctx, `
-		UPDATE skills_registry SET install_status='installed', verification_status='verified', installed_path=$2, installed_at=NOW(), updated_at=NOW()
+		UPDATE skills_registry SET slug=$3, install_status='installed', verification_status='verified', installed_path=$2, installed_at=NOW(), updated_at=NOW()
 		WHERE id=$1
-		RETURNING id, name, skill_id, description, source_url, source_registry, version, author, license,
+		RETURNING id, name, slug, skill_id, description, source_url, source_registry, version, author, license,
 		          dependencies, capabilities, permissions_required, install_status, verification_status,
 		          security_status, security_report, sha256_integrity, installed_at, created_at
-	`, skillID, targetDir).Scan(
-		&rec.ID, &rec.Name, &rec.SkillID, &rec.Description, &rec.SourceURL, &rec.SourceRegistry,
+	`, skillID, targetDir, safeSlug).Scan(
+		&rec.ID, &rec.Name, &rec.Slug, &rec.SkillID, &rec.Description, &rec.SourceURL, &rec.SourceRegistry,
 		&rec.Version, &rec.Author, &rec.License, &rec.Dependencies, &rec.Capabilities, &rec.PermissionsRequired,
 		&rec.InstallStatus, &rec.VerificationStatus, &rec.SecurityStatus, &rec.SecurityReport,
 		&rec.SHA256Integrity, &rec.InstalledAt, &rec.CreatedAt,
 	)
 	return &rec, err
+}
+
+func recIDShort(id string) string {
+	if len(id) >= 8 {
+		return strings.ToLower(id[:8])
+	}
+	return "ext"
 }

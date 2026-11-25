@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.1.0] - 2026-11-25
+### Added
+- **Outbound Egress & Portal Politeness Governor (`backend/internal/egress`)**: Per-host token bucket, jitter, concurrency caps, automatic HTTP `429`/`503` `Retry-After` backoff, runtime profile switching (`off`, `quiet`, `balanced`, `aggressive`), and live per-host telemetry (`GET/PUT /api/egress/profile`).
+- **Per-Intent Intervention & Mid-Flight Steering**: Individual intent `pause`, `resume`, `retry`, `cancel`, and `steer` (`steer_notes`) controls (`POST /api/tasks/{id}/intents/{iid}/{action}` + Tasks UI inspector).
+- **`/btw` Read-Only Side Questions**: Non-disruptive operator Q&A against immutable running task snapshots (`GET/POST/DELETE /api/tasks/{id}/side-questions` + shadcn `Message` panel in Tasks UI).
+- **Wire-Level LLM Call Telemetry (`llm_records`)**: Persists every LLM call prompt/response snippet, tokens, latency, USD cost, and error (`GET /api/llm/records` + AI Providers Records tab).
+- **Reusable Campaign Templates & Verification Report Exports**: Seeded + custom task templates (`GET/POST/DELETE /api/task-templates`) and downloadable Markdown, CSV, and JSON application verification reports (`GET /api/reports/export`).
+- **Live Backend SSE Log Sink (`backend/internal/logsink`)**: Ring-buffered backend logs streamed live to Settings via `GET /api/logs` and `GET /api/logs/stream`.
+- **12-Skill On-Disk Playbook Library, Runtime Metering & Skill-Gap Engine (`backend/internal/skills`)**: Shipped 12 clean-room `skills/*/SKILL.md` playbooks (including multi-file `playwright-browser-ops` references and `third-party-skill-audit` ported cleanly from ARTEX concepts plus all domain recruitment skills), `.md`/`.zip` upload with zip-slip & static security scanning, inline file browser/editor, per-agent role visibility (`agent_skill_visibility`), real runtime worker invocation & metering (`skill_usage`), and evidence-backed **Skill Gaps** (`/api/skills/gaps`).
+- **Operator Ergonomics & Branded Docs**: Custom branded SVG logo (`frontend/public/logo.svg`), `config.example.json`, `scripts/reset-password.sh`, `scripts/update.sh`, `scripts/dev.sh`, `start.bat`, and comprehensive ARTEX-modeled `README.md`.
+
 ## [1.0.0] - 2026-11-25
 ### Added
 - **Core Go Orchestration Engine**: Closed-loop event-driven Main Brain, Goal Agent, Planner, configurable concurrent Worker pool, independent Auditor, heartbeats, stale recovery, exponential backoff, DLQ, and restart recovery.

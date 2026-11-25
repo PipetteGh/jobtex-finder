@@ -12,11 +12,15 @@ import (
 
 	"github.com/jobtex-finder/backend/internal/config"
 	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/logsink"
 	"github.com/jobtex-finder/backend/internal/security"
 	"github.com/jobtex-finder/backend/internal/server"
 )
 
 func main() {
+	sink := logsink.New(os.Stdout, 600)
+	log.SetOutput(sink)
+
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatalf("[config] failed to load configuration: %v", err)
@@ -58,6 +62,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("[server] init failed: %v", err)
 	}
+	srv.LogSink = sink
 
 	// Recover autonomous tasks that were active before any restart!
 	if err := srv.Engine.RecoverOnStartup(context.Background()); err != nil {

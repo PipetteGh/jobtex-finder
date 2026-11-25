@@ -1,0 +1,42 @@
+{
+  "listen_addr": "127.0.0.1:9387",
+  "public_url": "http://localhost:9387",
+  "data_dir": "./data",
+  "key_dir": "./keys",
+  "skill_dir": "./skills",
+  "pg_host": "127.0.0.1",
+  "pg_port": 5432,
+  "pg_user": "jobtex",
+  "pg_password": "change-me-in-env",
+  "pg_database": "jobtex",
+  "pg_sslmode": "disable",
+  "embedded_pg": false,
+  "embedded_pg_port": 55432,
+  "redis_url": "",
+  "browser_service_url": "http://127.0.0.1:9388",
+  "browser_service_token": "",
+  "egress_profile": "balanced",
+  "untrusted_boundary": true,
+  "default_worker_count": 4,
+  "default_max_tokens": 2000000,
+  "default_max_spend_usd": 25.0,
+  "max_upload_bytes": 20971520,
+  "allow_private_endpoints": [
+    "127.0.0.1:11434",
+    "localhost:11434",
+    "host.docker.internal:11434"
+  ],
+  "cors_allowed_origins": [
+    "http://localhost:9387",
+    "http://127.0.0.1:9387",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000"
+  ],
+  "trusted_proxies": [
+    "127.0.0.1",
+    "::1"
+  ],
+  "ollama_default_url": "http://localhost:11434",
+  "log_level": "info",
+  "retention_days": 365
+}

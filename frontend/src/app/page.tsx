@@ -3,12 +3,12 @@
 import Link from "next/link";
 import React, { useEffect, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ArrowRight, Bot, CheckCircle2, Clock, Cpu, ShieldAlert, Sparkles } from "lucide-react";
+import { ArrowRight, Bot, CheckCircle2, Clock, Cpu, Download, ShieldAlert, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
-import { apiFetch, formatTime, statusColor } from "@/lib/api";
+import { apiFetch, exportReportURL, formatTime, statusColor } from "@/lib/api";
 
 export default function OverviewPage() {
   const [data, setData] = useState<any>(null);
@@ -198,6 +198,14 @@ export default function OverviewPage() {
               <span className="flex items-center gap-2"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> Dual-Graph Explorer</span>
               <span className="text-muted-foreground">Inspect →</span>
             </Link>
+            <div className="pt-1 flex gap-1.5">
+              <a href={exportReportURL("markdown")} className="flex-1 text-center p-2 rounded-lg border border-border hover:bg-muted transition flex items-center justify-center gap-1">
+                <Download className="w-3.5 h-3.5 text-teal-500" /> MD Report
+              </a>
+              <a href={exportReportURL("csv")} className="flex-1 text-center p-2 rounded-lg border border-border hover:bg-muted transition flex items-center justify-center gap-1">
+                <Download className="w-3.5 h-3.5 text-teal-500" /> CSV
+              </a>
+            </div>
           </CardContent>
         </Card>
       </div>

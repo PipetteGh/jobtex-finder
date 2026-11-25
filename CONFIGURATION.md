@@ -27,6 +27,8 @@ Jobtex-Finder loads configuration from `./config.json` (or `JOBTEX_CONFIG`) and 
 | `JOBTEX_MAX_UPLOAD_BYTES` | `20971520` | Upload cap (20 MiB) for CVs and LinkedIn exports |
 | `JOBTEX_CLAMAV_ADDR` | *(empty)* | Optional ClamAV `clamd` TCP endpoint (`host:3310`) for upload virus scanning |
 | `JOBTEX_COOKIE_SECURE` | `false` | Set `true` behind HTTPS reverse proxy |
+| `JOBTEX_EGRESS_PROFILE` | `balanced` | Outbound portal politeness governor (`off`, `quiet`, `balanced`, `aggressive`) |
+| `JOBTEX_TRUSTED_PROXIES` | `127.0.0.1,::1` | Trusted reverse-proxy IPs permitted to supply `X-Forwarded-For` |
 | `OLLAMA_HOST` | `http://localhost:11434` | Default local Ollama URL (`http://host.docker.internal:11434` inside Docker) |
 
 ## Multi-LLM Provider Configuration

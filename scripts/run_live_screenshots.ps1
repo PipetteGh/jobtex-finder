@@ -27,7 +27,7 @@ try {
   $env:JOBTEX_EMBEDDED_PG_PORT = "55488"
   $env:JOBTEX_DATA_DIR = "$demoDir\data"
   $env:JOBTEX_KEY_DIR = "$demoDir\keys"
-  $env:JOBTEX_SKILL_DIR = "$demoDir\skills"
+  $env:JOBTEX_SKILL_DIR = "$root\skills"
   $env:JOBTEX_BROWSER_SERVICE_URL = "http://127.0.0.1:9388"
   $env:JOBTEX_ALLOW_PRIVATE_ENDPOINTS = "127.0.0.1:9388,localhost:9388,127.0.0.1:11434"
   $env:JOBTEX_ADMIN_EMAIL = "admin@jobtex.local"
@@ -139,6 +139,9 @@ try {
     Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9387/api/applications/$($apps[0].id)/approve" -Headers $hdr -ContentType "application/json" -Body '{"note":"Approved for live verification"}' | Out-Null
     Start-Sleep -Seconds 5
   }
+
+  # Ask a live /btw Side Question against the running task snapshot so the Tasks screenshot displays it
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9387/api/tasks/$($task.id)/side-questions" -Headers $hdr -ContentType "application/json" -Body '{"question":"Summarize submitted vs pending applications and top matched roles so far."}' | Out-Null
 
   # Capture genuine Playwright UI screenshots across all views!
   $env:JOBTEX_BASE_URL = "http://127.0.0.1:9387"

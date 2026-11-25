@@ -18,7 +18,9 @@ import (
 	"github.com/jobtex-finder/backend/internal/candidate"
 	"github.com/jobtex-finder/backend/internal/config"
 	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/egress"
 	"github.com/jobtex-finder/backend/internal/llm"
+	"github.com/jobtex-finder/backend/internal/logsink"
 	"github.com/jobtex-finder/backend/internal/mcp"
 	"github.com/jobtex-finder/backend/internal/notify"
 	"github.com/jobtex-finder/backend/internal/portals"
@@ -39,6 +41,8 @@ type Server struct {
 	Store     *db.Store
 	Vault     *security.Vault
 	Egress    *security.EgressGuard
+	Governor  *egress.Governor
+	LogSink   *logsink.Sink
 	Auth      *auth.Service
 	LLM       *llm.Router
 	Candidate *candidate.Service
@@ -56,33 +60,43 @@ type Server struct {
 	mux          *http.ServeMux
 }
 
-func New(cfg *config.Config, store *db.Store, vault *security.Vault, egress *security.EgressGuard) (*Server, error) {
+func New(cfg *config.Config, store *db.Store, vault *security.Vault, egressGuard *security.EgressGuard) (*Server, error) {
 	ctx := context.Background()
 	authSvc, err := auth.NewService(ctx, store, vault, cfg.InitialAdminEmail, cfg.InitialAdminPassword)
 	if err != nil {
 		return nil, err
 	}
-	llmRouter := llm.NewRouter(store, vault, egress)
+	llmRouter := llm.NewRouter(store, vault, egressGuard)
 	llmRouter.SeedDefaultOllama(ctx, cfg.OllamaDefaultURL)
 
-	candSvc := candidate.NewService(store, llmRouter, egress, cfg.DataDir, cfg.MaxUploadBytes, cfg.ClamAVAddr)
+	gov := egress.NewGovernor(cfg.EgressProfile)
+	var savedProfile string
+	if err := store.Pool.QueryRow(ctx, `SELECT value_json #>> '{}' FROM system_settings WHERE setting_key='egress_profile'`).Scan(&savedProfile); err == nil && savedProfile != "" {
+		_, _ = gov.SetProfile(savedProfile)
+	}
+
+	candSvc := candidate.NewService(store, llmRouter, egressGuard, cfg.DataDir, cfg.MaxUploadBytes, cfg.ClamAVAddr)
 	browserCl := browserclient.NewClient(cfg.BrowserServiceURL, cfg.BrowserServiceToken, store)
-	portalSvc := portals.NewService(store, egress, browserCl)
+	portalSvc := portals.NewService(store, egressGuard, browserCl)
+	portalSvc.WrapTransport(gov.WrapTransport)
 	_, _ = portals.SeedRegistry(ctx, store)
 
 	graphs := agents.NewGraphService(store)
 	hub := agents.NewEventHub(store)
-	notifySvc := notify.NewService(store, vault, egress, hub)
+	notifySvc := notify.NewService(store, vault, egressGuard, hub)
 	engine := agents.NewEngine(store, llmRouter, candSvc, portalSvc, browserCl, graphs, hub, notifySvc)
-	skillSvc := skills.NewService(store, egress, cfg.DataDir, cfg.SkillDir)
+	skillSvc := skills.NewService(store, egressGuard, cfg.DataDir, cfg.SkillDir)
 	skillSvc.SeedCoreSkills(ctx)
-	mcpSvc := mcp.NewService(store, vault, egress)
+	engine.SetSkills(skillSvc)
+	mcpSvc := mcp.NewService(store, vault, egressGuard)
 
 	s := &Server{
 		Cfg:          cfg,
 		Store:        store,
 		Vault:        vault,
-		Egress:       egress,
+		Egress:       egressGuard,
+		Governor:     gov,
+		LogSink:      logsink.New(nil, 400),
 		Auth:         authSvc,
 		LLM:          llmRouter,
 		Candidate:    candSvc,
@@ -98,6 +112,7 @@ func New(cfg *config.Config, store *db.Store, vault *security.Vault, egress *sec
 		apiLimiter:   security.NewRateLimiter(300, time.Minute),
 		mux:          http.NewServeMux(),
 	}
+	s.seedDefaultTaskTemplates(ctx)
 	s.registerRoutes()
 	return s, nil
 }
@@ -130,6 +145,16 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/tasks/{id}/pause", s.requireAuth(s.handlePauseTask))
 	s.mux.HandleFunc("POST /api/tasks/{id}/resume", s.requireAuth(s.handleStartTask))
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.requireAuth(s.handleCancelTask))
+	s.mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/{action}", s.requireAuth(s.handleIntentAction))
+	s.mux.HandleFunc("GET /api/tasks/{id}/side-questions", s.requireAuth(s.handleListSideQuestions))
+	s.mux.HandleFunc("POST /api/tasks/{id}/side-questions", s.requireAuth(s.handleAskSideQuestion))
+	s.mux.HandleFunc("DELETE /api/tasks/{id}/side-questions", s.requireAuth(s.handleClearSideQuestions))
+
+	// Task Templates & Verification Report Exports
+	s.mux.HandleFunc("GET /api/task-templates", s.requireAuth(s.handleListTaskTemplates))
+	s.mux.HandleFunc("POST /api/task-templates", s.requireAuth(s.handleCreateTaskTemplate))
+	s.mux.HandleFunc("DELETE /api/task-templates/{id}", s.requireAuth(s.handleDeleteTaskTemplate))
+	s.mux.HandleFunc("GET /api/reports/export", s.requireAuth(s.handleExportReport))
 
 	// Agents, Traces & SSE Live Activity
 	s.mux.HandleFunc("GET /api/agents", s.requireAuth(s.handleListAgents))
@@ -190,12 +215,24 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/llm/roles", s.requireAuth(s.handleListLLMRoles))
 	s.mux.HandleFunc("PUT /api/llm/roles", s.requireAuth(s.handleSetLLMRole))
 	s.mux.HandleFunc("GET /api/llm/usage", s.requireAuth(s.handleLLMUsage))
+	s.mux.HandleFunc("GET /api/llm/records", s.requireAuth(s.handleListLLMRecords))
 
 	// Skills & MCP
 	s.mux.HandleFunc("GET /api/skills", s.requireAuth(s.handleListSkills))
+	s.mux.HandleFunc("GET /api/skills/stats", s.requireAuth(s.handleSkillStats))
+	s.mux.HandleFunc("GET /api/skills/gaps", s.requireAuth(s.handleSkillGaps))
 	s.mux.HandleFunc("POST /api/skills/discover", s.requireAuth(s.handleDiscoverSkills))
+	s.mux.HandleFunc("POST /api/skills/create", s.requireRole("admin", s.handleCreateSkill))
+	s.mux.HandleFunc("POST /api/skills/upload", s.requireRole("admin", s.handleUploadSkill))
 	s.mux.HandleFunc("POST /api/skills/{id}/review", s.requireAuth(s.handleReviewSkill))
 	s.mux.HandleFunc("POST /api/skills/{id}/install", s.requireRole("admin", s.handleInstallSkill))
+	s.mux.HandleFunc("GET /api/skills/{slug}/files", s.requireAuth(s.handleListSkillFiles))
+	s.mux.HandleFunc("GET /api/skills/{slug}/file", s.requireAuth(s.handleGetSkillFile))
+	s.mux.HandleFunc("PUT /api/skills/{slug}/file", s.requireRole("admin", s.handlePutSkillFile))
+	s.mux.HandleFunc("GET /api/skills/{slug}/visibility", s.requireAuth(s.handleGetSkillVisibility))
+	s.mux.HandleFunc("PUT /api/skills/{slug}/visibility", s.requireRole("admin", s.handleSetSkillVisibility))
+	s.mux.HandleFunc("POST /api/skills/{slug}/invoke", s.requireAuth(s.handleInvokeSkill))
+	s.mux.HandleFunc("DELETE /api/skills/{slug}", s.requireRole("admin", s.handleDeleteSkill))
 	s.mux.HandleFunc("GET /api/mcp/servers", s.requireAuth(s.handleListMCPServers))
 	s.mux.HandleFunc("POST /api/mcp/servers", s.requireRole("admin", s.handleCreateMCPServer))
 	s.mux.HandleFunc("PUT /api/mcp/servers/{id}", s.requireRole("admin", s.handleToggleMCPServer))
@@ -223,6 +260,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/notifications/classify-email", s.requireAuth(s.handleClassifyEmail))
 	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.requireRole("admin", s.handleUpdateSettings))
+	s.mux.HandleFunc("GET /api/egress/profile", s.requireAuth(s.handleGetEgressProfile))
+	s.mux.HandleFunc("PUT /api/egress/profile", s.requireRole("admin", s.handleSetEgressProfile))
+	s.mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))
+	s.mux.HandleFunc("GET /api/logs/stream", s.requireAuth(s.handleLogStream))
 	s.mux.HandleFunc("GET /api/audit-logs", s.requireAuth(s.handleAuditLogs))
 	s.mux.HandleFunc("POST /api/system/backup", s.requireRole("admin", s.handleTriggerBackup))
 
@@ -403,6 +444,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		browserStatus = "healthy"
 	}
 	needsSetup, _ := s.Auth.NeedsSetup(ctx)
+	egressProfile := "balanced"
+	if s.Governor != nil {
+		if st := s.Governor.Status(); st != nil {
+			if p, ok := st["profile"].(egress.Profile); ok && p.Name != "" {
+				egressProfile = p.Name
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "ok",
 		"version":         "1.0.0",
@@ -410,6 +459,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"pgvector":        s.Store.HasPgVector,
 		"redis":           redisOK,
 		"browser_service": browserStatus,
+		"egress_profile":  egressProfile,
 		"needs_setup":     needsSetup,
 		"timestamp":       time.Now().UTC().Format(time.RFC3339),
 	})

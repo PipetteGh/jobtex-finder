@@ -356,13 +356,13 @@ func (r *Router) Complete(ctx context.Context, req ChatRequest) (*ChatResponse, 
 		resp, err := cl.Complete(tctx, p, callReq)
 		cancel()
 		if err != nil {
-			r.recordUsage(ctx, p, pickModel(callReq.Model, p.DefaultModel, ""), req, 0, 0, 0, 0, false, err.Error())
+			r.recordUsage(ctx, p, pickModel(callReq.Model, p.DefaultModel, ""), req, "", 0, 0, 0, 0, false, err.Error())
 			_, _ = r.store.Pool.Exec(ctx, `UPDATE llm_providers SET health_status='degraded', last_error=$2, last_checked_at=NOW() WHERE id=$1`, p.ID, err.Error())
 			errs = append(errs, fmt.Sprintf("%s failed: %v", p.Name, err))
 			continue
 		}
 
-		r.recordUsage(ctx, p, resp.Model, req, resp.TokensIn, resp.TokensOut, resp.CostUSD, resp.LatencyMS, true, "")
+		r.recordUsage(ctx, p, resp.Model, req, resp.Content, resp.TokensIn, resp.TokensOut, resp.CostUSD, resp.LatencyMS, true, "")
 		_, _ = r.store.Pool.Exec(ctx, `UPDATE llm_providers SET health_status='healthy', last_error='', last_checked_at=NOW() WHERE id=$1`, p.ID)
 		return resp, nil
 	}
@@ -476,7 +476,7 @@ func (r *Router) providerMonthlySpend(ctx context.Context, providerID string) fl
 	return sum
 }
 
-func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string, req ChatRequest, tin, tout int64, cost float64, latency int, ok bool, errMsg string) {
+func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string, req ChatRequest, respText string, tin, tout int64, cost float64, latency int, ok bool, errMsg string) {
 	var taskID *string
 	if strings.TrimSpace(req.TaskID) != "" {
 		taskID = &req.TaskID
@@ -485,12 +485,38 @@ func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string
 		INSERT INTO llm_usage (provider_id, provider_name, model_id, task_id, worker_id, agent_role, tokens_in, tokens_out, cost_usd, latency_ms, success, error_message)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
 	`, p.ID, p.Name, model, taskID, req.WorkerID, req.AgentRole, tin, tout, cost, latency, ok, errMsg)
+
+	var userPromptBuilder strings.Builder
+	for _, m := range req.Messages {
+		if userPromptBuilder.Len() > 0 {
+			userPromptBuilder.WriteString("\n---\n")
+		}
+		userPromptBuilder.WriteString(m.Role)
+		userPromptBuilder.WriteString(": ")
+		userPromptBuilder.WriteString(m.Content)
+	}
+	_, _ = r.store.Pool.Exec(ctx, `
+		INSERT INTO llm_records (
+			provider_id, provider_name, provider_type, model_id, task_id, worker_id, agent_role,
+			system_prompt, user_prompt, response_text, tokens_in, tokens_out, cost_usd, latency_ms, success, error_message
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+	`, p.ID, p.Name, string(p.ProviderType), model, taskID, req.WorkerID, req.AgentRole,
+		truncateForLog(req.SystemPrompt, 2000), truncateForLog(userPromptBuilder.String(), 4000),
+		truncateForLog(respText, 4000), tin, tout, cost, latency, ok, errMsg)
+
 	if taskID != nil && ok {
 		_, _ = r.store.Pool.Exec(ctx, `
 			UPDATE tasks SET tokens_used = tokens_used + $2, spend_usd = spend_usd + $3, updated_at = NOW()
 			WHERE id = $1
 		`, *taskID, tin+tout, cost)
 	}
+}
+
+func truncateForLog(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "...[truncated]"
 }
 
 // GetUsageSummary returns aggregate token & estimated cost telemetry.

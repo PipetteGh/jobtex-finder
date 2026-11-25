@@ -50,11 +50,20 @@ async function run() {
     { path: "/providers", file: "providers.png" },
     { path: "/skills", file: "skills-mcp.png" },
     { path: "/activity", file: "live-activity.png" },
+    { path: "/settings", file: "settings.png" },
   ];
 
   for (const v of views) {
     await page.goto(`${BASE}${v.path}`, { waitUntil: "networkidle" });
     await page.waitForTimeout(1200);
+    if (v.path === "/tasks") {
+      // Select the first task card so Planner Todo, Per-Intent Steering, and /btw Side Questions render
+      const card = page.locator('div.card.cursor-pointer').first();
+      if ((await card.count()) > 0) {
+        await card.click();
+        await page.waitForTimeout(900);
+      }
+    }
     if (v.path === "/agents") {
       // Switch to Interactive @shadcn/helpers/ai-sdk Trace & Approval tab and stream the approval gate!
       const tab = page.locator('button:has-text("Interactive AI SDK Trace")').first();

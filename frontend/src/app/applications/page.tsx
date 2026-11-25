@@ -1,8 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, FileCheck2, MessageSquarePlus, ShieldCheck, XCircle } from "lucide-react";
-import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
+import { CheckCircle2, Download, FileCheck2, MessageSquarePlus, ShieldCheck, XCircle } from "lucide-react";
+import { apiFetch, exportReportURL, formatDateTime, statusColor } from "@/lib/api";
 
 export default function ApplicationsPage() {
   const [apps, setApps] = useState<any[]>([]);
@@ -69,12 +69,23 @@ export default function ApplicationsPage() {
             Verifiable submission tracking with duplicate prevention, Auditor confirmation receipts, and interview preparation.
           </p>
         </div>
-        <select className="input-field !w-52 text-xs" value={filter} onChange={(e) => setFilter(e.target.value)}>
-          <option value="">All Statuses</option>
-          {["draft", "ready_for_review", "pending_approval", "submitting", "submitted", "submission_uncertain", "failed", "interview", "offer", "rejected", "withdrawn"].map((st) => (
-            <option key={st} value={st}>{st}</option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <a href={exportReportURL("markdown")} className="btn-secondary !py-1.5 text-xs flex items-center gap-1">
+            <Download className="w-3.5 h-3.5" /> Report (.md)
+          </a>
+          <a href={exportReportURL("csv")} className="btn-secondary !py-1.5 text-xs flex items-center gap-1">
+            <Download className="w-3.5 h-3.5" /> CSV
+          </a>
+          <a href={exportReportURL("json")} className="btn-secondary !py-1.5 text-xs flex items-center gap-1">
+            <Download className="w-3.5 h-3.5" /> JSON
+          </a>
+          <select className="input-field !w-52 text-xs" value={filter} onChange={(e) => setFilter(e.target.value)}>
+            <option value="">All Statuses</option>
+            {["draft", "ready_for_review", "pending_approval", "submitting", "submitted", "submission_uncertain", "failed", "interview", "offer", "rejected", "withdrawn"].map((st) => (
+              <option key={st} value={st}>{st}</option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {notice && <div className="card p-3 text-sm bg-teal-500/10 border-teal-500/30">{notice}</div>}

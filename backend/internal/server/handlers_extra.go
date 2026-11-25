@@ -200,6 +200,7 @@ func (s *Server) handleApproveApplication(w http.ResponseWriter, r *http.Request
 
 func (s *Server) handleGenerateInterviewPrep(w http.ResponseWriter, r *http.Request) {
 	appID := r.PathValue("id")
+	_, _ = s.Skills.InvokeSkill(r.Context(), "interview-preparation", "interview_prep", nil, nil, appID)
 	res, err := agents.GenerateInterviewPrep(r.Context(), s.Store, s.LLM, s.Candidate, appID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -924,6 +925,7 @@ func (s *Server) handleClassifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid payload")
 		return
 	}
+	_, _ = s.Skills.InvokeSkill(r.Context(), "recruiter-email-triage", "main_brain", nil, nil, body.Subject)
 	cls, _ := notify.ClassifyRecruiterEmail(body.Subject, body.Body)
 	if body.ApplicationID != "" {
 		switch cls {

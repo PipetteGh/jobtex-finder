@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Cpu, Plus, Trash2, Zap } from "lucide-react";
-import { apiFetch, statusColor } from "@/lib/api";
+import { CheckCircle2, Cpu, FileCode2, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 
 const ROLES = [
   { id: "main_brain", label: "Main Brain Coordinator" },
@@ -19,6 +21,7 @@ export default function ProvidersPage() {
   const [providers, setProviders] = useState<any[]>([]);
   const [roles, setRoles] = useState<any[]>([]);
   const [usage, setUsage] = useState<any>(null);
+  const [records, setRecords] = useState<any[]>([]);
   const [msg, setMsg] = useState("");
 
   const [name, setName] = useState("");
@@ -30,14 +33,16 @@ export default function ProvidersPage() {
   const [policy, setPolicy] = useState("explicit_consent");
 
   const load = async () => {
-    const [p, r, u] = await Promise.all([
+    const [p, r, u, rec] = await Promise.all([
       apiFetch<{ providers: any[] }>("/api/llm/providers").catch(() => ({ providers: [] })),
       apiFetch<{ roles: any[] }>("/api/llm/roles").catch(() => ({ roles: [] })),
       apiFetch<{ usage: any }>("/api/llm/usage").catch(() => ({ usage: null })),
+      apiFetch<{ records: any[] }>("/api/llm/records").catch(() => ({ records: [] })),
     ]);
     setProviders(p.providers || []);
     setRoles(r.roles || []);
     setUsage(u.usage);
+    setRecords(rec.records || []);
   };
 
   useEffect(() => {
@@ -94,11 +99,16 @@ export default function ProvidersPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold">Multi-LLM Provider Router</h1>
-        <p className="text-sm text-[var(--fg-muted)]">
-          Configure Ollama, Anthropic Claude, OpenAI, DeepSeek, Google Gemini, or any OpenAI-compatible gateway with AES-256-GCM encryption, automatic failover, and per-agent role allocation.
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Multi-LLM Provider Router</h1>
+          <p className="text-sm text-[var(--fg-muted)]">
+            Configure Ollama, Anthropic Claude, OpenAI, DeepSeek, Google Gemini, or any OpenAI-compatible gateway with AES-256-GCM encryption, failover, role allocation, and wire-level LLM call telemetry.
+          </p>
+        </div>
+        <button onClick={load} className="btn-secondary text-xs flex items-center gap-1.5">
+          <RefreshCw className="w-3.5 h-3.5" /> Refresh Telemetry
+        </button>
       </div>
 
       {msg && <div className="card p-3 text-sm bg-teal-500/10 border-teal-500/30">{msg}</div>}
@@ -113,93 +123,146 @@ export default function ProvidersPage() {
         </div>
       )}
 
-      {/* Add Provider Form */}
-      <form onSubmit={createProvider} className="card p-5 space-y-3">
-        <h2 className="font-semibold text-sm flex items-center gap-1.5"><Plus className="w-4 h-4 text-teal-500" /> Add AI Provider</h2>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <input className="input-field" value={name} onChange={(e) => setName(e.target.value)} placeholder="Profile Name (e.g. Claude Sonnet Primary)" required />
-          <select className="input-field" value={ptype} onChange={(e) => {
-            const v = e.target.value;
-            setPtype(v);
-            if (v === "ollama") { setBaseURL("http://localhost:11434"); setDefaultModel("llama3.1:8b"); }
-            if (v === "anthropic") { setBaseURL("https://api.anthropic.com"); setDefaultModel("claude-sonnet-4-5"); }
-            if (v === "openai") { setBaseURL("https://api.openai.com/v1"); setDefaultModel("gpt-4.1-mini"); }
-            if (v === "deepseek") { setBaseURL("https://api.deepseek.com/v1"); setDefaultModel("deepseek-chat"); }
-            if (v === "gemini") { setBaseURL("https://generativelanguage.googleapis.com"); setDefaultModel("gemini-2.5-flash"); }
-          }}>
-            <option value="ollama">Ollama (Local / Self-Hosted)</option>
-            <option value="anthropic">Anthropic Claude API</option>
-            <option value="openai">OpenAI API</option>
-            <option value="deepseek">DeepSeek API</option>
-            <option value="gemini">Google Gemini API</option>
-            <option value="openai_compatible">Custom OpenAI-Compatible Endpoint</option>
-          </select>
-          <input className="input-field font-mono" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="Base URL" />
-          <input className="input-field font-mono" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key (encrypted at rest; blank for Ollama)" />
-          <input className="input-field font-mono" value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)} placeholder="Default Model ID" />
-          <div className="flex gap-2">
-            <input className="input-field" type="number" value={budget} onChange={(e) => setBudget(Number(e.target.value))} placeholder="Monthly USD Cap" />
-            <select className="input-field" value={policy} onChange={(e) => setPolicy(e.target.value)}>
-              <option value="explicit_consent">Private CV: Consent Required</option>
-              <option value="allowed">Private CV: Authorized</option>
-              <option value="local_only">Local Only</option>
-            </select>
-          </div>
-        </div>
-        <button type="submit" className="btn-primary text-xs">Save Provider</button>
-      </form>
+      <Tabs defaultValue="providers" className="space-y-4">
+        <TabsList>
+          <TabsTrigger value="providers">Providers & Role Routing ({providers.length})</TabsTrigger>
+          <TabsTrigger value="records">LLM Call Records ({records.length})</TabsTrigger>
+        </TabsList>
 
-      {/* Provider Cards & Role Matrix */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="card p-4 space-y-3">
-          <h2 className="font-semibold text-sm flex items-center gap-1.5"><Cpu className="w-4 h-4 text-teal-500" /> Configured Providers ({providers.length})</h2>
-          <div className="space-y-2.5">
-            {providers.map((p) => (
-              <div key={p.id} className="p-3 rounded-lg bg-[var(--surface-muted)] flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div>
-                  <div className="font-semibold flex items-center gap-2">
-                    {p.name}
-                    <span className="badge bg-indigo-500/15 text-indigo-400">{p.provider_type}</span>
-                    <span className={`badge ${statusColor(p.health_status)}`}>{p.health_status}</span>
-                  </div>
-                  <div className="text-[11px] text-[var(--fg-muted)] font-mono mt-0.5">
-                    {p.default_model} · {p.base_url} · Key: {p.has_api_key ? "AES-256-GCM Sealed" : "None (Local)"}
-                  </div>
-                  {p.last_error && <div className="text-rose-400 mt-0.5">{p.last_error}</div>}
-                </div>
-                <div className="flex gap-1.5">
-                  <button onClick={() => testProvider(p.id)} className="btn-secondary !px-2.5 !py-1 text-xs flex items-center gap-1"><Zap className="w-3 h-3" /> Test</button>
-                  <button onClick={() => apiFetch(`/api/llm/providers/${p.id}`, { method: "DELETE" }).then(load)} className="btn-secondary !px-2 !py-1 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
-                </div>
+        <TabsContent value="providers" className="space-y-4">
+          {/* Add Provider Form */}
+          <form onSubmit={createProvider} className="card p-5 space-y-3">
+            <h2 className="font-semibold text-sm flex items-center gap-1.5"><Plus className="w-4 h-4 text-teal-500" /> Add AI Provider</h2>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <input className="input-field" value={name} onChange={(e) => setName(e.target.value)} placeholder="Profile Name (e.g. Claude Sonnet Primary)" required />
+              <select className="input-field" value={ptype} onChange={(e) => {
+                const v = e.target.value;
+                setPtype(v);
+                if (v === "ollama") { setBaseURL("http://localhost:11434"); setDefaultModel("llama3.1:8b"); }
+                if (v === "anthropic") { setBaseURL("https://api.anthropic.com"); setDefaultModel("claude-sonnet-4-5"); }
+                if (v === "openai") { setBaseURL("https://api.openai.com/v1"); setDefaultModel("gpt-4.1-mini"); }
+                if (v === "deepseek") { setBaseURL("https://api.deepseek.com/v1"); setDefaultModel("deepseek-chat"); }
+                if (v === "gemini") { setBaseURL("https://generativelanguage.googleapis.com"); setDefaultModel("gemini-2.5-flash"); }
+              }}>
+                <option value="ollama">Ollama (Local / Self-Hosted)</option>
+                <option value="anthropic">Anthropic Claude API</option>
+                <option value="openai">OpenAI API</option>
+                <option value="deepseek">DeepSeek API</option>
+                <option value="gemini">Google Gemini API</option>
+                <option value="openai_compatible">Custom OpenAI-Compatible Endpoint</option>
+              </select>
+              <input className="input-field font-mono" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="Base URL" />
+              <input className="input-field font-mono" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key (encrypted at rest; blank for Ollama)" />
+              <input className="input-field font-mono" value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)} placeholder="Default Model ID" />
+              <div className="flex gap-2">
+                <input className="input-field" type="number" value={budget} onChange={(e) => setBudget(Number(e.target.value))} placeholder="Monthly USD Cap" />
+                <select className="input-field" value={policy} onChange={(e) => setPolicy(e.target.value)}>
+                  <option value="explicit_consent">Private CV: Consent Required</option>
+                  <option value="allowed">Private CV: Authorized</option>
+                  <option value="local_only">Local Only</option>
+                </select>
               </div>
-            ))}
-          </div>
-        </div>
+            </div>
+            <button type="submit" className="btn-primary text-xs">Save Provider</button>
+          </form>
 
-        <div className="card p-4 space-y-3">
-          <h2 className="font-semibold text-sm flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> Agent Role-to-Provider Allocation</h2>
-          <div className="space-y-2">
-            {ROLES.map((r) => {
-              const cur = roles.find((x) => x.agent_role === r.id);
-              return (
-                <div key={r.id} className="flex items-center justify-between gap-3 p-2 rounded bg-[var(--surface-muted)] text-xs">
-                  <span className="font-medium">{r.label}</span>
-                  <select
-                    className="input-field !w-52 !py-1 text-xs"
-                    value={cur?.provider_id || ""}
-                    onChange={(e) => assignRole(r.id, e.target.value)}
-                  >
-                    <option value="">Auto (Priority + Failover)</option>
-                    {providers.map((p) => (
-                      <option key={p.id} value={p.id}>{p.name} ({p.default_model})</option>
-                    ))}
-                  </select>
-                </div>
-              );
-            })}
+          {/* Provider Cards & Role Matrix */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="card p-4 space-y-3">
+              <h2 className="font-semibold text-sm flex items-center gap-1.5"><Cpu className="w-4 h-4 text-teal-500" /> Configured Providers ({providers.length})</h2>
+              <div className="space-y-2.5">
+                {providers.map((p) => (
+                  <div key={p.id} className="p-3 rounded-lg bg-[var(--surface-muted)] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-semibold flex items-center gap-2">
+                        {p.name}
+                        <span className="badge bg-indigo-500/15 text-indigo-400">{p.provider_type}</span>
+                        <span className={`badge ${statusColor(p.health_status)}`}>{p.health_status}</span>
+                      </div>
+                      <div className="text-[11px] text-[var(--fg-muted)] font-mono mt-0.5">
+                        {p.default_model} · {p.base_url} · Key: {p.has_api_key ? "AES-256-GCM Sealed" : "None (Local)"}
+                      </div>
+                      {p.last_error && <div className="text-rose-400 mt-0.5">{p.last_error}</div>}
+                    </div>
+                    <div className="flex gap-1.5">
+                      <button onClick={() => testProvider(p.id)} className="btn-secondary !px-2.5 !py-1 text-xs flex items-center gap-1"><Zap className="w-3 h-3" /> Test</button>
+                      <button onClick={() => apiFetch(`/api/llm/providers/${p.id}`, { method: "DELETE" }).then(load)} className="btn-secondary !px-2 !py-1 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="card p-4 space-y-3">
+              <h2 className="font-semibold text-sm flex items-center gap-1.5"><CheckCircle2 className="w-4 h-4 text-emerald-500" /> Agent Role-to-Provider Allocation</h2>
+              <div className="space-y-2">
+                {ROLES.map((r) => {
+                  const cur = roles.find((x) => x.agent_role === r.id);
+                  return (
+                    <div key={r.id} className="flex items-center justify-between gap-3 p-2 rounded bg-[var(--surface-muted)] text-xs">
+                      <span className="font-medium">{r.label}</span>
+                      <select
+                        className="input-field !w-52 !py-1 text-xs"
+                        value={cur?.provider_id || ""}
+                        onChange={(e) => assignRole(r.id, e.target.value)}
+                      >
+                        <option value="">Auto (Priority + Failover)</option>
+                        {providers.map((p) => (
+                          <option key={p.id} value={p.id}>{p.name} ({p.default_model})</option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+        </TabsContent>
+
+        <TabsContent value="records" className="space-y-3">
+          <div className="card p-4 space-y-3">
+            <h2 className="font-semibold text-sm flex items-center gap-1.5">
+              <FileCode2 className="w-4 h-4 text-teal-500" /> Wire-Level LLM Request & Response Audit Trail
+            </h2>
+            {records.length === 0 ? (
+              <div className="text-xs text-[var(--fg-muted)] py-6 text-center">
+                No LLM completions recorded yet. Configure Ollama or an API key and run a task or `/btw` side question to inspect prompt/response telemetry.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[560px] overflow-y-auto text-xs">
+                {records.map((rec) => (
+                  <div key={rec.id} className="p-3 rounded-lg bg-[var(--surface-muted)] space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <span>{rec.provider_name}</span>
+                        <Badge variant="secondary" className="font-mono text-[10px]">{rec.model_id}</Badge>
+                        {rec.agent_role && <span className="badge bg-teal-500/15 text-teal-400">{rec.agent_role}</span>}
+                        <span className={`badge ${statusColor(rec.success ? "completed" : "error")}`}>
+                          {rec.success ? "ok" : "error"}
+                        </span>
+                      </div>
+                      <div className="text-[11px] font-mono text-[var(--fg-muted)]">
+                        {rec.tokens_in} in / {rec.tokens_out} out · {rec.latency_ms}ms · ${Number(rec.cost_usd || 0).toFixed(5)} · {formatDateTime(rec.created_at)}
+                      </div>
+                    </div>
+                    {rec.user_prompt && (
+                      <div className="font-mono text-[11px] text-[var(--fg-muted)] line-clamp-2">
+                        Prompt: {rec.user_prompt}
+                      </div>
+                    )}
+                    {rec.response_text && (
+                      <div className="font-mono text-[11px] line-clamp-3 bg-[var(--surface)] p-2 rounded border border-[var(--border)]">
+                        {rec.response_text}
+                      </div>
+                    )}
+                    {rec.error_message && <div className="text-rose-400 font-mono text-[11px]">{rec.error_message}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

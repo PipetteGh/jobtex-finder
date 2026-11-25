@@ -1,279 +1,403 @@
 <div align="center">
 
+<img src="frontend/public/logo.svg" alt="Jobtex-Finder" width="84" />
+
 # Jobtex-Finder
 
-**Self-hosted, autonomous multi-agent AI job discovery, recruitment intelligence, and application automation platform.**
+**Self-hosted autonomous multi-agent AI job discovery, CV/LinkedIn intelligence, and verifiable application automation platform.**
 
-*Discover relevant roles across 200+ global portals, reconcile your CV & LinkedIn profile, generate truthful tailored PDF/DOCX application materials, complete multi-step forms with real Playwright automation, and verify every submission with immutable evidence.*
+[![Go 1.24+](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](backend/go.mod)
+[![Next.js 15](https://img.shields.io/badge/Next.js-15-000000?logo=next.js&logoColor=white)](frontend/package.json)
+[![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)](backend/internal/db/migrations)
+[![Playwright](https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white)](browser-service/package.json)
+[![shadcn/ui AI SDK](https://img.shields.io/badge/UI-shadcn%2Fui%20%2B%20AI%20SDK-14B8A6)](frontend/src/components/AgentCopilotConsole.tsx)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10B981)](LICENSE)
 
-[![Go](https://img.shields.io/badge/Backend-Go%201.24%2B-00ADD8?logo=go&logoColor=white)](backend/go.mod)
-[![Next.js](https://img.shields.io/badge/Frontend-Next.js%2015%20%2B%20shadcn%2Fui-000000?logo=nextdotjs&logoColor=white)](frontend/package.json)
-[![Playwright](https://img.shields.io/badge/Automation-Playwright%20Chromium-2EAD33?logo=playwright&logoColor=white)](browser-service/package.json)
-[![PostgreSQL](https://img.shields.io/badge/Storage-PostgreSQL%2016%20%2B%20pgvector-336791?logo=postgresql&logoColor=white)](backend/internal/db/migrations/001_initial_schema.sql)
-[![License: MIT](https://img.shields.io/badge/License-MIT-0d9488)](LICENSE)
-
-[Quick Start](#docker-installation) · [Screenshots](#screenshots) · [Architecture](#architecture-diagram) · [Agents](#agent-responsibilities) · [AI Providers](#ai-provider-configuration) · [API](API.md) · [Security](SECURITY.md)
+[Quick Start](#quick-start) · [Screenshots](#screenshots) · [How It Works](#how-it-works) · [Features](#features) · [Installation](#installation) · [Configuration](#configuration) · [Operations](#operations) · [Architecture](#architecture) · [Security](#security)
 
 </div>
 
 ---
 
-## 1. Project Overview
+Jobtex-Finder is a **self-hosted, persistent multi-agent recruitment automation platform** designed for serious job seekers and technical candidates targeting roles across Europe, DACH, remote-first hubs, and global career boards. Rather than a single-prompt chat wrapper, Jobtex-Finder runs a genuine PostgreSQL-backed closed-loop engine—coordinating a **Main Brain**, **Goal Agent**, **Planner**, **N concurrent Worker goroutines**, **Playwright Chromium browser microservice**, and an **independent Verification Auditor** that requires concrete proof before marking any application submitted.
 
-**Jobtex-Finder** is a genuine multi-agent autonomous recruitment platform—not a single-prompt chatbot wrapper or static dashboard. Give it a natural-language objective (e.g., *"Find 150 Cybersecurity Engineer & Cloud Security positions in Germany and Austria offering visa sponsorship with ≥75% CV match"*) or a specific website URL (e.g., `https://www.stellenanzeigen.de/`), and its persistent Go orchestration engine runs a closed-loop **Goal Agent → Planner → Concurrent Worker Pool → Playwright Browser Engine → Independent Auditor** pipeline in the background.
-
-Closing your browser tab does not stop workers. Restarting the backend or Docker container automatically recovers active tasks and interrupted intents from PostgreSQL checkpoints.
-
-> **Architectural Inspiration & Clean-Room License Note**: Jobtex-Finder draws conceptual inspiration from documented autonomous orchestration patterns popularized by ARTEX (dual-graph memory, planner-dispatched intents, event-driven wakeups, approval gates, and evidence-backed verification) and is an independently authored MIT-licensed implementation tailored for legitimate employment workflows.
-
----
-
-## 2. Feature Overview
-
-- **Genuine Closed-Loop Autonomy**: Main Brain Coordinator, Goal Agent, Planner (sole intent authority), configurable concurrent Worker Pool (`SELECT ... FOR UPDATE SKIP LOCKED`), worker heartbeats, stale-intent recovery, exponential backoff, dead-letter queue, pause/resume/cancel, budget caps, and startup restart recovery.
-- **Dual-Graph Memory Architecture**: Shared **Candidate & Opportunity Graph** linked via persistent `exploration_anchors` to each task's **Exploration & Execution Graph**, visualized interactively with React Flow (`@xyflow/react`).
-- **CV & First-Class LinkedIn Intelligence**: Multi-format CV upload (`.pdf`, `.docx`, `.doc`, `.txt`), LinkedIn URL validation & official LinkedIn PDF/JSON export ingestion, CV vs. LinkedIn conflict reconciliation UI (never silently overwrites verified data), field-level source provenance, and ATS-ready downloadable **PDF & DOCX** Master CVs, vacancy-tailored CVs, and localized EN/DE Cover Letters—strictly grounded in verified facts.
-- **Weighted Job Matching + Salary & Visa Intelligence**: Configurable 8-factor scoring (Tech 25%, Experience 20%, Responsibilities 15%, Education 10%, Certs 10%, Languages 10%, Location 5%, Seniority 5%) separating mandatory vs. preferred requirements, plus EU salary benchmarking and visa/relocation detection.
-- **260+ Global Recruitment Portal Directory**: Curated worldwide & European directory (Germany, Austria, Switzerland, UK, Netherlands, France, Belgium, Poland, Nordics, Türkiye, US, Canada, Australia, Africa, Remote, Tech, Cybersecurity, Government, University) with live API adapters (**Arbeitnow**, **Remotive**, **Remote OK**, **Greenhouse**, **Lever**, **SmartRecruiters**), Mode A custom URL inspection, and honest capability classification (`fully_supported`, `search_only`, `manual_assisted`, `requires_auth`, `requires_integration`).
-- **Real Playwright Browser Automation Microservice**: Isolated Chromium service (`:9388`) with SSRF network egress protection, persistent encrypted portal sessions, DOM form inspection, multi-step navigation, real CV & Cover Letter file uploads, CAPTCHA/MFA pause checkpoints (never bypassed), mandatory human approval for legal/work-auth/GDPR declarations, screenshot audit trail, and an embedded local Mock Employer Test Portal.
-- **No False Completion Claims**: The independent **Auditor Agent** marks an application `submitted` **only** when verifiable confirmation evidence (employer reference number, confirmation page text, receipt, screenshot, or confirmation email) is captured; otherwise it records `submission_uncertain`.
-- **Multi-LLM Provider Router**: Native adapters for **Ollama**, **Anthropic Claude**, **OpenAI**, **DeepSeek**, **Google Gemini**, any **OpenAI-compatible** endpoint, and extensible provider plugins—with AES-256-GCM encrypted keys, per-agent role allocation, failover, round-robin rotation, token/cost accounting, and private-CV cloud-consent enforcement.
-- **Skills Discovery, Sandbox Review & MCP**: Live `skills.sh` and GitHub capability discovery, isolated sandbox static security & SHA-256 integrity verification, administrator install approval, and Streamable HTTP / SSE / Stdio MCP server governance with cryptographic nonce untrusted-output framing.
-- **Modern shadcn/ui + AI SDK Dashboard**: Next.js 15 / React 19 dashboard featuring `@shadcn/helpers/ai-sdk` + `@ai-sdk/react` + official shadcn/ui AI Elements (`Message`, `MessageScroller`, `Trace`, `Card`, `Tabs`, `Button`, `Badge`), dark/light theme, Recharts analytics, SSE live activity stream, Interview Preparation generator, and recruitment email intelligence.
+- **Verifiable receipts, not chat logs** — Every prepared package includes downloadable ATS-friendly PDF & DOCX tailored CVs and localized EN/DE cover letters; every submission is audited for employer confirmation text, reference numbers (e.g. `APP-2026-...`), and browser screenshots, or explicitly flagged `submission_uncertain`.
+- **Dual-Graph Memory across candidates & campaigns** — A durable **Candidate & Opportunity Graph** links verified skills, employers, vacancies, and portals, while per-task **Exploration Graphs** record observations, facts, errors, and cross-graph anchors across restarts.
+- **CV + first-class LinkedIn intelligence (never silent overwrites)** — Upload PDF/DOCX/DOC/TXT CVs and official LinkedIn PDF/JSON exports side by side; conflicts surface in an interactive reconciliation queue with field-level provenance tracking.
+- **Multi-provider AI router & local Ollama privacy** — Route Ollama (local), Anthropic Claude, OpenAI, DeepSeek, Google Gemini, or OpenAI-compatible relays per agent role with automatic failover, round-robin rotation, wire-level call records, and explicit private-CV cloud consent enforcement.
+- **Operator control without slowing down** — Pause, resume, retry, cancel, or **mid-flight steer** individual worker intents; ask read-only **`/btw` side questions** without halting workers; dial outbound portal politeness (`off | quiet | balanced | aggressive`) live; and export verified Markdown, CSV, or JSON reports.
 
 ---
 
-## 3. Screenshots
+## Quick Start
 
-*All screenshots below were captured directly via Playwright from a live running Jobtex-Finder instance executing a real end-to-end autonomous cybersecurity recruitment workflow against PostgreSQL 16 and the local Mock Employer portal.*
+### Option A — Docker Compose (Recommended for Production / Linux / macOS)
 
-| Overview Dashboard | AI Agents Studio (`@shadcn/helpers/ai-sdk` + AI Elements) |
-| :---: | :---: |
+```bash
+git clone <your-repo-url> jobtex-finder
+cd jobtex-finder
+./scripts/init.sh          # Generates .env with strong random Postgres/Redis/Browser secrets
+./scripts/start.sh         # Starts PostgreSQL 16 (pgvector), Redis 7, Playwright, Go Engine & Next.js UI
+```
+
+Open **`http://localhost:9387/setup`** and paste the one-time setup token printed in backend logs:
+
+```bash
+docker compose logs backend | grep "Setup token"
+```
+
+### Option B — Local Source Run (Zero External DB Required — Uses Embedded PostgreSQL 16)
+
+- **Windows**: Double-click **`start.bat`** (launches Playwright Browser Service on `:9388`, Go Core Engine with Embedded PostgreSQL 16 on `:9387`, and Next.js 15 Dashboard on `:3000`).
+- **Linux / macOS**: Run **`./scripts/dev.sh`**.
+
+---
+
+## Multi-Provider Workers, Role Routing & Rotation
+
+Jobtex-Finder lets you mix local open-weights models and frontier cloud APIs across specialized agent roles—with **AES-256-GCM encryption** (using `table.column` AAD) for every stored API key:
+
+| Capability | How Jobtex-Finder Implements It |
+| --- | --- |
+| **Supported Providers** | **Ollama** (local, auto `/api/tags` discovery), **Anthropic Claude**, **OpenAI**, **DeepSeek**, **Google Gemini**, and any **OpenAI-compatible** endpoint (vLLM, LiteLLM, OpenRouter, Azure). |
+| **Per-Role Allocation** | Assign distinct providers/models to `main_brain`, `goal_agent`, `planner`, `job_analysis`, `cv_extraction`, `cover_letter`, `browser_worker`, and `auditor`. |
+| **Failover & Round-Robin Rotation** | Attach an ordered `llm_profile_chain` per task with optional round-robin rotation (`llm_rotate: true`) and automatic failover on timeout, rate-limit, or degraded health. |
+| **Private-CV Consent Guard** | Requests flagged `ContainsPrivateCV` are blocked from cloud providers unless the provider policy is `allowed` or the candidate explicitly enables `cloud_llm_data_consent`. |
+| **Structured JSON Recovery** | `CompleteJSON` validates strict JSON responses and retries automatically on malformed outputs. |
+| **Wire-Level LLM Audit Trail** | Every completion attempt writes tokens, USD cost, latency, truncated prompt/response, and errors into `llm_records` (`GET /api/llm/records` + **AI Providers → LLM Call Records** tab). |
+
+---
+
+## Screenshots
+
+All screenshots below were captured directly from a running full-stack Jobtex-Finder deployment (real PostgreSQL 16 + Go Orchestration Engine + Playwright Chromium Microservice + Next.js 15 `shadcn/ui` AI SDK Dashboard) executing a live autonomous campaign.
+
+| Overview Dashboard (12 KPIs, Recharts & Live Traces) | AI Agents Studio (`@shadcn/helpers/ai-sdk` + Approvals) |
+| --- | --- |
 | ![Overview Dashboard](screenshots/overview.png) | ![AI Agents Studio](screenshots/agents-studio.png) |
-
-| Applications, Approval Gates & Verified Receipts | Dual-Graph Memory Explorer (React Flow) |
-| :---: | :---: |
-| ![Applications & Approvals](screenshots/applications.png) | ![Dual-Graph Memory Explorer](screenshots/graph-explorer.png) |
-
-| Candidate Profile, LinkedIn Import & Conflict Reconciliation | 266-Portal Global Recruitment Directory |
-| :---: | :---: |
-| ![Candidate & LinkedIn Intelligence](screenshots/candidate-linkedin.png) | ![Global Job Portals Directory](screenshots/portals.png) |
+| **Autonomous Tasks (Templates, Intent Steering & `/btw`)** | **Applications, Approval Gates & Verified Receipts** |
+| ![Tasks & Steering](screenshots/tasks.png) | ![Applications & Evidence](screenshots/applications.png) |
 
 <details>
-<summary>More live screenshots (Tasks, Jobs, AI Providers, Skills & MCP, Live Activity SSE)</summary>
+<summary><strong>View 8 More Live Screenshots (Candidate & LinkedIn, Dual-Graph Explorer, Jobs, 266 Portals, Providers, Skills & MCP, Live Activity, Settings & Egress Governor)</strong></summary>
 
-| Autonomous Tasks & Planner | Job Opportunities & Match Scores |
-| :---: | :---: |
-| ![Tasks](screenshots/tasks.png) | ![Jobs](screenshots/jobs.png) |
+<br />
 
-| Multi-LLM Provider Router | Skills Discovery Sandbox & MCP |
-| :---: | :---: |
-| ![AI Providers](screenshots/providers.png) | ![Skills & MCP](screenshots/skills-mcp.png) |
-
-| Live Activity SSE Stream |
-| :---: |
-| ![Live Activity](screenshots/live-activity.png) |
+| Candidate Profile, CV & LinkedIn Reconciliation | Dual-Graph Memory Explorer (React Flow) |
+| --- | --- |
+| ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) | ![Dual-Graph Explorer](screenshots/graph-explorer.png) |
+| **Job Opportunities & Weighted Match Breakdown** | **266-Portal Global Directory & Capability Tiers** |
+| ![Job Opportunities](screenshots/jobs.png) | ![Global Portal Directory](screenshots/portals.png) |
+| **Multi-LLM Provider Router & Call Records** | **Skills Sandbox (`skills.sh`) & MCP Servers** |
+| ![Multi-LLM Providers](screenshots/providers.png) | ![Skills & MCP](screenshots/skills-mcp.png) |
+| **Live SSE Activity Stream & Shared Traces** | **Settings, Egress Politeness Governor & Live Logs** |
+| ![Live Activity Stream](screenshots/live-activity.png) | ![Settings & Egress Governor](screenshots/settings.png) |
 
 </details>
 
 ---
 
-## 4. Architecture Diagram
+## How It Works
+
+### Dual-Graph Memory Architecture
+
+Jobtex-Finder separates durable candidate/market facts from per-campaign execution state, linking both graphs via persistent `exploration_anchors` in PostgreSQL:
 
 ```mermaid
-flowchart TB
-    UI["Next.js 15 + shadcn/ui AI Elements Dashboard<br/>React Flow · Recharts · @shadcn/helpers/ai-sdk · SSE"]
-    subgraph CORE["Go Core Orchestration Engine (:9387)"]
-        API["REST API + SSE EventHub + Auth/RBAC"]
-        BRAIN["Main Brain · Goal Agent · Planner · Auditor"]
-        POOL["Concurrent Worker Pool (1..N)<br/>Discovery · Analysis · CV · CoverLetter · LinkedIn · Browser · QA · Verify"]
-        LLM["Multi-LLM Router (Ollama · Claude · OpenAI · DeepSeek · Gemini)"]
-        PORT["260+ Portal Registry & Live Adapters"]
-        SK["Skills Sandbox & MCP Client · Notifications"]
-    end
-    BR["Playwright Browser Service (:9388)<br/>Chromium · Persistent Sessions · SSRF Egress Guard · Mock Employer Lab"]
-    PG[("PostgreSQL 16 + pgvector<br/>46+ Tables · Dual Graphs")]
-    RD[("Redis 7<br/>Pub/Sub & Coordination")]
+flowchart LR
+  subgraph CG["Candidate & Opportunity Graph (Persistent)"]
+    C[Candidate Profile] -->|HAS_SKILL| S[Verified Skills]
+    C -->|WORKED_AT| E1[Past Employers]
+    V[Vacancy] -->|BELONGS_TO_EMPLOYER| E2[Hiring Employer]
+    V -->|FOUND_ON_PORTAL| P[Job Portal]
+    V -->|REQUIRES_SKILL| S
+  end
 
-    UI <-->|REST + SSE| API
-    API --> BRAIN <--> POOL
-    POOL --> LLM
-    POOL --> PORT
-    POOL --> SK
-    POOL <-->|HTTP| BR
-    CORE <--> PG
-    CORE <--> RD
+  subgraph EG["Per-Task Exploration Graph (Campaign Scoped)"]
+    O[Observation: Portal Scan]
+    F[Fact: Weighted Match 88%]
+    A[Application: Prepared / Submitted]
+    ERR[Error / DLQ Node]
+  end
+
+  O -.->|anchor: discovered| V
+  F -.->|anchor: evaluated| V
+  A -.->|anchor: applies_to| V
 ```
 
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the complete system blueprint, dual-graph schema diagram, and application state machine.
+### Closed-Loop Autonomous Orchestration Engine
 
----
-
-## 5. Autonomous Execution Diagram
+No static single-shot pipeline: the **Planner Agent** is the sole intent authority, workers atomically claim dependency-ready intents via PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED`, and every write-back immediately wakes the Planner for the next round.
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    participant U as User / UI
-    participant GA as Goal Agent
-    participant PL as Planner Agent
-    participant DB as PostgreSQL (Dual Graphs + Intent Queue)
-    participant W as Worker Pool (1..N)
-    participant PW as Playwright Browser Service
-    participant AU as Independent Auditor
+  autonumber
+  participant U as Operator (Next.js UI)
+  participant G as Goal Agent
+  participant P as Planner Agent (Sole Intent Authority)
+  participant DB as PostgreSQL 16 (SKIP LOCKED + Dual Graph)
+  participant W as N Concurrent Workers
+  participant B as Playwright Browser Microservice
+  participant A as Independent Verification Auditor
 
-    U->>GA: Natural-language objective or custom URL
-    GA->>DB: Persist structured task_goals & constraints
-    DB-->>PL: Debounced event wake-up
-    PL->>DB: Inspect Candidate/LinkedIn profile + Dual Graphs + task_todolists
-    PL->>DB: Dispatch deduplicated, dependency-ordered task_intents
-    W->>DB: Atomic claim (FOR UPDATE SKIP LOCKED) + 10s heartbeats
-    W->>PW: Live job search / multi-step form fill / CV & CL upload
-    PW-->>W: Form state, screenshots, confirmation page & reference
-    W->>AU: Request independent verification
-    AU->>DB: Persist application_evidence; mark submitted ONLY with proof
-    DB-->>PL: Graph write-back wakes Planner for next opportunity
+  U->>G: Natural-language objective + wizard constraints / template
+  G->>DB: Persist structured task_goals & task_todolists
+  P->>DB: Inspect Candidate/LinkedIn readiness, vacancies & todolist
+  P->>DB: Dispatch deduplicated task_intents (ON CONFLICT DO NOTHING)
+  W->>DB: Claim non-paused intent atomically (FOR UPDATE SKIP LOCKED)
+  W->>B: Inspect career portal / analyze multi-step ATS form (SSRF-guarded)
+  alt CAPTCHA / MFA / Legal Declaration / Approval Policy
+    B-->>W: Screenshot + staged form snapshot (never bypasses challenges)
+    W->>DB: Status -> pending_approval + approval_request
+    U->>DB: Operator reviews CV/CL & clicks Authorize & Submit
+  end
+  W->>B: Submit authorized application with CV + Cover Letter PDFs
+  B-->>A: Confirmation page text, APP reference & receipt screenshot
+  A->>DB: Mark "submitted" ONLY with verifiable proof (else "submission_uncertain")
+  DB-->>P: Event-driven wake signal -> next Planner round or clean completion
 ```
 
----
+### Durable Multi-Step Chains, Shared Memory & `/btw` Side Questions
 
-## 6. Agent Responsibilities
-
-Jobtex-Finder coordinates 13 specialized autonomous roles (Main Brain, Goal Agent, Planner, Job Discovery, Job Analysis, LinkedIn Intelligence, CV Intelligence, Cover Letter, Browser Automation, QA, Application Verification/Auditor, Interview Preparation, and Skills Discovery). Full roster and concurrency guarantees are documented in [AGENTS.md](AGENTS.md).
-
----
-
-## 7. Technology Stack
-
-| Layer | Technologies |
-| --- | --- |
-| **Core Orchestration & API** | Go 1.24+, `pgx/v5`, `go-redis/v9`, `golang-jwt/jwt/v5`, Argon2id, AES-256-GCM, `go-pdf/fpdf`, `ledongthuc/pdf`, OOXML DOCX |
-| **Database & Search** | PostgreSQL 16, `pgvector` extension (with JSONB vector fallback), Redis 7, 46+ normalized tables |
-| **Browser Automation** | Node.js 22, TypeScript, Express, Playwright (`playwright-core` + Chromium), Multer, SSRF egress guard |
-| **Frontend Dashboard** | Next.js 15, React 19, TypeScript, Tailwind CSS v4, official `shadcn/ui` + AI Elements (`Message`, `MessageScroller`, `Trace`), `@shadcn/helpers/ai-sdk`, `@ai-sdk/react`, `@xyflow/react`, `recharts` |
-| **Deployment** | Multi-stage Dockerfiles, `docker-compose.yml`, persistent volumes, health checks, unprivileged UID `10001` |
+- **Crash & Restart Recovery**: Active workers emit 10-second heartbeats; a background watcher automatically reclaims intents stuck >90s with exponential backoff and dead-letter queueing (`dead_letter`). On backend restart, `Engine.RecoverOnStartup` resets interrupted intents and resumes active tasks automatically.
+- **Shared Worker Memory**: Workers share discoveries through `worker_traces` (PostgreSQL GIN full-text indexed) and the Dual-Graph Memory so concurrent workers never repeat the same discovery or apply twice (`UNIQUE` partial index on `(candidate_id, vacancy_id)`).
+- **Mid-Flight Intervention & Steering**: Pause, resume, retry, cancel, or attach operator steering notes (`steer_notes`) to individual intents without killing the task.
+- **`/btw` Read-Only Side Questions**: Ask context-aware questions about a running campaign (`POST /api/tasks/{id}/side-questions`) answered against an immutable snapshot of progress, applications, and recent traces without interrupting workers.
 
 ---
 
-## 8. AI Provider Configuration
+## Features
 
-Configure providers at **AI Providers (`/providers`)**:
-- **Ollama** (`http://localhost:11434` or `http://host.docker.internal:11434` in Docker): automatic `/api/tags` model discovery, keyless local inference, zero data egress.
-- **Anthropic Claude**, **OpenAI**, **DeepSeek**, **Google Gemini**, and **OpenAI-Compatible** endpoints: API keys are encrypted at rest using AES-256-GCM (`llm_providers.api_key_enc`), support per-role model allocation (Main Brain, Planner, Analysis, CV Extraction, Cover Letter, Browser, Auditor), automatic failover, and round-robin worker rotation.
-- See [CONFIGURATION.md](CONFIGURATION.md) for privacy policies and budget caps.
+### Evidence & Verification, Not Chat Logs
+- **Independent Verification Auditor**: Applications transition to `submitted` **only** when verifiable confirmation text, employer reference numbers, screenshots, or email proof exist in `application_evidence`; ambiguous submissions are marked `submission_uncertain`.
+- **Duplicate Application Guard**: Atomic PostgreSQL unique constraints plus multi-factor SHA-256 vacancy fingerprinting prevent double-applying across overlapping boards.
+- **One-Click Verification Reports**: Export full application verification tables in **Markdown**, **CSV**, or **JSON** (`GET /api/reports/export?format=markdown|csv|json`).
+- **Interview Preparation Worker**: Generates role-specific technical questions, behavioral prompts, company briefs, and gap-mitigation talking points for any application.
 
----
+### Control Without Slowing Down
+- **Reusable Campaign Templates**: Seeded templates (*DACH Cybersecurity & Visa Sponsorship*, *EU Remote Security*, *Custom Website Targeted Scan*) plus one-click **Save as Template** in the Task Wizard.
+- **Per-Intent Intervention**: Pause, resume, retry, cancel, or inject `steer_notes` on individual queued/running intents.
+- **Outbound Egress & Portal Politeness Governor**: Runtime-switchable per-host token bucket, jitter, concurrency caps, and automatic `429`/`503` `Retry-After` backoff (`off`, `quiet`, `balanced`, `aggressive`) with live per-host telemetry.
+- **Live Backend Log Stream (SSE)**: Inspect redacted startup config snapshots, DB/engine events, and worker errors live in **Settings** (`GET /api/logs` + `GET /api/logs/stream`).
+- **Budget & Duration Caps**: Configurable token, USD, and duration limits per task with graceful completion.
 
-## 9. CV Setup & LinkedIn Intelligence
+### Candidate, CV & First-Class LinkedIn Intelligence
+- **Multi-Format CV Extraction**: Parses PDF, DOCX, DOC, and TXT uploads with magic-byte validation, EICAR detection, and optional ClamAV scanning.
+- **First-Class LinkedIn Ingestion**: Validates LinkedIn URLs, imports official LinkedIn PDF exports and LinkedIn Data Archive JSON (supporting **LinkedIn-only** candidates with no uploaded CV), and reconciles differences against uploaded CVs with explicit user approval.
+- **Truthful Document Generation**: Generates ATS-friendly downloadable **PDF** and editable **OOXML DOCX** Master CVs, vacancy-tailored CVs, and localized **English / German (*Anschreiben*)** cover letters strictly grounded in approved candidate facts.
 
-1. Navigate to **Candidate & LinkedIn (`/candidate`)**.
-2. Upload an existing CV (`.pdf`, `.docx`, `.doc`, or `.txt`) and/or connect your LinkedIn profile URL (`https://www.linkedin.com/in/<slug>/`).
-3. Import your official LinkedIn PDF export (*LinkedIn Profile → More → Save to PDF*) or authorized JSON data export.
-4. Review detected additions and conflicts in the **Reconciliation Queue**—Jobtex-Finder never overwrites verified CV fields without your explicit approval.
-5. Click **Verify & Approve Profile**, then generate downloadable **PDF & DOCX** Master CVs (English or German).
+### 266-Portal Ecosystem & Custom Website Discovery
+- **266 Curated Portals**: Worldwide, European, DACH, remote-first, cybersecurity, startup, government, and academic boards with honest capability tiers (`live_api`, `browser_assisted`, `manual_assisted`).
+- **Live Built-In Adapters**: Arbeitnow, Remotive, Remote OK, Greenhouse, Lever, SmartRecruiters, Mode A arbitrary custom URL discovery (Playwright + Schema.org `JobPosting` JSON-LD), and an isolated local Mock Employer lab for deterministic E2E testing.
+- **8-Factor Weighted Matching**: Configurable scoring (Tech 25%, Experience 20%, Responsibilities 15%, Education 10%, Certifications 10%, Languages 10%, Location 5%, Seniority 5%) distinguishing mandatory vs. preferred requirements plus salary & visa sponsorship intelligence.
 
----
-
-## 10. Job Portal Integration & Browser Authentication
-
-- **Mode A (Custom URLs)**: Paste one or more URLs (e.g., `https://www.stellenanzeigen.de/` or company career sites) directly in the Task Wizard or Job Opportunities search bar.
-- **Mode B (260+ Portal Registry)**: Browse, filter, enable/disable, or add portals under **Job Portals (`/portals`)**.
-- **Interactive Browser Authentication**: Under **Browser Sessions (`/browser`)**, launch an authenticated persistent browser context for portals requiring login, sign in manually (including any CAPTCHA/MFA), and click **Save State** to encrypt cookies for authorized workers.
-
----
-
-## 11. Task Creation & Application Workflow
-
-1. Open **Tasks (`/tasks`)** or **AI Agents Studio (`/agents`)**.
-2. Enter a natural-language instruction (and optional structured filters, budgets, concurrency, and authorization policy: `prepare_only`, `fill_and_approve`, or `auto_low_risk`).
-3. Track real-time Planner intents, Live SSE activity (`/activity`), and Dual-Graph progress (`/graph`).
-4. Review staged forms, tailored CVs, cover letters, and legal declarations in **Applications (`/applications`)**, then click **Authorize & Submit**.
-5. Inspect Auditor verification receipts (`APP-...`), captured screenshots, and AI-generated Interview Prep briefs.
+### Platform, `skills.sh` Sandbox & MCP
+- **`shadcn/ui` AI SDK Studio**: Built with `@shadcn/helpers/ai-sdk`, `@ai-sdk/react`, and official shadcn AI Elements (`Message`, `MessageScroller`, `Trace`, `Card`, `Tabs`, `Badge`) supporting streaming reasoning traces and interactive tool approvals.
+- **12 Built-In On-Disk Skill Playbooks, Runtime Metering & `skills.sh` Sandbox**: Ships 12 clean-room `SKILL.md` playbooks (+ multi-file `references/`) under [`skills/`](skills/) (including Playwright browser/session ops, third-party skill security audit, CV/LinkedIn reconciliation, ATS resume optimization, DACH cover letters, vacancy matching, verification auditing, interview prep, and recruiter email triage). Supports authoring/editing files inline, uploading `.md` or `.zip` skill bundles, per-agent role visibility toggles, live `skill_usage` metering & evidence-backed **Skill Gaps**, plus `skills.sh` & GitHub sandboxed discovery/install.
+- **MCP Integration**: Supports Streamable HTTP, SSE, and Stdio MCP servers with per-tool allow/disable policies and cryptographic nonce untrusted-output framing.
 
 ---
 
-## 12. Skills Installation & MCP Integration
+## Installation
 
-- Open **Skills & MCP (`/skills`)** to search live `skills.sh` and GitHub repositories.
-- Click **Sandbox Review** to fetch the definition into an isolated sandbox, scan for malicious shell/exfiltration/prompt-injection payloads, compute SHA-256 integrity, and review permissions.
-- Only administrator-approved skills passing static analysis can be installed into `./skills/`.
-- Connect external Streamable HTTP, Legacy SSE, or Stdio MCP servers with per-tool allow/disable rules and audited execution logs.
-
----
-
-## 13. Docker Installation
+### Option 1 — One-Click Docker Bootstrap
 
 ```bash
-git clone <JOBTEX-FINDER-REPOSITORY>
-cd Jobtex-Finder
+./scripts/init.sh
+./scripts/start.sh
+```
+
+### Option 2 — Manual Docker Compose
+
+```bash
 cp .env.example .env
-# Edit .env to set strong POSTGRES_PASSWORD, REDIS_PASSWORD, and JOBTEX_BROWSER_SERVICE_TOKEN
+# Edit .env and set strong POSTGRES_PASSWORD, REDIS_PASSWORD, and JOBTEX_BROWSER_SERVICE_TOKEN
 docker compose up -d --build
 ```
 
-Retrieve the one-time setup token and initialize the admin account:
+Services bound safely to loopback (`127.0.0.1:9387`) by default:
+- `postgres` (`pgvector/pgvector:pg16`)
+- `redis` (`redis:7-alpine`)
+- `browser-service` (isolated Playwright Chromium microservice)
+- `backend` (Go orchestration engine + reverse proxy to frontend)
+- `frontend` (Next.js 15 production server)
+
+### Option 3 — Local Build From Source (Go 1.24+, Node 22+, Embedded PG16)
 
 ```bash
-docker compose logs backend | grep "Setup token"
-# Open http://localhost:9387/setup
+# 1. Build Playwright Browser Service
+cd browser-service && npm install && npm run build
+
+# 2. Build Next.js Frontend
+cd ../frontend && npm install && npm run build
+
+# 3. Build Go Orchestration Engine
+cd ../backend && go build -o jobtex ./cmd/jobtex
+
+# 4. Run full local stack (Embedded PostgreSQL 16 — no external DB needed!)
+cd .. && ./scripts/dev.sh    # or start.bat on Windows
 ```
 
-Detailed installation (Docker & local source without Docker) is in [INSTALLATION.md](INSTALLATION.md).
+See [INSTALLATION.md](INSTALLATION.md) for full prerequisite details.
 
 ---
 
-## 14. Environment Variables, Database & API
+## Configuration
 
-- **Environment Variables**: See [.env.example](.env.example) and [CONFIGURATION.md](CONFIGURATION.md).
-- **Database Configuration & Migrations**: Automatic transactional PostgreSQL 16 migrations (`backend/internal/db/migrations/001_initial_schema.sql`) with SHA-256 tracking in `schema_migrations`.
-- **REST & SSE API Reference**: Complete endpoint documentation in [API.md](API.md).
+Jobtex-Finder reads `./config.json` (see [`config.example.json`](config.example.json)) and overlays `JOBTEX_*` environment variables (env vars always take precedence). Full reference in [CONFIGURATION.md](CONFIGURATION.md).
 
----
+### Key Gotchas
+- **Base URLs & Ollama inside Docker**: Inside Docker Compose, use `http://host.docker.internal:11434` for Ollama running on the host (make sure Ollama listens on `0.0.0.0:11434`) and keep `host.docker.internal:11434` in `JOBTEX_ALLOW_PRIVATE_ENDPOINTS`.
+- **Loopback Default**: `JOBTEX_BIND_ADDR` defaults to `127.0.0.1` so the control center is never exposed to the public internet accidentally.
 
-## 15. Security, Backup, Recovery & Troubleshooting
+### Outbound Egress / Portal Politeness Profiles
 
-- **Security Controls**: Argon2id, HS256 JWT + revocable sessions, RBAC, AES-256-GCM at rest, SSRF dial-time pinning, cryptographic nonce prompt-injection boundary, upload scanning, container `no-new-privileges`. Full details in [SECURITY.md](SECURITY.md).
-- **Backup, Restore & Troubleshooting**: `./scripts/backup.sh --with-data`, `./scripts/restore.sh <dump.sql.gz>`, dashboard encrypted snapshots, and troubleshooting runbook in [OPERATIONS.md](OPERATIONS.md).
+Control how politely Jobtex-Finder queries external recruitment APIs and career sites via `JOBTEX_EGRESS_PROFILE` or live in **Settings**:
 
----
+| Profile | Rate (req/s) | Burst | Max / Host | Global Cap | Jitter | 429/503 Retries | Recommended For |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `off` | Unlimited | — | — | — | — | 0 | Local mock employer tests only |
+| `quiet` | 2.0 | 4 | 1 | 8 | 50% | 3 (2s–30s) | Sensitive regional career boards |
+| `balanced` *(default)* | 5.0 | 10 | 2 | 16 | 20% | 3 (1s–20s) | Daily autonomous multi-portal runs |
+| `aggressive` | 20.0 | 40 | 4 | 32 | 10% | 2 (0.5s–10s) | High-volume public ATS JSON APIs |
 
-## 16. Development & Testing Instructions
+### External PostgreSQL Override
 
-Run the complete automated verification suite (Go unit/integration + real PostgreSQL 16 + 20-step E2E & restart recovery + Playwright browser suite + Next.js typecheck/build/tests):
+To connect Jobtex-Finder to an existing managed PostgreSQL 16 instance instead of the bundled container, set `DATABASE_URL` (or `JOBTEX_PG_DSN`):
 
 ```bash
-./scripts/verify.sh
+DATABASE_URL=postgres://jobtex:strong-password@pg.internal:5432/jobtex?sslmode=require
 ```
 
-Or per module:
-```bash
-# 1. Go Backend + Real PostgreSQL 16 + 20-Step E2E & Restart Recovery
-cd backend && go test -p 1 -v ./...
+### Production Reverse Proxy (Nginx + SSE + Security Headers)
 
-# 2. Playwright Browser Automation Suite (Local Mock Employer)
+SSE streams (`/api/events/stream`, `/api/logs/stream`) **require** `proxy_buffering off` so live activity and backend logs flush immediately:
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name jobtex.example.com;
+
+    add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    client_max_body_size 25M;
+
+    location / {
+        proxy_pass http://127.0.0.1:9387;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # Required for SSE live activity & backend log streams
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+}
+```
+
+Set `JOBTEX_COOKIE_SECURE=true`, `JOBTEX_PUBLIC_URL=https://jobtex.example.com`, and `JOBTEX_TRUSTED_PROXIES=127.0.0.1,::1` when terminating TLS at Nginx.
+
+---
+
+## Operations
+
+| Task | Command |
+| --- | --- |
+| **Start / Stop Stack** | `./scripts/start.sh` / `./scripts/stop.sh` |
+| **Safe Upgrade (Backup → Pull → Rebuild → Health Check)** | `./scripts/update.sh` |
+| **Backup PostgreSQL + Keys + Skills** | `./scripts/backup.sh --with-data` *(or click **Create Encrypted Backup** in Settings)* |
+| **Restore Backup** | `./scripts/restore.sh backups/jobtex-db-<timestamp>.sql.gz` |
+| **Reset Forgotten Admin Password** | `./scripts/reset-password.sh admin@example.com` |
+| **Run Full Verification Suite** | `./scripts/verify.sh` |
+
+> **Important Key Management**: Store `./keys/secret.key` and `./keys/jwt.key` in an offline encrypted backup separate from PostgreSQL dumps. Losing `secret.key` prevents decrypting sealed LLM API keys and browser session cookies.
+
+See [OPERATIONS.md](OPERATIONS.md) for troubleshooting runbooks.
+
+---
+
+## Development
+
+```bash
+# Go Backend (runs against real Embedded PostgreSQL 16 — use -p 1 so archive cache doesn't race)
+cd backend && go vet ./... && go test -p 1 -v -count=1 ./...
+
+# Playwright Browser Automation Microservice (7 real Chromium integration tests)
 cd browser-service && npm run build && npm test
 
-# 3. Next.js Frontend Typecheck, Production Build & Integrity Tests
+# Next.js 15 + shadcn/ui AI SDK Frontend
 cd frontend && npm run typecheck && npm run build && npm test
 ```
 
-> **Safety Rule**: Automated tests strictly target the built-in local Mock Employer Test Portal (`/mock-employer`) and mock LLM endpoints. Tests never submit applications to real employers.
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [API.md](API.md) for coding standards and full REST/SSE endpoint documentation.
 
 ---
 
-## 17. Known Limitations & Roadmap
+## Architecture
 
-### Known Limitations
-- No platform can guarantee automated submission across all 260+ external recruitment websites due to portal-specific authentication walls, CAPTCHAs, MFA, and anti-automation terms. Jobtex-Finder explicitly categorizes each portal and seamlessly falls back to a compliant **manual-assisted workflow** where automated submission is prohibited.
-- External commercial LLM APIs, SMTP/Gmail OAuth connectors, Telegram bots, and authenticated third-party portals require user-supplied credentials.
+```mermaid
+flowchart TB
+  UI["Next.js 15 + shadcn/ui AI SDK Dashboard<br/>(16 Views, Recharts, React Flow, SSE Streams)"]
+  API["Go Core Engine & REST/SSE Server (:9387)<br/>(Auth, RBAC, Vault, Rate Limiter, LogSink)"]
+  ORCH["Autonomous Multi-Agent Engine<br/>(Main Brain · Goal · Planner · N Workers · Auditor)"]
+  LLM["Multi-LLM Router + EgressGuard<br/>(Ollama, Claude, OpenAI, DeepSeek, Gemini)"]
+  PORT["266-Portal Registry + Egress Governor<br/>(Token Bucket, Jitter, 429 Backoff)"]
+  BR["Playwright Browser Microservice (:9388)<br/>(Isolated Chromium, SSRF Guard, Persistent Profiles)"]
+  SK["Skills Sandbox (skills.sh + local SKILL.md) & MCP"]
+  PG[("PostgreSQL 16 + pgvector<br/>(50 Tables, Dual Graphs, SKIP LOCKED)")]
+  RD[("Redis 7 (Optional Pub/Sub)")]
 
-### Roadmap
-- Native interactive noVNC web viewport inside Browser Sessions for zero-friction remote portal login.
-- Full Gmail OAuth2 background polling daemon for automatic recruiter reply classification and interview calendar draft suggestions.
-- Vector semantic similarity ranking via `pgvector` HNSW indexes with configurable local Ollama embedding models (`nomic-embed-text`).
+  UI <-->|REST + SSE| API
+  API --> ORCH
+  ORCH --> LLM
+  ORCH --> PORT
+  ORCH --> BR
+  ORCH --> SK
+  API <--> PG
+  ORCH <--> PG
+  API -.-> RD
+```
+
+| Layer | Directory | Responsibility |
+| --- | --- | --- |
+| **Core Backend & Orchestrator** | [`backend/`](backend/) | Go 1.24+ API server, PostgreSQL migrations, AES-256-GCM vault, multi-LLM router, CV/LinkedIn engine, PDF/DOCX generator, matching engine, egress governor, autonomous Planner + N-Worker engine |
+| **Browser Microservice** | [`browser-service/`](browser-service/) | Isolated TypeScript + Playwright Chromium automation with SSRF route filtering, persistent session capture, form mapping, file uploads, and Mock Employer test lab |
+| **Web Control Center** | [`frontend/`](frontend/) | Next.js 15, React 19, Tailwind v4, official `shadcn/ui` AI Elements, `@shadcn/helpers/ai-sdk`, React Flow Dual-Graph Explorer, Recharts analytics |
+| **Built-In Skill Playbooks** | [`skills/`](skills/) | On-disk `SKILL.md` operational playbooks loaded with SHA-256 integrity verification alongside `skills.sh` sandbox review |
+| **Operations & Deployment** | [`scripts/`](scripts/), [`docker-compose.yml`](docker-compose.yml) | Hardened Docker Compose deployment, backup/restore, password reset, safe updates, and automated verification |
+
+Full design details in [ARCHITECTURE.md](ARCHITECTURE.md) and [AGENTS.md](AGENTS.md).
 
 ---
 
-## 18. License
+## Security
 
-Released under the [MIT License](LICENSE). See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md).
+Jobtex-Finder is designed with defense-in-depth defaults (detailed in [SECURITY.md](SECURITY.md)):
+1. **Encryption at Rest**: AES-256-GCM with per-column `table.column` AAD for LLM API keys, notification secrets, browser cookies, and backups.
+2. **Authentication & RBAC**: Argon2id password hashing, HS256 JWTs backed by revocable PostgreSQL `user_sessions`, one-time `/setup` token, and `admin` / `operator` / `viewer` roles.
+3. **SSRF Egress Protection**: Both Go's `PinnedDialer` and Playwright's request interceptor block loopback, RFC1918 private networks, link-local, and cloud metadata endpoints (`169.254.169.254`) unless explicitly allowlisted.
+4. **Prompt-Injection Defense**: External job descriptions, HTML pages, traces, and MCP outputs are wrapped in per-call cryptographic nonce untrusted-data boundaries.
+5. **Upload Hardening**: 20 MiB cap, magic-byte inspection, EICAR detection, optional ClamAV scanning, and path-confined document downloads.
+6. **Sandboxed Skills Review**: External `skills.sh` / GitHub packages undergo static security pattern analysis + SHA-256 integrity pinning in an isolated sandbox and **never** install or execute without admin approval.
+7. **Reverse-Proxy IP Enforcement**: `X-Forwarded-For` is honored only for explicitly configured `JOBTEX_TRUSTED_PROXIES`.
+
+---
+
+## Ethical Use, Compliance & Attribution
+
+- **Legitimate Employment Automation Only**: Jobtex-Finder is built strictly to help candidates discover relevant roles, tailor truthful CVs/cover letters, and manage job applications transparently.
+- **No Fabricated Qualifications & No Anti-Bot Bypass**: The platform **never** invents candidate credentials and **never** attempts to bypass CAPTCHAs, Cloudflare Turnstile, MFA, or authentication walls—it pauses cleanly and requests human assistance.
+- **Respect Portal Terms**: Configure the Egress Politeness Governor (`quiet` or `balanced`) and prefer official APIs, LinkedIn official data exports, and manual-assisted review where portals prohibit automated scraping.
+- **Architectural Inspiration**: Jobtex-Finder's dual-graph memory, closed-loop Planner/Worker model, egress governor, and operator workflow were conceptually inspired by [ARTEX](https://github.com/BaaRai/ARTEX) while being implemented 100% clean-room from scratch for legitimate recruitment automation without copying AGPL-3.0 code.
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).

@@ -1,12 +1,36 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Pause, Play, Plus, RefreshCw, Square, Trash2 } from "lucide-react";
+import {
+  BookmarkPlus,
+  Compass,
+  MessageCircleQuestion,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Send,
+  Square,
+  Trash2,
+  X,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Message, MessageContent } from "@/components/ui/message";
 import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 
 export default function TasksPage() {
   const [tasks, setTasks] = useState<any[]>([]);
+  const [templates, setTemplates] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
+  const [sideQuestions, setSideQuestions] = useState<any[]>([]);
+  const [btwInput, setBtwInput] = useState("");
+  const [btwBusy, setBtwBusy] = useState(false);
+  const [steerOpenId, setSteerOpenId] = useState<string | null>(null);
+  const [steerNote, setSteerNote] = useState("");
   const [showWizard, setShowWizard] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -32,13 +56,21 @@ export default function TasksPage() {
   const [autoStart, setAutoStart] = useState(true);
 
   const loadTasks = async () => {
-    const res = await apiFetch<{ tasks: any[] }>("/api/tasks").catch(() => ({ tasks: [] }));
+    const [res, tpl] = await Promise.all([
+      apiFetch<{ tasks: any[] }>("/api/tasks").catch(() => ({ tasks: [] })),
+      apiFetch<{ templates: any[] }>("/api/task-templates").catch(() => ({ templates: [] })),
+    ]);
     setTasks(res.tasks || []);
+    setTemplates(tpl.templates || []);
   };
 
   const inspectTask = async (id: string) => {
-    const res = await apiFetch(`/api/tasks/${id}`).catch(() => null);
+    const [res, sq] = await Promise.all([
+      apiFetch(`/api/tasks/${id}`).catch(() => null),
+      apiFetch<{ items: any[] }>(`/api/tasks/${id}/side-questions`).catch(() => ({ items: [] })),
+    ]);
     if (res) setSelected(res);
+    setSideQuestions(sq.items || []);
   };
 
   useEffect(() => {
@@ -46,6 +78,45 @@ export default function TasksPage() {
     const t = setInterval(loadTasks, 5000);
     return () => clearInterval(t);
   }, []);
+
+  const applyTemplate = (tpl: any) => {
+    setName(tpl.name || "");
+    setInstruction(tpl.instruction || "");
+    setJobTitles((tpl.job_titles || []).join(", "));
+    setCountries((tpl.countries || []).join(", "));
+    setPortalsSel((tpl.selected_portals || []).join(", "));
+    setMinMatch(Number(tpl.min_match_threshold || 65));
+    setTargetApps(Number(tpl.target_applications || 25));
+    setConcurrency(Number(tpl.worker_concurrency || 3));
+    setPolicy(tpl.submission_policy || "fill_and_approve");
+    setMsg(`Hydrated wizard from template "${tpl.name}".`);
+  };
+
+  const saveAsTemplate = async () => {
+    const splitCSV = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
+    try {
+      await apiFetch("/api/task-templates", {
+        method: "POST",
+        body: JSON.stringify({
+          name: name || `Custom Campaign ${new Date().toLocaleTimeString()}`,
+          category: "custom",
+          description: instruction.slice(0, 140),
+          instruction,
+          job_titles: splitCSV(jobTitles),
+          countries: splitCSV(countries),
+          selected_portals: splitCSV(portalsSel),
+          min_match_threshold: Number(minMatch) || 65,
+          target_applications: Number(targetApps) || 20,
+          worker_concurrency: Number(concurrency) || 3,
+          submission_policy: policy,
+        }),
+      });
+      setMsg("Saved reusable campaign template.");
+      await loadTasks();
+    } catch (err: any) {
+      setMsg(`Template error: ${err.message}`);
+    }
+  };
 
   const createTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,13 +170,59 @@ export default function TasksPage() {
     }
   };
 
+  const intentAction = async (
+    taskId: string,
+    intentId: string,
+    action: "pause" | "resume" | "retry" | "cancel" | "steer",
+    note?: string
+  ) => {
+    try {
+      await apiFetch(`/api/tasks/${taskId}/intents/${intentId}/${action}`, {
+        method: "POST",
+        body: action === "steer" ? JSON.stringify({ note }) : undefined,
+      });
+      if (action === "steer") {
+        setSteerOpenId(null);
+        setSteerNote("");
+      }
+      setMsg(`Intent ${action} applied.`);
+      await inspectTask(taskId);
+    } catch (err: any) {
+      setMsg(`Intent action error: ${err.message}`);
+    }
+  };
+
+  const askSideQuestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selected?.task?.id || !btwInput.trim()) return;
+    setBtwBusy(true);
+    try {
+      await apiFetch(`/api/tasks/${selected.task.id}/side-questions`, {
+        method: "POST",
+        body: JSON.stringify({ question: btwInput.trim() }),
+      });
+      setBtwInput("");
+      await inspectTask(selected.task.id);
+    } catch (err: any) {
+      setMsg(`/btw error: ${err.message}`);
+    } finally {
+      setBtwBusy(false);
+    }
+  };
+
+  const clearSideQuestions = async () => {
+    if (!selected?.task?.id) return;
+    await apiFetch(`/api/tasks/${selected.task.id}/side-questions`, { method: "DELETE" }).catch(() => {});
+    setSideQuestions([]);
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Autonomous Job-Search Tasks</h1>
           <p className="text-sm text-[var(--fg-muted)]">
-            Persistent background Planner + N-Worker loops surviving browser closures and server restarts.
+            Persistent background Planner + N-Worker loops with reusable templates, mid-flight intent steering, and `/btw` context Q&A.
           </p>
         </div>
         <div className="flex gap-2">
@@ -122,7 +239,34 @@ export default function TasksPage() {
 
       {showWizard && (
         <form onSubmit={createTask} className="card p-5 space-y-4">
-          <h2 className="font-semibold text-base">Task Creation Wizard (Natural Language + Structured Constraints)</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-semibold text-base">Task Creation Wizard (Natural Language + Structured Constraints)</h2>
+            <button type="button" onClick={saveAsTemplate} className="btn-secondary !py-1 text-xs flex items-center gap-1.5">
+              <BookmarkPlus className="w-3.5 h-3.5 text-teal-500" /> Save as Template
+            </button>
+          </div>
+
+          {templates.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
+                Quick-Start Campaign Templates
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {templates.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => applyTemplate(tpl)}
+                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] hover:border-teal-500 text-xs text-left transition"
+                  >
+                    <span className="font-medium">{tpl.name}</span>
+                    <span className="ml-1.5 text-[10px] text-[var(--fg-muted)] uppercase">({tpl.category})</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <label className="text-xs font-medium block mb-1">Task Name</label>
@@ -249,42 +393,152 @@ export default function TasksPage() {
           )}
         </div>
 
-        {/* Planner & Intent Inspector */}
-        <div className="card p-4 space-y-4">
-          <h2 className="font-semibold text-sm">Planner Todo & Worker Intents</h2>
-          {!selected ? (
-            <div className="text-xs text-[var(--fg-muted)]">Select a task to inspect Goal decomposition, Planner todolist, dispatched intents, and execution traces.</div>
-          ) : (
-            <div className="space-y-4 text-xs">
-              <div>
-                <div className="font-semibold text-[var(--fg-muted)] uppercase text-[10px] mb-1">Persistent Planner Todolist</div>
-                <div className="space-y-1">
-                  {(selected.todo || []).map((item: any) => (
-                    <div key={item.key} className="flex items-center justify-between p-2 rounded bg-[var(--surface-muted)]">
-                      <span>{item.title}</span>
-                      <span className={`badge ${statusColor(item.status)}`}>{item.status}</span>
-                    </div>
-                  ))}
+        {/* Planner, Per-Intent Intervention & /btw Side Questions */}
+        <div className="space-y-4">
+          <div className="card p-4 space-y-4">
+            <h2 className="font-semibold text-sm">Planner Todo & Worker Intents</h2>
+            {!selected ? (
+              <div className="text-xs text-[var(--fg-muted)]">
+                Select a task to inspect Goal decomposition, Planner todolist, per-intent intervention (pause/steer/retry), and `/btw` side questions.
+              </div>
+            ) : (
+              <div className="space-y-4 text-xs">
+                <div>
+                  <div className="font-semibold text-[var(--fg-muted)] uppercase text-[10px] mb-1">Persistent Planner Todolist</div>
+                  <div className="space-y-1">
+                    {(selected.todo || []).map((item: any) => (
+                      <div key={item.key} className="flex items-center justify-between p-2 rounded bg-[var(--surface-muted)]">
+                        <span>{item.title}</span>
+                        <span className={`badge ${statusColor(item.status)}`}>{item.status}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="font-semibold text-[var(--fg-muted)] uppercase text-[10px] mb-1">
+                    Dispatched Intents ({(selected.intents || []).length})
+                  </div>
+                  <div className="space-y-2 max-h-72 overflow-y-auto">
+                    {(selected.intents || []).map((it: any) => (
+                      <div key={it.id} className="p-2.5 rounded bg-[var(--surface-muted)] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium truncate">{it.title}</span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {it.is_paused && <span className="badge bg-amber-500/20 text-amber-400">paused</span>}
+                            <span className={`badge ${statusColor(it.status)}`}>{it.status}</span>
+                          </div>
+                        </div>
+                        <div className="text-[11px] text-[var(--fg-muted)]">
+                          {it.worker_role} {it.claimed_by ? `· ${it.claimed_by}` : ""} · {formatDateTime(it.created_at)}
+                        </div>
+                        {Array.isArray(it.steer_notes) && it.steer_notes.length > 0 && (
+                          <div className="text-[11px] text-teal-400 bg-teal-500/10 rounded px-2 py-1">
+                            Steer: {it.steer_notes[it.steer_notes.length - 1]?.note}
+                          </div>
+                        )}
+                        {it.error_message && <div className="text-rose-400">{it.error_message}</div>}
+
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {it.is_paused ? (
+                            <button onClick={() => intentAction(selected.task.id, it.id, "resume")} className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 text-[10px] flex items-center gap-1">
+                              <Play className="w-2.5 h-2.5" /> Resume
+                            </button>
+                          ) : (
+                            <button onClick={() => intentAction(selected.task.id, it.id, "pause")} className="px-2 py-0.5 rounded bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 text-[10px] flex items-center gap-1">
+                              <Pause className="w-2.5 h-2.5" /> Pause
+                            </button>
+                          )}
+                          <button onClick={() => intentAction(selected.task.id, it.id, "retry")} className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-400 hover:bg-sky-500/25 text-[10px] flex items-center gap-1">
+                            <RotateCcw className="w-2.5 h-2.5" /> Retry
+                          </button>
+                          <button onClick={() => setSteerOpenId(steerOpenId === it.id ? null : it.id)} className="px-2 py-0.5 rounded bg-teal-500/15 text-teal-400 hover:bg-teal-500/25 text-[10px] flex items-center gap-1">
+                            <Compass className="w-2.5 h-2.5" /> Steer
+                          </button>
+                          <button onClick={() => intentAction(selected.task.id, it.id, "cancel")} className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 text-[10px] flex items-center gap-1">
+                            <X className="w-2.5 h-2.5" /> Cancel
+                          </button>
+                        </div>
+
+                        {steerOpenId === it.id && (
+                          <div className="flex gap-1.5 pt-1">
+                            <Input
+                              value={steerNote}
+                              onChange={(e) => setSteerNote(e.target.value)}
+                              placeholder="Mid-flight worker guidance…"
+                              className="h-7 text-xs"
+                            />
+                            <Button
+                              size="sm"
+                              type="button"
+                              className="h-7 px-2 text-xs"
+                              onClick={() => intentAction(selected.task.id, it.id, "steer", steerNote)}
+                            >
+                              Send
+                            </Button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
-              <div>
-                <div className="font-semibold text-[var(--fg-muted)] uppercase text-[10px] mb-1">Dispatched Intents ({(selected.intents || []).length})</div>
-                <div className="space-y-1.5 max-h-72 overflow-y-auto">
-                  {(selected.intents || []).map((it: any) => (
-                    <div key={it.id} className="p-2 rounded bg-[var(--surface-muted)] space-y-0.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium truncate">{it.title}</span>
-                        <span className={`badge shrink-0 ${statusColor(it.status)}`}>{it.status}</span>
-                      </div>
-                      <div className="text-[11px] text-[var(--fg-muted)]">
-                        {it.worker_role} {it.claimed_by ? `· ${it.claimed_by}` : ""} · {formatDateTime(it.created_at)}
-                      </div>
-                      {it.error_message && <div className="text-rose-400">{it.error_message}</div>}
-                    </div>
-                  ))}
+            )}
+          </div>
+
+          {/* /btw Read-Only Side Questions Panel */}
+          {selected && (
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-sm flex items-center gap-1.5">
+                    <MessageCircleQuestion className="w-4 h-4 text-teal-500" /> /btw Side Questions
+                  </CardTitle>
+                  {sideQuestions.length > 0 && (
+                    <Button variant="ghost" size="sm" onClick={clearSideQuestions} className="h-6 text-[11px] text-muted-foreground">
+                      Clear
+                    </Button>
+                  )}
                 </div>
-              </div>
-            </div>
+                <CardDescription className="text-[11px]">
+                  Ask read-only snapshot questions about this task without pausing workers.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <form onSubmit={askSideQuestion} className="flex gap-1.5">
+                  <Input
+                    value={btwInput}
+                    onChange={(e) => setBtwInput(e.target.value)}
+                    placeholder="e.g. Which German roles matched >=80%?"
+                    className="h-8 text-xs"
+                    disabled={btwBusy}
+                  />
+                  <Button type="submit" size="sm" className="h-8 px-2.5" disabled={btwBusy || !btwInput.trim()}>
+                    <Send className="w-3.5 h-3.5" />
+                  </Button>
+                </form>
+
+                <div className="space-y-2 max-h-64 overflow-y-auto">
+                  {sideQuestions.length === 0 ? (
+                    <div className="text-[11px] text-muted-foreground">No `/btw` questions asked for this task yet.</div>
+                  ) : (
+                    sideQuestions.map((sq) => (
+                      <div key={sq.id} className="space-y-1.5 p-2 rounded-lg bg-muted/50">
+                        <Message align="end">
+                          <MessageContent className="text-xs rounded-lg bg-teal-500/15 text-foreground py-1.5 px-2.5">{sq.question}</MessageContent>
+                        </Message>
+                        <Message align="start">
+                          <MessageContent className="text-xs whitespace-pre-wrap rounded-lg bg-card border border-border py-1.5 px-2.5">{sq.answer}</MessageContent>
+                        </Message>
+                        <div className="flex items-center justify-between text-[10px] text-muted-foreground px-1">
+                          <Badge variant="secondary" className="text-[10px]">{sq.model_used}</Badge>
+                          <span>{formatDateTime(sq.created_at)}</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </CardContent>
+            </Card>
           )}
         </div>
       </div>

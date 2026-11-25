@@ -46,6 +46,16 @@ export function downloadDocumentURL(filePath: string): string {
   return `${API_BASE}/api/documents/download?path=${encodeURIComponent(filePath)}&token=${tok}`;
 }
 
+export function exportReportURL(format: "markdown" | "csv" | "json"): string {
+  const tok = encodeURIComponent(getStoredToken());
+  return `${API_BASE}/api/reports/export?format=${encodeURIComponent(format)}&token=${tok}`;
+}
+
+export function logStreamURL(): string {
+  const tok = encodeURIComponent(getStoredToken());
+  return `${API_BASE}/api/logs/stream?token=${tok}`;
+}
+
 export function formatTime(iso?: string): string {
   if (!iso) return "—";
   try {

@@ -119,9 +119,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
     <div className="min-h-screen flex bg-background text-foreground">
       <aside className="w-64 shrink-0 border-r border-sidebar-border bg-sidebar flex flex-col">
         <div className="h-14 px-4 flex items-center gap-2.5 border-b border-sidebar-border">
-          <div className="w-8 h-8 rounded-lg bg-teal-600 flex items-center justify-center text-white font-bold text-sm shadow-sm">
-            JF
-          </div>
+          <img
+            src="/logo.svg"
+            alt="Jobtex-Finder"
+            className="w-8 h-8 rounded-lg shadow-sm shrink-0"
+          />
           <div>
             <div className="font-semibold text-sm leading-tight">Jobtex-Finder</div>
             <div className="text-[11px] text-muted-foreground">Autonomous AI Recruiter</div>

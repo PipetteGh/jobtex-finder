@@ -30,6 +30,9 @@ func TestFull20StepEndToEndAcceptanceAndRestartRecovery(t *testing.T) {
 	dataDir := filepath.Join(tmpDir, "data")
 	keyDir := filepath.Join(tmpDir, "keys")
 	skillDir := filepath.Join(tmpDir, "skills")
+	// Copy shipped repository skills into isolated temp skillDir so E2E verifies all 12 real skills without mutating workspace
+	repoSkills := filepath.Clean(filepath.Join("..", "..", "..", "skills"))
+	_ = os.CopyFS(skillDir, os.DirFS(repoSkills))
 
 	// Start real PostgreSQL 16
 	pg, err := db.StartEmbeddedPostgres(tmpDir, 55449, "jobtex_e2e")
@@ -299,10 +302,87 @@ func TestFull20StepEndToEndAcceptanceAndRestartRecovery(t *testing.T) {
 		t.Fatalf("Expected admin-approved safe skill to install, got %d %+v", code, instRes)
 	}
 
+	// Verify Skills Runtime Engine: workers actually invoked & metered our shipped skills during the E2E run!
+	code, skStats := reqJSON("GET", "/api/skills/stats", jwtTok, nil)
+	if code != 200 || len(skStats["stats"].([]any)) < 5 {
+		t.Fatalf("Expected >=5 real metered skills invoked by autonomous workers during E2E run, got HTTP %d stats=%+v", code, skStats["stats"])
+	}
+	code, skFiles := reqJSON("GET", "/api/skills/playwright-browser-ops/files", jwtTok, nil)
+	if code != 200 || len(skFiles["files"].([]any)) < 4 {
+		t.Fatalf("Expected multi-file references in playwright-browser-ops, got %d %+v", code, skFiles)
+	}
+	code, skInv := reqJSON("POST", "/api/skills/playwright-browser-ops/invoke", jwtTok, map[string]any{"agent_role": "browser_automation", "args": "verify"})
+	if code != 200 || skInv["result"].(map[string]any)["found"] != true {
+		t.Fatalf("Expected playwright-browser-ops invoke to succeed, got %d %+v", code, skInv)
+	}
+	// Trigger a deliberate miss so /api/skills/gaps reports it
+	_, _ = reqJSON("POST", "/api/skills/missing-test-skill/invoke", jwtTok, map[string]any{"agent_role": "planner"})
+	code, skGaps := reqJSON("GET", "/api/skills/gaps", jwtTok, nil)
+	if code != 200 || len(skGaps["gaps"].([]any)) < 1 {
+		t.Fatalf("Expected evidence-backed skill gap recorded, got %d %+v", code, skGaps)
+	}
+
 	// Verify Encrypted Backup creation
 	code, bkpRes := reqJSON("POST", "/api/system/backup", jwtTok, nil)
 	if code != 201 || bkpRes["encrypted"] != true {
 		t.Fatalf("Backup failed: %d %+v", code, bkpRes)
+	}
+
+	// Verify ARTEX-Parity Capabilities: Task Templates, Egress Governor, /btw Side Questions, Intent Steering, LLM Records, Logs & Report Exports
+	code, tplRes := reqJSON("GET", "/api/task-templates", jwtTok, nil)
+	if code != 200 || len(tplRes["templates"].([]any)) < 3 {
+		t.Fatalf("Expected >=3 seeded task templates, got %d %+v", code, tplRes)
+	}
+	code, egGet := reqJSON("GET", "/api/egress/profile", jwtTok, nil)
+	if code != 200 || egGet["profile"].(map[string]any)["name"] != "balanced" {
+		t.Fatalf("Expected default balanced egress profile, got %d %+v", code, egGet)
+	}
+	code, egSet := reqJSON("PUT", "/api/egress/profile", jwtTok, map[string]any{"profile": "quiet"})
+	if code != 200 || egSet["profile"].(map[string]any)["name"] != "quiet" {
+		t.Fatalf("Expected quiet egress profile after runtime switch, got %d %+v", code, egSet)
+	}
+	code, sqRes := reqJSON("POST", "/api/tasks/"+taskID+"/side-questions", jwtTok, map[string]any{"question": "How many applications were submitted so far?"})
+	if code != 201 || sqRes["status"] != "answered" || !strings.Contains(sqRes["answer"].(string), "submitted") {
+		t.Fatalf("Expected answered /btw side question, got %d %+v", code, sqRes)
+	}
+	code, sqList := reqJSON("GET", "/api/tasks/"+taskID+"/side-questions", jwtTok, nil)
+	if code != 200 || len(sqList["items"].([]any)) < 1 {
+		t.Fatalf("Expected persisted side question in list, got %d %+v", code, sqList)
+	}
+	// Verify per-intent pause, steer, and resume endpoints
+	_, tdForSteer := reqJSON("GET", "/api/tasks/"+taskID, jwtTok, nil)
+	if intentsList, ok := tdForSteer["intents"].([]any); ok && len(intentsList) > 0 {
+		firstIID := intentsList[0].(map[string]any)["id"].(string)
+		if c, _ := reqJSON("POST", "/api/tasks/"+taskID+"/intents/"+firstIID+"/pause", jwtTok, nil); c != 200 {
+			t.Fatalf("Intent pause failed: HTTP %d", c)
+		}
+		if c, _ := reqJSON("POST", "/api/tasks/"+taskID+"/intents/"+firstIID+"/steer", jwtTok, map[string]any{"note": "Prioritize Berlin roles with English teams"}); c != 200 {
+			t.Fatalf("Intent steer failed: HTTP %d", c)
+		}
+		if c, _ := reqJSON("POST", "/api/tasks/"+taskID+"/intents/"+firstIID+"/resume", jwtTok, nil); c != 200 {
+			t.Fatalf("Intent resume failed: HTTP %d", c)
+		}
+	}
+	code, llmRecs := reqJSON("GET", "/api/llm/records", jwtTok, nil)
+	if code != 200 || llmRecs["records"] == nil {
+		t.Fatalf("Expected /api/llm/records response, got %d %+v", code, llmRecs)
+	}
+	code, logRes := reqJSON("GET", "/api/logs", jwtTok, nil)
+	if code != 200 || logRes["logs"] == nil {
+		t.Fatalf("Expected /api/logs response, got %d %+v", code, logRes)
+	}
+	for _, fmtName := range []string{"markdown", "csv", "json"} {
+		expReq, _ := http.NewRequest("GET", ts.URL+"/api/reports/export?format="+fmtName, nil)
+		expReq.Header.Set("Authorization", "Bearer "+jwtTok)
+		expResp, err := http.DefaultClient.Do(expReq)
+		if err != nil || expResp.StatusCode != 200 {
+			t.Fatalf("Report export (%s) failed: err=%v resp=%v", fmtName, err, expResp)
+		}
+		expBody, _ := io.ReadAll(expResp.Body)
+		expResp.Body.Close()
+		if !strings.Contains(string(expBody), "APP-2026-") {
+			t.Fatalf("Report export (%s) missing verified employer reference APP-2026-: %s", fmtName, string(expBody))
+		}
 	}
 
 	// STEP 20: Simulate Backend Restart & Verify Task Persistence + Interrupted Task Recovery!

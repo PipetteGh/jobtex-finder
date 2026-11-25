@@ -15,8 +15,14 @@ docker compose logs -f backend browser-service
 # Restart backend (verifies autonomous task restart recovery)
 docker compose restart backend
 
-# Update to latest checkout
-git pull && docker compose up -d --build
+# Update safely (automated backup + pull + rebuild + health verification)
+./scripts/update.sh
+
+# Reset forgotten administrator password (Argon2id + revoke active sessions)
+./scripts/reset-password.sh admin@example.com
+
+# Local source development stack (Embedded PostgreSQL 16 + Playwright + Go + Next.js)
+./scripts/dev.sh          # Linux/macOS (or start.bat on Windows)
 
 # Run full automated verification suite (Go + Real PG + Playwright + Frontend)
 ./scripts/verify.sh

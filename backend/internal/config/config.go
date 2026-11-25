@@ -46,6 +46,8 @@ type Config struct {
 	OllamaDefaultURL       string   `json:"ollama_default_url"`
 	LogLevel               string   `json:"log_level"`
 	RetentionDays          int      `json:"retention_days"`
+	EgressProfile          string   `json:"egress_profile"`
+	TrustedProxies         []string `json:"trusted_proxies"`
 }
 
 // Load reads config.json (if present) and applies JOBTEX_* environment overrides.
@@ -73,6 +75,8 @@ func Load() (*Config, error) {
 		OllamaDefaultURL:      "http://localhost:11434",
 		LogLevel:              "info",
 		RetentionDays:         365,
+		EgressProfile:         "balanced",
+		TrustedProxies:        []string{"127.0.0.1", "::1"},
 	}
 
 	cfgPath := os.Getenv("JOBTEX_CONFIG")
@@ -129,6 +133,17 @@ func Load() (*Config, error) {
 	applyEnvString(&cfg.OllamaDefaultURL, "OLLAMA_HOST")
 	applyEnvString(&cfg.LogLevel, "JOBTEX_LOG_LEVEL")
 	applyEnvInt(&cfg.RetentionDays, "JOBTEX_RETENTION_DAYS")
+	applyEnvString(&cfg.EgressProfile, "JOBTEX_EGRESS_PROFILE")
+
+	if raw := os.Getenv("JOBTEX_TRUSTED_PROXIES"); raw != "" {
+		parts := strings.Split(raw, ",")
+		cfg.TrustedProxies = nil
+		for _, p := range parts {
+			if t := strings.TrimSpace(p); t != "" {
+				cfg.TrustedProxies = append(cfg.TrustedProxies, t)
+			}
+		}
+	}
 
 	if raw := os.Getenv("JOBTEX_ALLOW_PRIVATE_ENDPOINTS"); raw != "" {
 		parts := strings.Split(raw, ",")
@@ -205,6 +220,8 @@ func (c *Config) RedactedSnapshot() map[string]any {
 		"default_worker_count":    c.DefaultWorkerCount,
 		"allow_private_endpoints": c.AllowPrivateEndpoints,
 		"retention_days":          c.RetentionDays,
+		"egress_profile":          c.EgressProfile,
+		"trusted_proxies":         c.TrustedProxies,
 	}
 }
 

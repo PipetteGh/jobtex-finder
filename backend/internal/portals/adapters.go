@@ -100,6 +100,13 @@ func NewService(store *db.Store, egress *security.EgressGuard, browser BrowserDi
 	return s
 }
 
+// WrapTransport wraps the shared portal HTTP transport (e.g. with the per-host egress politeness governor).
+func (s *Service) WrapTransport(wrap func(http.RoundTripper) http.RoundTripper) {
+	if s.httpClient != nil && wrap != nil {
+		s.httpClient.Transport = wrap(s.httpClient.Transport)
+	}
+}
+
 // SearchAcrossAdapter runs a live search on the named adapter and persists deduplicated vacancies to PostgreSQL.
 func (s *Service) SearchAcrossAdapter(ctx context.Context, adapterKey string, taskID *string, candidateID string, q SearchQuery) ([]map[string]any, error) {
 	if q.Limit <= 0 {

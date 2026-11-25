@@ -267,21 +267,27 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 
 	intents := []map[string]any{}
 	if rows, err := s.Store.Pool.Query(ctx, `
-		SELECT id, intent_type, worker_role, title, status, claimed_by, retry_count, result, error_message, created_at, completed_at
+		SELECT id, intent_type, worker_role, title, status, is_paused, COALESCE(steer_notes, '[]'::jsonb), claimed_by, retry_count, result, error_message, created_at, completed_at
 		FROM task_intents WHERE task_id=$1 ORDER BY created_at DESC LIMIT 100
 	`, id); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var iid, itype, wrole, title, ist, cby, ierr string
+			var isPaused bool
+			var steerNotes []map[string]any
 			var ret int
 			var ires map[string]any
 			var cAt time.Time
 			var dAt *time.Time
-			if rows.Scan(&iid, &itype, &wrole, &title, &ist, &cby, &ret, &ires, &ierr, &cAt, &dAt) == nil {
+			if rows.Scan(&iid, &itype, &wrole, &title, &ist, &isPaused, &steerNotes, &cby, &ret, &ires, &ierr, &cAt, &dAt) == nil {
+				if steerNotes == nil {
+					steerNotes = []map[string]any{}
+				}
 				intents = append(intents, map[string]any{
 					"id": iid, "intent_type": itype, "worker_role": wrole, "title": title,
-					"status": ist, "claimed_by": cby, "retry_count": ret, "result": ires,
-					"error_message": ierr, "created_at": cAt, "completed_at": dAt,
+					"status": ist, "is_paused": isPaused, "steer_notes": steerNotes, "claimed_by": cby,
+					"retry_count": ret, "result": ires, "error_message": ierr,
+					"created_at": cAt, "completed_at": dAt,
 				})
 			}
 		}

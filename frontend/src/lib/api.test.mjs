@@ -59,4 +59,31 @@ describe("Jobtex-Finder Frontend Integrity Checks", () => {
     const actCode = fs.readFileSync(path.resolve("src/app/activity/page.tsx"), "utf8");
     assert.ok(actCode.includes("EventSource"), "live activity must use real SSE EventSource");
   });
+
+  it("includes branded SVG logo and ARTEX-parity operational controls", () => {
+    assert.ok(fs.existsSync(path.resolve("public/logo.svg")), "missing branded public/logo.svg");
+
+    const tasksCode = fs.readFileSync(path.resolve("src/app/tasks/page.tsx"), "utf8");
+    assert.ok(tasksCode.includes("/api/task-templates"), "tasks page must wire campaign templates");
+    assert.ok(tasksCode.includes("/side-questions"), "tasks page must wire /btw side questions");
+    assert.ok(tasksCode.includes("/intents/"), "tasks page must wire per-intent intervention");
+
+    const provCode = fs.readFileSync(path.resolve("src/app/providers/page.tsx"), "utf8");
+    assert.ok(provCode.includes("/api/llm/records"), "providers page must wire wire-level LLM records");
+
+    const setCode = fs.readFileSync(path.resolve("src/app/settings/page.tsx"), "utf8");
+    assert.ok(setCode.includes("/api/egress/profile"), "settings page must wire egress governor");
+    assert.ok(setCode.includes("logStreamURL"), "settings page must wire SSE log stream");
+
+    const apiCode = fs.readFileSync(path.resolve("src/lib/api.ts"), "utf8");
+    assert.ok(apiCode.includes("/api/reports/export"), "api helper must wire verification report exports");
+
+    const skillsCode = fs.readFileSync(path.resolve("src/app/skills/page.tsx"), "utf8");
+    assert.ok(skillsCode.includes("/api/skills/stats"), "skills page must wire runtime usage stats");
+    assert.ok(skillsCode.includes("/api/skills/gaps"), "skills page must wire skill gaps analytics");
+    assert.ok(skillsCode.includes("/api/skills/upload"), "skills page must wire .md/.zip upload");
+    assert.ok(skillsCode.includes("/api/skills/create"), "skills page must wire skill authoring");
+    assert.ok(skillsCode.includes("/visibility"), "skills page must wire per-agent visibility toggles");
+    assert.ok(skillsCode.includes("/invoke"), "skills page must wire live skill test invocation");
+  });
 });
