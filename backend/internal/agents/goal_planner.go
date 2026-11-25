@@ -151,7 +151,8 @@ type TodoItem struct {
 }
 
 // PlannerRound evaluates current task state, candidate/LinkedIn readiness, dual graphs, and dispatches new deduplicated intents.
-func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Service, graphs *GraphService, hub *EventHub, taskID string) (dispatched int, done bool, err error) {
+// If the task goal is unmet and the queue drains (Hard-Floor rule), it invokes AdaptiveStrategyPivot to auto-create a specialist worker & pivot approaches.
+func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Service, graphs *GraphService, hub *EventHub, taskID string, spawnWorker func(workerKey, role string)) (dispatched int, done bool, err error) {
 	var candID, status, subPolicy string
 	var targetApps int
 	var unlimited bool
@@ -383,7 +384,16 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		})
 	}
 
-	// Task completes only when no pending/running intents AND no pending human approvals remain!
+	// ARTEX Hard-Floor Adaptive Loop: if the target goal is NOT yet met and no active intents or pending approvals remain,
+	// automatically spawn a new specialist worker and pivot to the next strategy approach instead of giving up early!
+	if dispatched == 0 && activeIntents == 0 && waitingApprovals == 0 && !targetReached {
+		pivot := AdaptiveStrategyPivot(ctx, store, graphs, hub, taskID, goalNodeID, candID, subPolicy, goal, enqueueIntent, spawnWorker)
+		if pivot.Pivoted && pivot.IntentsAdded > 0 {
+			return dispatched, false, nil
+		}
+	}
+
+	// Task completes only when no pending/running intents AND no pending human approvals remain (and adaptive strategies satisfied/exhausted)!
 	if dispatched == 0 && activeIntents == 0 && waitingApprovals == 0 {
 		return 0, true, nil
 	}

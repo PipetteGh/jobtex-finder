@@ -9,11 +9,18 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/jobtex 
 
 # Stage 2: Minimal Hardened Runtime
 FROM alpine:3.21
+LABEL org.opencontainers.image.title="Jobtex-Finder" \
+      org.opencontainers.image.description="Autonomous multi-agent AI job discovery, CV/LinkedIn intelligence, and verifiable application platform (Backend API & Orchestrator)" \
+      org.opencontainers.image.source="https://github.com/PipetteGh/jobtex-finder" \
+      org.opencontainers.image.url="https://github.com/PipetteGh/jobtex-finder" \
+      org.opencontainers.image.licenses="MIT"
+
 RUN apk add --no-cache ca-certificates tzdata curl && \
     addgroup -S -g 10001 jobtex && \
     adduser -S -u 10001 -G jobtex jobtex
 WORKDIR /app
 COPY --from=builder /out/jobtex /app/jobtex
+COPY skills/ /app/skills/
 RUN mkdir -p /app/data /app/keys /app/skills && chown -R jobtex:jobtex /app
 USER 10001:10001
 EXPOSE 9387

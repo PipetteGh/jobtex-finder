@@ -47,6 +47,7 @@ type Engine struct {
 
 type taskRunner struct {
 	taskID string
+	ctx    context.Context
 	cancel context.CancelCauseFunc
 	wakeCh chan struct{}
 	wg     sync.WaitGroup
@@ -166,6 +167,7 @@ func (e *Engine) StartTask(ctx context.Context, taskID string) error {
 	tctx, cancel := context.WithCancelCause(e.baseCtx)
 	runner := &taskRunner{
 		taskID: taskID,
+		ctx:    tctx,
 		cancel: cancel,
 		wakeCh: make(chan struct{}, 1),
 	}
@@ -204,6 +206,25 @@ func (e *Engine) WakeTask(taskID string) {
 	if ok {
 		e.signalWake(r)
 	}
+}
+
+// SpawnDynamicWorker dynamically attaches a brand-new specialized worker goroutine to an active task pool mid-run!
+func (e *Engine) SpawnDynamicWorker(taskID, workerKey, role string) bool {
+	e.mu.Lock()
+	r, ok := e.runners[taskID]
+	e.mu.Unlock()
+	if !ok || r.ctx == nil || r.ctx.Err() != nil {
+		return false
+	}
+	r.wg.Add(1)
+	go e.runWorkerLoop(r.ctx, r, workerKey)
+	e.hub.Publish(context.Background(), ActivityEvent{
+		TaskID: taskID, WorkerID: workerKey, AgentRole: role, EventType: "worker_auto_spawned", Severity: "success",
+		Message: fmt.Sprintf("Auto-spawned live specialist worker goroutine %q into task %s worker pool.", workerKey, taskID[:8]),
+		Data:    map[string]any{"worker_id": workerKey, "role": role},
+	})
+	e.signalWake(r)
+	return true
 }
 
 // PauseTask suspends task execution cleanly while preserving all checkpointed state & queue intents.
@@ -293,7 +314,9 @@ func (e *Engine) runPlannerLoop(ctx context.Context, r *taskRunner, maxDuration 
 		case <-time.After(250 * time.Millisecond):
 		}
 
-		dispatched, done, err := PlannerRound(ctx, e.store, e.candSvc, e.graphs, e.hub, r.taskID)
+		dispatched, done, err := PlannerRound(ctx, e.store, e.candSvc, e.graphs, e.hub, r.taskID, func(workerKey, role string) {
+			e.SpawnDynamicWorker(r.taskID, workerKey, role)
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return
@@ -525,6 +548,7 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 
 	switch ci.IntentType {
 	case "ensure_master_cv":
+		RecordToolInvocation(ctx, e.store, "generate_master_cv")
 		e.useSkill(ctx, "cv-linkedin-reconciliation", "cv_intelligence", ci.TaskID, ci.ID, ci.Title)
 		e.useSkill(ctx, "pdf-docx-document-engineering", "cv_intelligence", ci.TaskID, ci.ID, ci.Title)
 		cid := strVal("candidate_id")
@@ -541,6 +565,7 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		return map[string]any{"summary": "Generated master CV " + cv.VersionName, "cv_id": cv.ID}, map[string]any{"pdf_path": cv.PDFPath, "docx_path": cv.DOCXPath}, nil
 
 	case "discover_custom_url":
+		RecordToolInvocation(ctx, e.store, "discover_custom_url")
 		e.useSkill(ctx, "ats-job-discovery", "job_discovery", ci.TaskID, ci.ID, strVal("url"))
 		e.useSkill(ctx, "playwright-browser-ops", "job_discovery", ci.TaskID, ci.ID, strVal("url"))
 		targetURL := strVal("url")
@@ -599,6 +624,7 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		return map[string]any{"summary": fmt.Sprintf("Discovered %d vacancies on %s", len(vacs), adapterKey), "count": len(vacs)}, map[string]any{"adapter": adapterKey}, nil
 
 	case "analyze_vacancy":
+		RecordToolInvocation(ctx, e.store, "vacancy_match_score")
 		e.useSkill(ctx, "vacancy-match-scoring", "job_analysis", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		vid := strVal("vacancy_id")
 		cid := strVal("candidate_id")
@@ -643,6 +669,8 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		return map[string]any{"summary": fmt.Sprintf("Score %.1f%% (%s)", res.OverallScore, res.SuitabilityTier), "score": res.OverallScore}, map[string]any{"strong_matches": res.StrongMatches}, nil
 
 	case "prepare_application":
+		RecordToolInvocation(ctx, e.store, "generate_tailored_cv")
+		RecordToolInvocation(ctx, e.store, "generate_cover_letter")
 		e.useSkill(ctx, "ats-resume-optimizer", "cv_intelligence", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		e.useSkill(ctx, "dach-cover-letter", "cover_letter", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		e.useSkill(ctx, "pdf-docx-document-engineering", "cv_intelligence", ci.TaskID, ci.ID, strVal("vacancy_id"))
@@ -732,6 +760,7 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		return map[string]any{"summary": "Prepared application " + appID, "application_id": appID}, map[string]any{"cv_pdf": tailoredCV.PDFPath, "cl_pdf": cl["pdf_path"]}, nil
 
 	case "browser_apply":
+		RecordToolInvocation(ctx, e.store, "playwright_analyze_form")
 		e.useSkill(ctx, "playwright-form-automation", "browser_automation", ci.TaskID, ci.ID, strVal("application_id"))
 		e.useSkill(ctx, "playwright-browser-ops", "browser_automation", ci.TaskID, ci.ID, strVal("application_id"))
 		appID := strVal("application_id")
@@ -740,6 +769,8 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		return e.executeBrowserApply(ctx, workerID, ci, appID, cid, subPolicy, false)
 
 	case "submit_approved_application":
+		RecordToolInvocation(ctx, e.store, "playwright_fill_submit")
+		RecordToolInvocation(ctx, e.store, "verification_auditor")
 		e.useSkill(ctx, "playwright-form-automation", "browser_automation", ci.TaskID, ci.ID, strVal("application_id"))
 		e.useSkill(ctx, "submission-verification-audit", "auditor", ci.TaskID, ci.ID, strVal("application_id"))
 		appID := strVal("application_id")

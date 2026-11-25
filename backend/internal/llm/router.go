@@ -356,13 +356,13 @@ func (r *Router) Complete(ctx context.Context, req ChatRequest) (*ChatResponse, 
 		resp, err := cl.Complete(tctx, p, callReq)
 		cancel()
 		if err != nil {
-			r.recordUsage(ctx, p, pickModel(callReq.Model, p.DefaultModel, ""), req, "", 0, 0, 0, 0, false, err.Error())
+			r.recordUsage(ctx, p, pickModel(callReq.Model, p.DefaultModel, ""), req, "", 0, 0, 0, 0, 0, 0, false, err.Error())
 			_, _ = r.store.Pool.Exec(ctx, `UPDATE llm_providers SET health_status='degraded', last_error=$2, last_checked_at=NOW() WHERE id=$1`, p.ID, err.Error())
 			errs = append(errs, fmt.Sprintf("%s failed: %v", p.Name, err))
 			continue
 		}
 
-		r.recordUsage(ctx, p, resp.Model, req, resp.Content, resp.TokensIn, resp.TokensOut, resp.CostUSD, resp.LatencyMS, true, "")
+		r.recordUsage(ctx, p, resp.Model, req, resp.Content, resp.TokensIn, resp.TokensOut, resp.CacheReadTokens, resp.CacheWriteTokens, resp.CostUSD, resp.LatencyMS, true, "")
 		_, _ = r.store.Pool.Exec(ctx, `UPDATE llm_providers SET health_status='healthy', last_error='', last_checked_at=NOW() WHERE id=$1`, p.ID)
 		return resp, nil
 	}
@@ -476,15 +476,15 @@ func (r *Router) providerMonthlySpend(ctx context.Context, providerID string) fl
 	return sum
 }
 
-func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string, req ChatRequest, respText string, tin, tout int64, cost float64, latency int, ok bool, errMsg string) {
+func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string, req ChatRequest, respText string, tin, tout, cacheRead, cacheWrite int64, cost float64, latency int, ok bool, errMsg string) {
 	var taskID *string
 	if strings.TrimSpace(req.TaskID) != "" {
 		taskID = &req.TaskID
 	}
 	_, _ = r.store.Pool.Exec(ctx, `
-		INSERT INTO llm_usage (provider_id, provider_name, model_id, task_id, worker_id, agent_role, tokens_in, tokens_out, cost_usd, latency_ms, success, error_message)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-	`, p.ID, p.Name, model, taskID, req.WorkerID, req.AgentRole, tin, tout, cost, latency, ok, errMsg)
+		INSERT INTO llm_usage (provider_id, provider_name, model_id, task_id, worker_id, agent_role, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, success, error_message)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+	`, p.ID, p.Name, model, taskID, req.WorkerID, req.AgentRole, tin, tout, cacheRead, cacheWrite, cost, latency, ok, errMsg)
 
 	var userPromptBuilder strings.Builder
 	for _, m := range req.Messages {
@@ -498,11 +498,11 @@ func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string
 	_, _ = r.store.Pool.Exec(ctx, `
 		INSERT INTO llm_records (
 			provider_id, provider_name, provider_type, model_id, task_id, worker_id, agent_role,
-			system_prompt, user_prompt, response_text, tokens_in, tokens_out, cost_usd, latency_ms, success, error_message
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+			system_prompt, user_prompt, response_text, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, success, error_message
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
 	`, p.ID, p.Name, string(p.ProviderType), model, taskID, req.WorkerID, req.AgentRole,
 		truncateForLog(req.SystemPrompt, 2000), truncateForLog(userPromptBuilder.String(), 4000),
-		truncateForLog(respText, 4000), tin, tout, cost, latency, ok, errMsg)
+		truncateForLog(respText, 4000), tin, tout, cacheRead, cacheWrite, cost, latency, ok, errMsg)
 
 	if taskID != nil && ok {
 		_, _ = r.store.Pool.Exec(ctx, `
@@ -526,9 +526,10 @@ func (r *Router) GetUsageSummary(ctx context.Context) (*UsageSummary, error) {
 		CostByRole: map[string]float64{},
 	}
 	err := r.store.Pool.QueryRow(ctx, `
-		SELECT COUNT(*), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0), COALESCE(SUM(cost_usd),0)
+		SELECT COUNT(*), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
+		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(cost_usd),0)
 		FROM llm_usage
-	`).Scan(&sum.TotalRequests, &sum.TotalTokensIn, &sum.TotalTokensOut, &sum.TotalCostUSD)
+	`).Scan(&sum.TotalRequests, &sum.TotalTokensIn, &sum.TotalTokensOut, &sum.TotalCacheRead, &sum.TotalCacheWrite, &sum.TotalCostUSD)
 	if err != nil {
 		return nil, err
 	}
@@ -555,6 +556,143 @@ func (r *Router) GetUsageSummary(ctx context.Context) (*UsageSummary, error) {
 		}
 	}
 	return sum, nil
+}
+
+// GetUsageAnalytics computes ARTEX-grade token, cache-hit, cost, model, role, task, and daily time-series telemetry.
+func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAnalytics, error) {
+	if days <= 0 {
+		days = 365
+	}
+	if days > 730 {
+		days = 730
+	}
+	since := time.Now().UTC().AddDate(0, 0, -days)
+	out := &TokenUsageAnalytics{
+		Days:       days,
+		ByProvider: []ProviderTokenUsage{},
+		ByModel:    []ModelTokenUsage{},
+		ByRole:     []RoleTokenUsage{},
+		ByTask:     []TaskTokenUsage{},
+		Daily:      []DailyTokenBucket{},
+	}
+
+	if err := r.store.Pool.QueryRow(ctx, `
+		SELECT COUNT(*), COUNT(DISTINCT task_id) FILTER (WHERE task_id IS NOT NULL),
+		       COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
+		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
+		       COALESCE(SUM(cost_usd),0)
+		FROM llm_usage
+		WHERE created_at >= $1
+	`, since).Scan(
+		&out.Totals.Calls, &out.Totals.Tasks,
+		&out.Totals.InputTokens, &out.Totals.OutputTokens,
+		&out.Totals.CacheReadTokens, &out.Totals.CacheWriteTokens,
+		&out.Totals.CostUSD,
+	); err != nil {
+		return nil, err
+	}
+
+	if rows, err := r.store.Pool.Query(ctx, `
+		SELECT COALESCE(NULLIF(provider_name,''), 'Unknown'), COUNT(*),
+		       COUNT(DISTINCT task_id) FILTER (WHERE task_id IS NOT NULL),
+		       COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
+		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
+		       COALESCE(SUM(cost_usd),0)
+		FROM llm_usage
+		WHERE created_at >= $1
+		GROUP BY 1
+		ORDER BY SUM(tokens_in + tokens_out) DESC
+	`, since); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var row ProviderTokenUsage
+			if rows.Scan(&row.ProviderName, &row.Calls, &row.Tasks, &row.InputTokens, &row.OutputTokens, &row.CacheReadTokens, &row.CacheWriteTokens, &row.CostUSD) == nil {
+				out.ByProvider = append(out.ByProvider, row)
+			}
+		}
+	}
+
+	if rows, err := r.store.Pool.Query(ctx, `
+		SELECT COALESCE(NULLIF(provider_name,''), 'Unknown'), COALESCE(NULLIF(model_id,''), 'default'), COUNT(*),
+		       COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
+		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
+		       COALESCE(SUM(cost_usd),0)
+		FROM llm_usage
+		WHERE created_at >= $1
+		GROUP BY 1, 2
+		ORDER BY SUM(tokens_in + tokens_out) DESC
+		LIMIT 30
+	`, since); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var row ModelTokenUsage
+			if rows.Scan(&row.ProviderName, &row.ModelID, &row.Calls, &row.InputTokens, &row.OutputTokens, &row.CacheReadTokens, &row.CacheWriteTokens, &row.CostUSD) == nil {
+				out.ByModel = append(out.ByModel, row)
+			}
+		}
+	}
+
+	if rows, err := r.store.Pool.Query(ctx, `
+		SELECT COALESCE(NULLIF(agent_role,''), 'general'), COUNT(*),
+		       COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
+		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cost_usd),0)
+		FROM llm_usage
+		WHERE created_at >= $1
+		GROUP BY 1
+		ORDER BY SUM(tokens_in + tokens_out) DESC
+		LIMIT 25
+	`, since); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var row RoleTokenUsage
+			if rows.Scan(&row.AgentRole, &row.Calls, &row.InputTokens, &row.OutputTokens, &row.CacheReadTokens, &row.CostUSD) == nil {
+				out.ByRole = append(out.ByRole, row)
+			}
+		}
+	}
+
+	if rows, err := r.store.Pool.Query(ctx, `
+		SELECT u.task_id::text, COALESCE(t.name, 'Untitled Task'), COUNT(*),
+		       COALESCE(SUM(u.tokens_in),0), COALESCE(SUM(u.tokens_out),0),
+		       COALESCE(SUM(u.cache_read_tokens),0), COALESCE(SUM(u.cost_usd),0)
+		FROM llm_usage u
+		LEFT JOIN tasks t ON t.id = u.task_id
+		WHERE u.created_at >= $1 AND u.task_id IS NOT NULL
+		GROUP BY u.task_id, t.name
+		ORDER BY SUM(u.tokens_in + u.tokens_out) DESC
+		LIMIT 25
+	`, since); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var row TaskTokenUsage
+			if rows.Scan(&row.TaskID, &row.TaskName, &row.Calls, &row.InputTokens, &row.OutputTokens, &row.CacheReadTokens, &row.CostUSD) == nil {
+				out.ByTask = append(out.ByTask, row)
+			}
+		}
+	}
+
+	if rows, err := r.store.Pool.Query(ctx, `
+		SELECT TO_CHAR(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
+		       COALESCE(NULLIF(provider_name,''), 'Unknown'),
+		       COUNT(*),
+		       COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
+		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
+		       COALESCE(SUM(cost_usd),0)
+		FROM llm_usage
+		WHERE created_at >= $1
+		GROUP BY 1, 2
+		ORDER BY 1 ASC, 2 ASC
+	`, since); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var row DailyTokenBucket
+			if rows.Scan(&row.Date, &row.ProviderName, &row.Calls, &row.InputTokens, &row.OutputTokens, &row.CacheReadTokens, &row.CacheWriteTokens, &row.CostUSD) == nil {
+				out.Daily = append(out.Daily, row)
+			}
+		}
+	}
+
+	return out, nil
 }
 
 func extractJSONPayload(raw string) string {

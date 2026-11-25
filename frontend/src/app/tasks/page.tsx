@@ -2,8 +2,10 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  Archive,
   BookmarkPlus,
   Compass,
+  GitBranch,
   MessageCircleQuestion,
   Pause,
   Play,
@@ -11,6 +13,7 @@ import {
   RefreshCw,
   RotateCcw,
   Send,
+  Sparkles,
   Square,
   Trash2,
   X,
@@ -24,8 +27,10 @@ import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 
 export default function TasksPage() {
   const [tasks, setTasks] = useState<any[]>([]);
+  const [taskTab, setTaskTab] = useState<"current" | "archived">("current");
   const [templates, setTemplates] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
+  const [approaches, setApproaches] = useState<any[]>([]);
   const [sideQuestions, setSideQuestions] = useState<any[]>([]);
   const [btwInput, setBtwInput] = useState("");
   const [btwBusy, setBtwBusy] = useState(false);
@@ -65,12 +70,37 @@ export default function TasksPage() {
   };
 
   const inspectTask = async (id: string) => {
-    const [res, sq] = await Promise.all([
+    const [res, sq, ap] = await Promise.all([
       apiFetch(`/api/tasks/${id}`).catch(() => null),
       apiFetch<{ items: any[] }>(`/api/tasks/${id}/side-questions`).catch(() => ({ items: [] })),
+      apiFetch<{ approaches: any[] }>(`/api/tasks/${id}/approaches`).catch(() => ({ approaches: [] })),
     ]);
     if (res) setSelected(res);
     setSideQuestions(sq.items || []);
+    setApproaches(ap.approaches || []);
+  };
+
+  const spawnSpecialistWorker = async (taskId: string) => {
+    setMsg("");
+    try {
+      const res = await apiFetch<any>(`/api/tasks/${taskId}/spawn-worker`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: "Adaptive Recruitment Specialist",
+          strategy: "operator_specialist_boost",
+          instruction: "Pursue alternative job boards and adjacent titles to accelerate goal completion.",
+        }),
+      });
+      setMsg(`Spawned specialist worker "${res.agent_key}" (live_attached=${res.live_attached}).`);
+      await inspectTask(taskId);
+    } catch (err: any) {
+      setMsg(`Spawn error: ${err.message}`);
+    }
+  };
+
+  const toggleArchive = async (taskId: string, archived: boolean) => {
+    await apiFetch(`/api/tasks/${taskId}/archive`, { method: "POST", body: JSON.stringify({ archived }) });
+    await loadTasks();
   };
 
   useEffect(() => {
@@ -222,7 +252,7 @@ export default function TasksPage() {
         <div>
           <h1 className="text-2xl font-bold">Autonomous Job-Search Tasks</h1>
           <p className="text-sm text-[var(--fg-muted)]">
-            Persistent background Planner + N-Worker loops with reusable templates, mid-flight intent steering, and `/btw` context Q&A.
+            Persistent background Planner + N-Worker loops with reusable templates, mid-flight intent steering, and <code>/btw</code> context Q&amp;A.
           </p>
         </div>
         <div className="flex gap-2">
@@ -350,15 +380,27 @@ export default function TasksPage() {
         </form>
       )}
 
+      {/* Current / Archived Tabs (ARTEX Layout) */}
+      <div className="flex items-center gap-2">
+        <Button variant={taskTab === "current" ? "default" : "outline"} size="sm" onClick={() => setTaskTab("current")}>
+          Current tasks ({tasks.filter((t) => !t.archived).length})
+        </Button>
+        <Button variant={taskTab === "archived" ? "default" : "outline"} size="sm" onClick={() => setTaskTab("archived")}>
+          Archived ({tasks.filter((t) => t.archived).length})
+        </Button>
+      </div>
+
       {/* Task List & Detail Split */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-3">
-          {tasks.length === 0 ? (
+          {tasks.filter((t) => (taskTab === "archived" ? !!t.archived : !t.archived)).length === 0 ? (
             <div className="card p-8 text-center text-sm text-[var(--fg-muted)]">
-              No tasks yet. Click <strong>Create Task</strong> to start autonomous recruitment discovery.
+              No {taskTab} tasks. Click <strong>Create Task</strong> to start autonomous recruitment discovery.
             </div>
           ) : (
-            tasks.map((t) => (
+            tasks
+              .filter((t) => (taskTab === "archived" ? !!t.archived : !t.archived))
+              .map((t) => (
               <div key={t.id} onClick={() => inspectTask(t.id)} className={`card p-4 cursor-pointer transition hover:border-teal-500/60 ${selected?.task?.id === t.id ? "border-teal-500" : ""}`}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
@@ -379,6 +421,9 @@ export default function TasksPage() {
                     {(t.status === "running" || t.status === "paused") && (
                       <button onClick={() => taskAction(t.id, "cancel")} className="btn-secondary !px-2.5 !py-1 text-xs flex items-center gap-1"><Square className="w-3 h-3" /> Stop</button>
                     )}
+                    <button onClick={() => toggleArchive(t.id, !t.archived)} className="btn-secondary !px-2 !py-1 text-xs" title={t.archived ? "Restore" : "Archive"}>
+                      <Archive className="w-3.5 h-3.5" />
+                    </button>
                     <button onClick={() => taskAction(t.id, "delete")} className="btn-secondary !px-2 !py-1 text-xs text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
                   </div>
                 </div>
@@ -399,7 +444,7 @@ export default function TasksPage() {
             <h2 className="font-semibold text-sm">Planner Todo & Worker Intents</h2>
             {!selected ? (
               <div className="text-xs text-[var(--fg-muted)]">
-                Select a task to inspect Goal decomposition, Planner todolist, per-intent intervention (pause/steer/retry), and `/btw` side questions.
+                Select a task to inspect Goal decomposition, Planner todolist, per-intent intervention (pause/steer/retry), and <code>/btw</code> side questions.
               </div>
             ) : (
               <div className="space-y-4 text-xs">
@@ -485,6 +530,47 @@ export default function TasksPage() {
             )}
           </div>
 
+          {/* Adaptive Multi-Approach Strategy Pivots & Auto-Worker Creator */}
+          {selected && (
+            <Card>
+              <CardHeader className="pb-2">
+                <div className="flex items-center justify-between gap-2">
+                  <CardTitle className="text-sm flex items-center gap-1.5">
+                    <GitBranch className="w-4 h-4 text-purple-600 dark:text-purple-400" /> Adaptive Approaches &amp; Auto-Workers
+                  </CardTitle>
+                  <Button variant="outline" size="sm" className="h-7 text-[11px]" onClick={() => spawnSpecialistWorker(selected.task.id)}>
+                    <Sparkles className="w-3 h-3 mr-1" /> Spawn Worker
+                  </Button>
+                </div>
+                <CardDescription className="text-[11px]">
+                  Automatically spawns new specialist workers &amp; pivots strategy whenever the goal remains unmet.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-2 text-xs">
+                {approaches.length === 0 ? (
+                  <div className="text-[11px] text-muted-foreground">
+                    Approach #1 (Primary Configured Sources) active. Adaptive pivots trigger automatically if target applications remain unmet.
+                  </div>
+                ) : (
+                  approaches.map((ap) => (
+                    <div key={ap.id} className="p-2.5 rounded-lg border border-border bg-muted/40 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold">#{ap.approach_num} {ap.title}</span>
+                        <span className={`badge ${statusColor(ap.status)}`}>{ap.status}</span>
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">{ap.rationale}</div>
+                      {ap.spawned_worker_key && (
+                        <div className="font-mono text-[10px] text-purple-600 dark:text-purple-400">
+                          Worker: {ap.spawned_worker_key} · intents={ap.intents_dispatched}
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </CardContent>
+            </Card>
+          )}
+
           {/* /btw Read-Only Side Questions Panel */}
           {selected && (
             <Card>
@@ -519,7 +605,7 @@ export default function TasksPage() {
 
                 <div className="space-y-2 max-h-64 overflow-y-auto">
                   {sideQuestions.length === 0 ? (
-                    <div className="text-[11px] text-muted-foreground">No `/btw` questions asked for this task yet.</div>
+                    <div className="text-[11px] text-muted-foreground">No <code>/btw</code> questions asked for this task yet.</div>
                   ) : (
                     sideQuestions.map((sq) => (
                       <div key={sq.id} className="space-y-1.5 p-2 rounded-lg bg-muted/50">

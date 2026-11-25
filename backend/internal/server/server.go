@@ -85,6 +85,7 @@ func New(cfg *config.Config, store *db.Store, vault *security.Vault, egressGuard
 	hub := agents.NewEventHub(store)
 	notifySvc := notify.NewService(store, vault, egressGuard, hub)
 	engine := agents.NewEngine(store, llmRouter, candSvc, portalSvc, browserCl, graphs, hub, notifySvc)
+	agents.SeedBuiltinAgentsAndTools(ctx, store)
 	skillSvc := skills.NewService(store, egressGuard, cfg.DataDir, cfg.SkillDir)
 	skillSvc.SeedCoreSkills(ctx)
 	engine.SetSkills(skillSvc)
@@ -145,10 +146,34 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/tasks/{id}/pause", s.requireAuth(s.handlePauseTask))
 	s.mux.HandleFunc("POST /api/tasks/{id}/resume", s.requireAuth(s.handleStartTask))
 	s.mux.HandleFunc("POST /api/tasks/{id}/cancel", s.requireAuth(s.handleCancelTask))
+	s.mux.HandleFunc("POST /api/tasks/{id}/archive", s.requireAuth(s.handleArchiveTask))
+	s.mux.HandleFunc("GET /api/tasks/{id}/approaches", s.requireAuth(s.handleListTaskApproaches))
+	s.mux.HandleFunc("POST /api/tasks/{id}/spawn-worker", s.requireAuth(s.handleSpawnTaskWorker))
 	s.mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/{action}", s.requireAuth(s.handleIntentAction))
 	s.mux.HandleFunc("GET /api/tasks/{id}/side-questions", s.requireAuth(s.handleListSideQuestions))
 	s.mux.HandleFunc("POST /api/tasks/{id}/side-questions", s.requireAuth(s.handleAskSideQuestion))
 	s.mux.HandleFunc("DELETE /api/tasks/{id}/side-questions", s.requireAuth(s.handleClearSideQuestions))
+
+	// Agent Definitions (Built-in, Custom & Auto-Spawned Workers) & Multi-Conversation Chat
+	s.mux.HandleFunc("GET /api/agent-definitions", s.requireAuth(s.handleListAgentDefinitions))
+	s.mux.HandleFunc("POST /api/agent-definitions", s.requireAuth(s.handleCreateAgentDefinition))
+	s.mux.HandleFunc("PUT /api/agent-definitions/{key}", s.requireAuth(s.handleUpdateAgentDefinition))
+	s.mux.HandleFunc("DELETE /api/agent-definitions/{key}", s.requireAuth(s.handleDeleteAgentDefinition))
+	s.mux.HandleFunc("GET /api/chat/conversations", s.requireAuth(s.handleListChatConversations))
+	s.mux.HandleFunc("POST /api/chat/conversations", s.requireAuth(s.handleCreateChatConversation))
+	s.mux.HandleFunc("DELETE /api/chat/conversations/{id}", s.requireAuth(s.handleDeleteChatConversation))
+	s.mux.HandleFunc("GET /api/chat/conversations/{id}/messages", s.requireAuth(s.handleListChatMessages))
+	s.mux.HandleFunc("POST /api/chat/conversations/{id}/messages", s.requireAuth(s.handleSendChatMessage))
+
+	// Tool Executions, Tool Policies, Guardrail Rules & Workspace Explorer
+	s.mux.HandleFunc("GET /api/executions", s.requireAuth(s.handleListExecutions))
+	s.mux.HandleFunc("GET /api/tools", s.requireAuth(s.handleListTools))
+	s.mux.HandleFunc("PUT /api/tools/{key}", s.requireRole("admin", s.handleUpdateToolPolicy))
+	s.mux.HandleFunc("GET /api/guardrails", s.requireAuth(s.handleListGuardrails))
+	s.mux.HandleFunc("POST /api/guardrails", s.requireRole("admin", s.handleCreateGuardrail))
+	s.mux.HandleFunc("PUT /api/guardrails/{id}", s.requireRole("admin", s.handleUpdateGuardrail))
+	s.mux.HandleFunc("DELETE /api/guardrails/{id}", s.requireRole("admin", s.handleDeleteGuardrail))
+	s.mux.HandleFunc("GET /api/workspace/files", s.requireAuth(s.handleListWorkspaceFiles))
 
 	// Task Templates & Verification Report Exports
 	s.mux.HandleFunc("GET /api/task-templates", s.requireAuth(s.handleListTaskTemplates))
@@ -215,6 +240,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/llm/roles", s.requireAuth(s.handleListLLMRoles))
 	s.mux.HandleFunc("PUT /api/llm/roles", s.requireAuth(s.handleSetLLMRole))
 	s.mux.HandleFunc("GET /api/llm/usage", s.requireAuth(s.handleLLMUsage))
+	s.mux.HandleFunc("GET /api/llm/usage/analytics", s.requireAuth(s.handleLLMUsageAnalytics))
 	s.mux.HandleFunc("GET /api/llm/records", s.requireAuth(s.handleListLLMRecords))
 
 	// Skills & MCP

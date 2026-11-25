@@ -70,7 +70,11 @@ func TestMultiLLMProvidersFallbackAndStructuredJSON(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"choices": []map[string]any{{"message": map[string]string{"content": content}}},
-			"usage":   map[string]int64{"prompt_tokens": 200, "completion_tokens": 80},
+			"usage": map[string]any{
+				"prompt_tokens":         200,
+				"completion_tokens":     80,
+				"prompt_tokens_details": map[string]int64{"cached_tokens": 50},
+			},
 		})
 	}))
 	defer openAISrv.Close()
@@ -83,7 +87,12 @@ func TestMultiLLMProvidersFallbackAndStructuredJSON(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"content": []map[string]string{{"type": "text", "text": `{"ok":true,"source":"anthropic"}`}},
-			"usage":   map[string]int64{"input_tokens": 150, "output_tokens": 60},
+			"usage": map[string]int64{
+				"input_tokens":                150,
+				"output_tokens":               60,
+				"cache_read_input_tokens":     90,
+				"cache_creation_input_tokens": 20,
+			},
 		})
 	}))
 	defer anthropicSrv.Close()
@@ -95,8 +104,12 @@ func TestMultiLLMProvidersFallbackAndStructuredJSON(t *testing.T) {
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"candidates":    []map[string]any{{"content": map[string]any{"parts": []map[string]string{{"text": `{"ok":true,"source":"gemini"}`}}}}},
-			"usageMetadata": map[string]int64{"promptTokenCount": 180, "candidatesTokenCount": 50},
+			"candidates": []map[string]any{{"content": map[string]any{"parts": []map[string]string{{"text": `{"ok":true,"source":"gemini"}`}}}}},
+			"usageMetadata": map[string]int64{
+				"promptTokenCount":        180,
+				"candidatesTokenCount":    50,
+				"cachedContentTokenCount": 40,
+			},
 		})
 	}))
 	defer geminiSrv.Close()
@@ -191,7 +204,16 @@ func TestMultiLLMProvidersFallbackAndStructuredJSON(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetUsageSummary: %v", err)
 	}
-	if summary.TotalRequests < 5 || summary.TotalTokensIn == 0 || summary.TotalCostUSD <= 0 {
+	if summary.TotalRequests < 5 || summary.TotalTokensIn == 0 || summary.TotalCacheRead == 0 || summary.TotalCostUSD <= 0 {
 		t.Fatalf("unexpected usage summary: %+v", summary)
+	}
+
+	// Verify ARTEX-grade token usage analytics (provider, model, role, cache hit, daily buckets)
+	analytics, err := router.GetUsageAnalytics(ctx, 30)
+	if err != nil {
+		t.Fatalf("GetUsageAnalytics: %v", err)
+	}
+	if analytics.Totals.Calls < 5 || analytics.Totals.CacheReadTokens < 180 || len(analytics.ByProvider) < 4 || len(analytics.ByModel) < 4 || len(analytics.Daily) < 4 {
+		t.Fatalf("unexpected usage analytics: %+v", analytics)
 	}
 }

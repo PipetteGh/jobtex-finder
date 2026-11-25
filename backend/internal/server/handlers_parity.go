@@ -257,7 +257,7 @@ func (s *Server) handleListLLMRecords(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, provider_name, provider_type, model_id, COALESCE(task_id::text,''), worker_id, agent_role,
 		       LEFT(system_prompt, 400), LEFT(user_prompt, 800), LEFT(response_text, 1200),
-		       tokens_in, tokens_out, cost_usd, latency_ms, success, error_message, created_at
+		       tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, success, error_message, created_at
 		FROM llm_records ORDER BY created_at DESC LIMIT 80
 	`)
 	if err != nil {
@@ -268,17 +268,18 @@ func (s *Server) handleListLLMRecords(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for rows.Next() {
 		var id, pn, pt, mid, tid, wid, role, sp, up, rt, errmsg string
-		var tin, tout int64
+		var tin, tout, cacheRead, cacheWrite int64
 		var cost float64
 		var lat int
 		var ok bool
 		var ts time.Time
-		if rows.Scan(&id, &pn, &pt, &mid, &tid, &wid, &role, &sp, &up, &rt, &tin, &tout, &cost, &lat, &ok, &errmsg, &ts) == nil {
+		if rows.Scan(&id, &pn, &pt, &mid, &tid, &wid, &role, &sp, &up, &rt, &tin, &tout, &cacheRead, &cacheWrite, &cost, &lat, &ok, &errmsg, &ts) == nil {
 			out = append(out, map[string]any{
 				"id": id, "provider_name": pn, "provider_type": pt, "model_id": mid, "task_id": tid,
 				"worker_id": wid, "agent_role": role, "system_prompt": sp, "user_prompt": up,
-				"response_text": rt, "tokens_in": tin, "tokens_out": tout, "cost_usd": cost,
-				"latency_ms": lat, "success": ok, "error_message": errmsg, "created_at": ts,
+				"response_text": rt, "tokens_in": tin, "tokens_out": tout,
+				"cache_read_tokens": cacheRead, "cache_write_tokens": cacheWrite,
+				"cost_usd": cost, "latency_ms": lat, "success": ok, "error_message": errmsg, "created_at": ts,
 			})
 		}
 	}

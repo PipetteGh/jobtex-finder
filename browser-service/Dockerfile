@@ -1,4 +1,10 @@
 FROM mcr.microsoft.com/playwright:v1.51.1-noble AS base
+LABEL org.opencontainers.image.title="Jobtex-Finder Browser Service" \
+      org.opencontainers.image.description="Isolated Playwright Chromium automation microservice with SSRF guardrails for Jobtex-Finder" \
+      org.opencontainers.image.source="https://github.com/PipetteGh/jobtex-finder" \
+      org.opencontainers.image.url="https://github.com/PipetteGh/jobtex-finder" \
+      org.opencontainers.image.licenses="MIT"
+
 WORKDIR /app
 COPY package.json package-lock.json* ./
 RUN npm install --no-audit --no-fund

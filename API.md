@@ -23,6 +23,9 @@ All protected endpoints accept either an `Authorization: Bearer <jwt>` header or
 | `POST` | `/api/tasks/{id}/pause` | Pause cleanly while preserving checkpoints |
 | `POST` | `/api/tasks/{id}/resume` | Resume paused task |
 | `POST` | `/api/tasks/{id}/cancel` | Cancel task and pending intents |
+| `POST` | `/api/tasks/{id}/archive` | Archive or restore a task (`{archived: bool}`) |
+| `GET` | `/api/tasks/{id}/approaches` | Inspect Adaptive Planner strategy pivots & auto-spawned specialist workers |
+| `POST` | `/api/tasks/{id}/spawn-worker` | Dynamically create & attach a live specialist worker goroutine to an active task |
 | `POST` | `/api/tasks/{id}/intents/{iid}/{action}` | Per-intent intervention: `pause`, `resume`, `retry`, `cancel`, or `steer` (`{note}`) |
 | `GET` / `POST` / `DELETE` | `/api/tasks/{id}/side-questions` | Ask read-only `/btw` side questions against an immutable task snapshot without halting workers |
 | `GET` / `POST` / `DELETE` | `/api/task-templates`, `/api/task-templates/{id}` | List, save, and delete reusable job-search campaign templates |
@@ -66,10 +69,12 @@ All protected endpoints accept either an `Authorization: Bearer <jwt>` header or
 
 ## Portals, Multi-LLM, Skills, MCP, Graph, Browser & Settings
 - **Portals**: `GET /api/portals`, `POST /api/portals`, `PUT /api/portals/{id}`, `POST /api/portals/discover`
-- **LLM Providers**: `GET/POST /api/llm/providers`, `PUT/DELETE /api/llm/providers/{id}`, `POST /api/llm/providers/{id}/test`, `GET/PUT /api/llm/roles`, `GET /api/llm/usage`, `GET /api/llm/records`
+- **LLM Providers & Token Telemetry**: `GET/POST /api/llm/providers`, `PUT/DELETE /api/llm/providers/{id}`, `POST /api/llm/providers/{id}/test`, `GET/PUT /api/llm/roles`, `GET /api/llm/usage`, `GET /api/llm/usage/analytics?days=365`, `GET /api/llm/records`
 - **Skills Library, Metering & Sandbox**: `GET /api/skills`, `GET /api/skills/stats`, `GET /api/skills/gaps`, `POST /api/skills/discover`, `POST /api/skills/create`, `POST /api/skills/upload` (`.md` / `.zip`), `GET /api/skills/{slug}/files`, `GET/PUT /api/skills/{slug}/file`, `GET/PUT /api/skills/{slug}/visibility`, `POST /api/skills/{slug}/invoke`, `DELETE /api/skills/{slug}`, `POST /api/skills/{id}/review`, `POST /api/skills/{id}/install`
 - **MCP**: `GET/POST /api/mcp/servers`, `PUT/DELETE /api/mcp/servers/{id}`, `POST /api/mcp/servers/{id}/discover`, `POST /api/mcp/servers/{id}/call`, `GET /api/mcp/executions`
 - **Dual Graphs**: `GET /api/memory/graph?task_id=`, `GET /api/memory/overview`
 - **Browser**: `GET/POST /api/browser/sessions`, `POST /api/browser/sessions/{id}/capture`, `GET /api/browser/actions`, `GET /api/browser/screenshot?path=`
+- **Agent Definitions & Multi-Chat**: `GET/POST /api/agent-definitions`, `PUT/DELETE /api/agent-definitions/{key}`, `GET/POST /api/chat/conversations`, `DELETE /api/chat/conversations/{id}`, `GET/POST /api/chat/conversations/{id}/messages`
+- **Executions, Tools, Guardrails & Workspace**: `GET /api/executions`, `GET /api/tools`, `PUT /api/tools/{key}`, `GET/POST /api/guardrails`, `PUT/DELETE /api/guardrails/{id}`, `GET /api/workspace/files`
 - **Egress Governor & Live Logs**: `GET/PUT /api/egress/profile` (`off | quiet | balanced | aggressive`), `GET /api/logs`, `GET /api/logs/stream` (SSE)
 - **Notifications & Admin**: `GET /api/notifications`, `POST /api/notifications/{id}/read`, `GET/POST /api/notifications/channels`, `POST /api/notifications/classify-email`, `GET/PUT /api/settings`, `GET /api/audit-logs`, `POST /api/system/backup`

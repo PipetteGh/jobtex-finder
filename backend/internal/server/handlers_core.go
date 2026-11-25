@@ -200,12 +200,16 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	archivedFilter := r.URL.Query().Get("archived")
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, name, instruction, status, submission_policy, target_applications, unlimited_target,
 		       worker_concurrency, max_token_budget, max_spend_usd, tokens_used, spend_usd,
-		       custom_urls, selected_portals, progress_summary, last_error, started_at, completed_at, created_at, updated_at
-		FROM tasks ORDER BY created_at DESC LIMIT 100
-	`)
+		       custom_urls, selected_portals, progress_summary, last_error, archived, category,
+		       started_at, completed_at, created_at, updated_at
+		FROM tasks
+		WHERE ($1 = '' OR archived = ($1 = 'true'))
+		ORDER BY created_at DESC LIMIT 100
+	`, archivedFilter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -213,9 +217,9 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 	out := []map[string]any{}
 	for rows.Next() {
-		var id, name, instr, st, pol, lastErr string
+		var id, name, instr, st, pol, lastErr, cat string
 		var target, conc int
-		var unlim bool
+		var unlim, arch bool
 		var maxTok, tokUsed int64
 		var maxSpend, spend float64
 		var urls, ports []string
@@ -223,13 +227,14 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		var startedAt, compAt *time.Time
 		var createdAt, updatedAt time.Time
 		if rows.Scan(&id, &name, &instr, &st, &pol, &target, &unlim, &conc, &maxTok, &maxSpend,
-			&tokUsed, &spend, &urls, &ports, &prog, &lastErr, &startedAt, &compAt, &createdAt, &updatedAt) == nil {
+			&tokUsed, &spend, &urls, &ports, &prog, &lastErr, &arch, &cat, &startedAt, &compAt, &createdAt, &updatedAt) == nil {
 			out = append(out, map[string]any{
 				"id": id, "name": name, "instruction": instr, "status": st, "submission_policy": pol,
 				"target_applications": target, "unlimited_target": unlim, "worker_concurrency": conc,
 				"max_token_budget": maxTok, "max_spend_usd": maxSpend, "tokens_used": tokUsed, "spend_usd": spend,
 				"custom_urls": urls, "selected_portals": ports, "progress_summary": prog, "last_error": lastErr,
-				"started_at": startedAt, "completed_at": compAt, "created_at": createdAt, "updated_at": updatedAt,
+				"archived": arch, "category": cat, "started_at": startedAt, "completed_at": compAt,
+				"created_at": createdAt, "updated_at": updatedAt,
 			})
 		}
 	}

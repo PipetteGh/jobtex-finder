@@ -10,6 +10,7 @@
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-000000?logo=next.js&logoColor=white)](frontend/package.json)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)](backend/internal/db/migrations)
 [![Playwright](https://img.shields.io/badge/Playwright-Chromium-2EAD33?logo=playwright&logoColor=white)](browser-service/package.json)
+[![Docker GHCR](https://img.shields.io/badge/GHCR-Docker%20Packages-2496ED?logo=docker&logoColor=white)](https://github.com/PipetteGh/jobtex-finder/pkgs/container/jobtex-finder)
 [![shadcn/ui AI SDK](https://img.shields.io/badge/UI-shadcn%2Fui%20%2B%20AI%20SDK-14B8A6)](frontend/src/components/AgentCopilotConsole.tsx)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981)](LICENSE)
 
@@ -31,13 +32,28 @@ Jobtex-Finder is a **self-hosted, persistent multi-agent recruitment automation 
 
 ## Quick Start
 
-### Option A — Docker Compose (Recommended for Production / Linux / macOS)
+### Option A — Pre-Built GitHub Container Registry (GHCR) Packages (Fastest)
+
+Jobtex-Finder automatically publishes multi-arch container images to GitHub Packages on every push to `main` and release tag (`v*`):
+- `ghcr.io/pipettegh/jobtex-finder:latest` (Go Core Orchestrator + built-in 12-skill playbook library)
+- `ghcr.io/pipettegh/jobtex-finder-frontend:latest` (Next.js 15 Light-Mode Dashboard)
+- `ghcr.io/pipettegh/jobtex-finder-browser:latest` (Isolated Playwright Chromium Microservice)
 
 ```bash
-git clone <your-repo-url> jobtex-finder
+git clone https://github.com/PipetteGh/jobtex-finder.git
+cd jobtex-finder
+./scripts/init.sh
+docker compose -f docker-compose.ghcr.yml pull
+docker compose -f docker-compose.ghcr.yml up -d
+```
+
+### Option B — Build Locally with Docker Compose
+
+```bash
+git clone https://github.com/PipetteGh/jobtex-finder.git
 cd jobtex-finder
 ./scripts/init.sh          # Generates .env with strong random Postgres/Redis/Browser secrets
-./scripts/start.sh         # Starts PostgreSQL 16 (pgvector), Redis 7, Playwright, Go Engine & Next.js UI
+./scripts/start.sh         # Builds & starts PostgreSQL 16 (pgvector), Redis 7, Playwright, Go Engine & Next.js UI
 ```
 
 Open **`http://localhost:9387/setup`** and paste the one-time setup token printed in backend logs:
@@ -46,7 +62,7 @@ Open **`http://localhost:9387/setup`** and paste the one-time setup token printe
 docker compose logs backend | grep "Setup token"
 ```
 
-### Option B — Local Source Run (Zero External DB Required — Uses Embedded PostgreSQL 16)
+### Option C — Local Source Run (Zero External DB Required — Uses Embedded PostgreSQL 16)
 
 - **Windows**: Double-click **`start.bat`** (launches Playwright Browser Service on `:9388`, Go Core Engine with Embedded PostgreSQL 16 on `:9387`, and Next.js 15 Dashboard on `:3000`).
 - **Linux / macOS**: Run **`./scripts/dev.sh`**.
@@ -64,7 +80,8 @@ Jobtex-Finder lets you mix local open-weights models and frontier cloud APIs acr
 | **Failover & Round-Robin Rotation** | Attach an ordered `llm_profile_chain` per task with optional round-robin rotation (`llm_rotate: true`) and automatic failover on timeout, rate-limit, or degraded health. |
 | **Private-CV Consent Guard** | Requests flagged `ContainsPrivateCV` are blocked from cloud providers unless the provider policy is `allowed` or the candidate explicitly enables `cloud_llm_data_consent`. |
 | **Structured JSON Recovery** | `CompleteJSON` validates strict JSON responses and retries automatically on malformed outputs. |
-| **Wire-Level LLM Audit Trail** | Every completion attempt writes tokens, USD cost, latency, truncated prompt/response, and errors into `llm_records` (`GET /api/llm/records` + **AI Providers → LLM Call Records** tab). |
+| **Wire-Level LLM Audit Trail** | Every completion attempt writes tokens, cache reads/writes, USD cost, latency, truncated prompt/response, and errors into `llm_records` (`GET /api/llm/records` + `/llm-records` page). |
+| **Token Usage & Cache-Hit Dashboard** | Interactive **Token Usage & Cost Telemetry** panel on the Overview Dashboard, `/llm-records`, and `/providers` (`GET /api/llm/usage/analytics`) featuring provider filter tabs, stacked daily bar charts (`7d` / `30d` / `3mo` / `6mo` / `1y`), uncached input vs. cache hits vs. output bars, cache-hit rate %, and per-model / per-agent-role / per-task USD breakdowns. |
 
 ---
 
@@ -79,19 +96,25 @@ All screenshots below were captured directly from a running full-stack Jobtex-Fi
 | ![Tasks & Steering](screenshots/tasks.png) | ![Applications & Evidence](screenshots/applications.png) |
 
 <details>
-<summary><strong>View 8 More Live Screenshots (Candidate & LinkedIn, Dual-Graph Explorer, Jobs, 266 Portals, Providers, Skills & MCP, Live Activity, Settings & Egress Governor)</strong></summary>
+<summary><strong>View 12 More Live Light-Mode Screenshots (Chat, Candidate & LinkedIn, Dual-Graph Explorer, Jobs, Portals, Providers, Skills, Tools, Guardrails, Executions, Live Activity, Settings)</strong></summary>
 
 <br />
 
-| Candidate Profile, CV & LinkedIn Reconciliation | Dual-Graph Memory Explorer (React Flow) |
+| Multi-Agent Chat (Built-In, Custom & Auto-Spawned) | Candidate Profile, CV & LinkedIn Reconciliation |
 | --- | --- |
-| ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) | ![Dual-Graph Explorer](screenshots/graph-explorer.png) |
-| **Job Opportunities & Weighted Match Breakdown** | **266-Portal Global Directory & Capability Tiers** |
-| ![Job Opportunities](screenshots/jobs.png) | ![Global Portal Directory](screenshots/portals.png) |
-| **Multi-LLM Provider Router & Call Records** | **Skills Sandbox (`skills.sh`) & MCP Servers** |
-| ![Multi-LLM Providers](screenshots/providers.png) | ![Skills & MCP](screenshots/skills-mcp.png) |
-| **Live SSE Activity Stream & Shared Traces** | **Settings, Egress Politeness Governor & Live Logs** |
-| ![Live Activity Stream](screenshots/live-activity.png) | ![Settings & Egress Governor](screenshots/settings.png) |
+| ![Multi-Agent Chat](screenshots/chat.png) | ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) |
+| **Dual-Graph Memory Explorer (React Flow Light Mode)** | **Job Opportunities & Weighted Match Breakdown** |
+| ![Dual-Graph Explorer](screenshots/graph-explorer.png) | ![Job Opportunities](screenshots/jobs.png) |
+| **266-Portal Global Directory & Capability Tiers** | **Multi-LLM Provider Router & Role Routing** |
+| ![Global Portal Directory](screenshots/portals.png) | ![Multi-LLM Providers](screenshots/providers.png) |
+| **Token Usage, Cache-Hit Rate & LLM Wire Records** | **12-Skill Library, Editor & Runtime Metering** |
+| ![Token Usage & LLM Records](screenshots/llm-records.png) | ![Skills Library](screenshots/skills-mcp.png) |
+| **Tools Governance & Live Invocation Counts** | **Guardrails & Interception Policy Rules** |
+| ![Tools Governance](screenshots/tools.png) | ![Guardrails Rules](screenshots/guardrails.png) |
+| **Unified Tool Execution Ledger** | **Live SSE Activity Stream & Shared Traces** |
+| ![Tool Execution Ledger](screenshots/executions.png) | ![Live Activity Stream](screenshots/live-activity.png) |
+| **Settings, Egress Governor & Live Logs** | |
+| ![Settings & Egress Governor](screenshots/settings.png) | |
 
 </details>
 
@@ -161,7 +184,8 @@ sequenceDiagram
 
 - **Crash & Restart Recovery**: Active workers emit 10-second heartbeats; a background watcher automatically reclaims intents stuck >90s with exponential backoff and dead-letter queueing (`dead_letter`). On backend restart, `Engine.RecoverOnStartup` resets interrupted intents and resumes active tasks automatically.
 - **Shared Worker Memory**: Workers share discoveries through `worker_traces` (PostgreSQL GIN full-text indexed) and the Dual-Graph Memory so concurrent workers never repeat the same discovery or apply twice (`UNIQUE` partial index on `(candidate_id, vacancy_id)`).
-- **Mid-Flight Intervention & Steering**: Pause, resume, retry, cancel, or attach operator steering notes (`steer_notes`) to individual intents without killing the task.
+- **Adaptive Auto-Worker Creator & Multi-Approach Hard-Floor Loop**: Whenever a campaign's target goal remains unmet and the queue drains, the Adaptive Planner refuses to stall—it automatically creates a new specialized worker definition + live goroutine (`auto_calibration_*`, `auto_synonym_scout_*`, `auto_recovery_*`), records a `StrategyPivot` node in the Exploration Graph, and executes the next strategy approach cleanly within configured budgets.
+- **Mid-Flight Intervention & Steering**: Pause, resume, retry, cancel, or attach operator steering notes (`steer_notes`) to individual intents, or click **Spawn Worker** to launch an additional specialist mid-run.
 - **`/btw` Read-Only Side Questions**: Ask context-aware questions about a running campaign (`POST /api/tasks/{id}/side-questions`) answered against an immutable snapshot of progress, applications, and recent traces without interrupting workers.
 
 ---

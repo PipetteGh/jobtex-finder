@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { Background, Controls, Edge, MiniMap, Node, ReactFlow } from "@xyflow/react";
+import { Network } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 
 export default function GraphExplorerPage() {
@@ -10,153 +11,158 @@ export default function GraphExplorerPage() {
   const [tasks, setTasks] = useState<any[]>([]);
   const [taskId, setTaskId] = useState("");
   const [selectedNode, setSelectedNode] = useState<any>(null);
+  const [isDark, setIsDark] = useState(false);
 
-  const load = async (tid = taskId) => {
-    const [g, o, t] = await Promise.all([
-      apiFetch(`/api/memory/graph${tid ? `?task_id=${tid}` : ""}`).catch(() => null),
+  useEffect(() => {
+    const syncTheme = () => setIsDark(document.documentElement.classList.contains("dark"));
+    syncTheme();
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    return () => obs.disconnect();
+  }, []);
+
+  const load = async (tid?: string) => {
+    const q = tid ? `?task_id=${tid}` : "";
+    const [g, ov, ts] = await Promise.all([
+      apiFetch(`/api/memory/graph${q}`).catch(() => null),
       apiFetch("/api/memory/overview").catch(() => null),
       apiFetch<{ tasks: any[] }>("/api/tasks").catch(() => ({ tasks: [] })),
     ]);
-    if (g) setGraph(g);
-    if (o) setOverview(o);
-    setTasks(t.tasks || []);
+    setGraph(g);
+    setOverview(ov);
+    setTasks(ts.tasks || []);
   };
 
   useEffect(() => {
-    load();
-  }, []);
+    load(taskId);
+  }, [taskId]);
 
   const { nodes, edges } = useMemo(() => {
-    const rfNodes: Node[] = [];
-    const rfEdges: Edge[] = [];
-    if (!graph) return { nodes: rfNodes, edges: rfEdges };
+    if (!graph) return { nodes: [] as Node[], edges: [] as Edge[] };
+    const nList: Node[] = [];
+    const eList: Edge[] = [];
 
-    const cNodes = graph.candidate_nodes || [];
-    const eNodes = graph.exploration_nodes || [];
-
-    cNodes.forEach((n: any, idx: number) => {
-      const col = idx % 3;
-      const row = Math.floor(idx / 3);
-      rfNodes.push({
-        id: n.id,
-        position: { x: col * 240 + 20, y: row * 105 + 20 },
-        data: { label: `[${n.node_type}] ${n.label}`, raw: n },
-        style: {
-          background: "#0f766e",
-          color: "#ffffff",
-          border: "1px solid #2dd4bf",
-          borderRadius: 10,
-          fontSize: 11,
-          padding: 8,
-          width: 210,
-        },
+    (graph.candidate_nodes || []).forEach((cn: any, idx: number) => {
+      nList.push({
+        id: `c-${cn.id}`,
+        position: { x: 40 + (idx % 3) * 235, y: 40 + Math.floor(idx / 3) * 86 },
+        data: { label: `[${cn.node_type}] ${cn.label}`, raw: cn, graph: "Candidate Graph" },
+        style: isDark
+          ? { background: "#0d3b36", color: "#f8fafc", border: "1px solid #14b8a6", borderRadius: 8, fontSize: 11, padding: 8, width: 215 }
+          : { background: "#ffffff", color: "#0f172a", border: "1px solid #0d9488", borderLeft: "4px solid #0d9488", borderRadius: 8, fontSize: 11, padding: 8, width: 215, boxShadow: "0 1px 2px rgba(0,0,0,0.04)" },
       });
     });
 
-    eNodes.forEach((n: any, idx: number) => {
-      const col = idx % 3;
-      const row = Math.floor(idx / 3);
-      rfNodes.push({
-        id: n.id,
-        position: { x: col * 240 + 780, y: row * 105 + 20 },
-        data: { label: `[${n.node_type}] ${n.label}`, raw: n },
-        style: {
-          background: "#1e293b",
-          color: "#f8fafc",
-          border: "1px solid #6366f1",
-          borderRadius: 10,
-          fontSize: 11,
-          padding: 8,
-          width: 215,
-        },
+    (graph.exploration_nodes || []).forEach((en: any, idx: number) => {
+      const isPivot = en.node_type === "StrategyPivot";
+      nList.push({
+        id: `e-${en.id}`,
+        position: { x: 800 + (idx % 3) * 245, y: 40 + Math.floor(idx / 3) * 90 },
+        data: { label: `[${en.node_type}] ${en.label || en.summary || ""}`, raw: en, graph: "Exploration Graph" },
+        style: isDark
+          ? { background: isPivot ? "#3b1d4a" : "#1e293b", color: "#f8fafc", border: isPivot ? "1px solid #a855f7" : "1px solid #6366f1", borderRadius: 8, fontSize: 11, padding: 8, width: 225 }
+          : { background: "#ffffff", color: "#0f172a", border: isPivot ? "1px solid #9333ea" : "1px solid #6366f1", borderLeft: isPivot ? "4px solid #9333ea" : "4px solid #6366f1", borderRadius: 8, fontSize: 11, padding: 8, width: 225, boxShadow: "0 1px 2px rgba(0,0,0,0.04)" },
       });
     });
 
-    (graph.candidate_edges || []).forEach((e: any) => {
-      rfEdges.push({ id: `c-${e.id}`, source: e.source, target: e.target, label: e.label, style: { stroke: "#14b8a6" } });
-    });
-    (graph.exploration_edges || []).forEach((e: any) => {
-      rfEdges.push({ id: `e-${e.id}`, source: e.source, target: e.target, label: e.label, animated: true, style: { stroke: "#818cf8" } });
-    });
-    (graph.anchors || []).forEach((a: any) => {
-      rfEdges.push({
-        id: `a-${a.id}`,
-        source: a.source,
-        target: a.target,
-        label: `anchor:${a.label}`,
-        style: { stroke: "#f59e0b", strokeDasharray: "6 3" },
+    (graph.candidate_edges || []).forEach((ce: any) => {
+      eList.push({
+        id: `ce-${ce.id}`,
+        source: `c-${ce.source}`,
+        target: `c-${ce.target}`,
+        label: ce.relation,
+        style: { stroke: "#0d9488" },
+        labelStyle: { fontSize: 9, fill: isDark ? "#cbd5e1" : "#475569" },
       });
     });
-    return { nodes: rfNodes, edges: rfEdges };
-  }, [graph]);
+
+    (graph.exploration_edges || []).forEach((ee: any) => {
+      eList.push({
+        id: `ee-${ee.id}`,
+        source: `e-${ee.source}`,
+        target: `e-${ee.target}`,
+        label: ee.relation,
+        style: { stroke: "#6366f1" },
+        labelStyle: { fontSize: 9, fill: isDark ? "#cbd5e1" : "#475569" },
+      });
+    });
+
+    (graph.anchors || []).forEach((an: any) => {
+      eList.push({
+        id: `an-${an.id}`,
+        source: `e-${an.exploration_node_id}`,
+        target: `c-${an.candidate_node_id}`,
+        label: `anchor:${an.anchor_type}`,
+        animated: true,
+        style: { stroke: "#d97706", strokeDasharray: "5 5" },
+        labelStyle: { fontSize: 9, fill: "#d97706" },
+      });
+    });
+
+    return { nodes: nList, edges: eList };
+  }, [graph, isDark]);
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">Dual-Graph Memory Explorer</h1>
-          <p className="text-sm text-[var(--fg-muted)]">
-            Teal nodes = Candidate & Opportunity Graph · Indigo nodes = Task Exploration Graph · Dashed amber = Persistent Anchors.
+          <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2">
+            <Network className="w-5 h-5" /> Dual-Graph Memory Explorer
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            Teal = Candidate &amp; Opportunity Graph · Indigo = Task Exploration Graph · Purple = Adaptive Strategy Pivots · Amber dashed = Cross-Graph Anchors.
           </p>
         </div>
-        <select
-          className="input-field !w-64 text-xs"
-          value={taskId}
-          onChange={(e) => {
-            setTaskId(e.target.value);
-            load(e.target.value);
-          }}
-        >
+        <select className="input-field !w-64 text-xs" value={taskId} onChange={(e) => setTaskId(e.target.value)}>
           <option value="">Latest Task Exploration Graph</option>
           {tasks.map((t) => (
-            <option key={t.id} value={t.id}>{t.name}</option>
+            <option key={t.id} value={t.id}>{t.name} ({t.status})</option>
           ))}
         </select>
       </div>
 
       {overview && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 text-xs">
-          <div className="card p-3"><div className="text-[var(--fg-muted)]">Candidate Nodes</div><div className="text-lg font-bold text-teal-500">{overview.candidate_nodes}</div></div>
-          <div className="card p-3"><div className="text-[var(--fg-muted)]">Candidate Edges</div><div className="text-lg font-bold">{overview.candidate_edges}</div></div>
-          <div className="card p-3"><div className="text-[var(--fg-muted)]">Exploration Nodes</div><div className="text-lg font-bold text-indigo-400">{overview.exploration_nodes}</div></div>
-          <div className="card p-3"><div className="text-[var(--fg-muted)]">Exploration Edges</div><div className="text-lg font-bold">{overview.exploration_edges}</div></div>
-          <div className="card p-3"><div className="text-[var(--fg-muted)]">Cross Anchors</div><div className="text-lg font-bold text-amber-500">{overview.anchors}</div></div>
-          <div className="card p-3"><div className="text-[var(--fg-muted)]">Long-Term Mem</div><div className="text-lg font-bold">{overview.memories}</div></div>
-          <div className="card p-3"><div className="text-[var(--fg-muted)]">Shared Traces</div><div className="text-lg font-bold">{overview.worker_traces}</div></div>
+        <div className="grid grid-cols-2 md:grid-cols-7 gap-2.5 text-xs">
+          <div className="card p-3"><div className="text-muted-foreground">Candidate Nodes</div><div className="text-lg font-bold text-teal-600 dark:text-teal-400">{overview.candidate_nodes}</div></div>
+          <div className="card p-3"><div className="text-muted-foreground">Candidate Edges</div><div className="text-lg font-bold">{overview.candidate_edges}</div></div>
+          <div className="card p-3"><div className="text-muted-foreground">Exploration Nodes</div><div className="text-lg font-bold text-indigo-600 dark:text-indigo-400">{overview.exploration_nodes}</div></div>
+          <div className="card p-3"><div className="text-muted-foreground">Exploration Edges</div><div className="text-lg font-bold">{overview.exploration_edges}</div></div>
+          <div className="card p-3"><div className="text-muted-foreground">Cross Anchors</div><div className="text-lg font-bold text-amber-600 dark:text-amber-400">{overview.anchors}</div></div>
+          <div className="card p-3"><div className="text-muted-foreground">Long-Term Mem</div><div className="text-lg font-bold">{overview.long_term_memories}</div></div>
+          <div className="card p-3"><div className="text-muted-foreground">Shared Traces</div><div className="text-lg font-bold">{overview.worker_traces}</div></div>
         </div>
       )}
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
-        <div className="card lg:col-span-3 h-[560px] overflow-hidden">
+        <div className="lg:col-span-3 card overflow-hidden" style={{ height: 580, background: isDark ? "#0d1117" : "#f4f5f8" }}>
           <ReactFlow
             nodes={nodes}
             edges={edges}
             fitView
-            colorMode="dark"
-            onNodeClick={(_e, node) => setSelectedNode((node.data as any)?.raw)}
+            colorMode={isDark ? "dark" : "light"}
+            onNodeClick={(_, node) => setSelectedNode(node.data)}
           >
-            <Background color="#334155" gap={20} />
+            <Background color={isDark ? "#1f2937" : "#d4d4d8"} gap={22} />
             <Controls />
             <MiniMap
-              style={{ backgroundColor: "#0f1623", border: "1px solid #273449" }}
-              maskColor="rgba(9, 13, 22, 0.72)"
-              nodeColor={(n) => ((n.data as any)?.raw?.graph === "candidate" ? "#14b8a6" : "#6366f1")}
+              bgColor={isDark ? "#0f1623" : "#ffffff"}
+              maskColor={isDark ? "rgba(9, 13, 22, 0.72)" : "rgba(244, 245, 248, 0.72)"}
+              nodeColor={(n) => (n.id.startsWith("c-") ? "#0d9488" : "#6366f1")}
+              style={{ borderRadius: 8, border: isDark ? "1px solid #334155" : "1px solid #e4e4e7" }}
             />
           </ReactFlow>
         </div>
 
-        <div className="card p-4 space-y-2 text-xs">
-          <h2 className="font-semibold text-sm">Node Provenance & Properties</h2>
+        <div className="card p-4 space-y-3">
+          <h2 className="font-semibold text-sm">Node Provenance &amp; Properties</h2>
           {!selectedNode ? (
-            <div className="text-[var(--fg-muted)]">Click any node in the graph to inspect its type, worker attribution, and properties.</div>
+            <div className="text-xs text-muted-foreground">Click any node in the graph to inspect its type, worker attribution, strategy rationale, and properties.</div>
           ) : (
-            <div className="space-y-2">
-              <div><strong>Graph:</strong> {selectedNode.graph}</div>
-              <div><strong>Type:</strong> {selectedNode.node_type}</div>
-              <div><strong>Label:</strong> {selectedNode.label}</div>
-              {selectedNode.worker_id && <div><strong>Worker:</strong> {selectedNode.worker_id}</div>}
-              <pre className="p-2 rounded bg-[var(--surface-muted)] overflow-auto max-h-72 text-[11px]">
-                {JSON.stringify(selectedNode.properties || {}, null, 2)}
+            <div className="space-y-2 text-xs">
+              <div className="badge bg-muted text-foreground">{selectedNode.graph}</div>
+              <div className="font-semibold">{selectedNode.label}</div>
+              <pre className="p-2.5 rounded bg-muted text-[11px] overflow-auto max-h-96">
+                {JSON.stringify(selectedNode.raw, null, 2)}
               </pre>
             </div>
           )}

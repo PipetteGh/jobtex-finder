@@ -13,12 +13,14 @@ backups/
 
 # Build outputs
 bin/
+*.exe
 backend/jobtex
 backend/jobtex.exe
 backend/pgdev
 backend/pgdev.exe
 frontend/.next/
 frontend/out/
+frontend/tsconfig.tsbuildinfo
 browser-service/dist/
 
 # Dependencies

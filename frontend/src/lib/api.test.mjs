@@ -21,6 +21,16 @@ describe("Jobtex-Finder Frontend Integrity Checks", () => {
     "src/app/browser/page.tsx",
     "src/app/skills/page.tsx",
     "src/app/settings/page.tsx",
+    "src/app/chat/page.tsx",
+    "src/app/executions/page.tsx",
+    "src/app/llm-records/page.tsx",
+    "src/app/workspace/page.tsx",
+    "src/app/mcp/page.tsx",
+    "src/app/tools/page.tsx",
+    "src/app/notifications/page.tsx",
+    "src/app/guardrails/page.tsx",
+    "src/app/approvals/page.tsx",
+    "src/app/logs/page.tsx",
   ];
 
   it("includes every mandatory dashboard route from Section 17 & 9A", () => {
@@ -85,5 +95,18 @@ describe("Jobtex-Finder Frontend Integrity Checks", () => {
     assert.ok(skillsCode.includes("/api/skills/create"), "skills page must wire skill authoring");
     assert.ok(skillsCode.includes("/visibility"), "skills page must wire per-agent visibility toggles");
     assert.ok(skillsCode.includes("/invoke"), "skills page must wire live skill test invocation");
+
+    const layoutCode = fs.readFileSync(path.resolve("src/app/layout.tsx"), "utf8");
+    assert.ok(!layoutCode.includes('"dark"'), "layout must default to ARTEX Light Mode theme");
+
+    const agentsCode = fs.readFileSync(path.resolve("src/app/agents/page.tsx"), "utf8");
+    assert.ok(agentsCode.includes("/api/agent-definitions"), "agents page must wire Built-in/Custom/Auto-Spawned Agent Directory");
+    assert.ok(tasksCode.includes("/approaches"), "tasks page must wire Adaptive Multi-Approach Pivots");
+    assert.ok(tasksCode.includes("/spawn-worker"), "tasks page must wire dynamic specialist worker spawning");
+
+    const tokPanelCode = fs.readFileSync(path.resolve("src/components/TokenUsagePanel.tsx"), "utf8");
+    assert.ok(tokPanelCode.includes("/api/llm/usage/analytics"), "TokenUsagePanel must fetch /api/llm/usage/analytics");
+    const overviewCode = fs.readFileSync(path.resolve("src/app/page.tsx"), "utf8");
+    assert.ok(overviewCode.includes("TokenUsagePanel"), "Overview Dashboard must display TokenUsagePanel");
   });
 });

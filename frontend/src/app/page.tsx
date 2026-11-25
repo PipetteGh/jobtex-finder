@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
+import { TokenUsagePanel } from "@/components/TokenUsagePanel";
 import { apiFetch, exportReportURL, formatTime, statusColor } from "@/lib/api";
 
 export default function OverviewPage() {
@@ -86,6 +87,9 @@ export default function OverviewPage() {
           </Card>
         ))}
       </div>
+
+      {/* ARTEX-Parity Token Usage & Cache Hit Analytics */}
+      <TokenUsagePanel />
 
       {/* Recharts Analytics */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

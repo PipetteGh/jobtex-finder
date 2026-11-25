@@ -1,0 +1,202 @@
+"use client";
+
+import React, { useEffect, useState } from "react";
+import { Bot, MessageSquare, Plus, Send, Trash2 } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { apiFetch, formatDateTime } from "@/lib/api";
+
+export default function ChatPage() {
+  const [convs, setConvs] = useState<any[]>([]);
+  const [agents, setAgents] = useState<any[]>([]);
+  const [agentFilter, setAgentFilter] = useState("");
+  const [activeConv, setActiveConv] = useState<any>(null);
+  const [messages, setMessages] = useState<any[]>([]);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+
+  const loadConvs = async () => {
+    const [cRes, aRes] = await Promise.all([
+      apiFetch<{ conversations: any[] }>("/api/chat/conversations").catch(() => ({ conversations: [] })),
+      apiFetch<{ agents: any[] }>("/api/agent-definitions").catch(() => ({ agents: [] })),
+    ]);
+    const list = cRes.conversations || [];
+    setConvs(list);
+    setAgents(aRes.agents || []);
+    if (!activeConv && list.length > 0) {
+      selectConv(list[0]);
+    }
+  };
+
+  const selectConv = async (conv: any) => {
+    setActiveConv(conv);
+    const res = await apiFetch<{ messages: any[] }>(`/api/chat/conversations/${conv.id}/messages`).catch(() => ({ messages: [] }));
+    setMessages(res.messages || []);
+  };
+
+  useEffect(() => {
+    loadConvs();
+  }, []);
+
+  const newConversation = async () => {
+    const agentKey = agentFilter || "main_brain";
+    const created = await apiFetch<any>("/api/chat/conversations", {
+      method: "POST",
+      body: JSON.stringify({ title: `Session with ${agentKey}`, agent_key: agentKey }),
+    });
+    await loadConvs();
+    await selectConv(created);
+  };
+
+  const deleteConversation = async (id: string) => {
+    await apiFetch(`/api/chat/conversations/${id}`, { method: "DELETE" });
+    if (activeConv?.id === id) {
+      setActiveConv(null);
+      setMessages([]);
+    }
+    await loadConvs();
+  };
+
+  const sendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim()) return;
+    setSending(true);
+    try {
+      let target = activeConv;
+      if (!target) {
+        target = await apiFetch<any>("/api/chat/conversations", {
+          method: "POST",
+          body: JSON.stringify({ title: draft.slice(0, 48), agent_key: agentFilter || "main_brain" }),
+        });
+        setActiveConv(target);
+      }
+      await apiFetch(`/api/chat/conversations/${target.id}/messages`, {
+        method: "POST",
+        body: JSON.stringify({ content: draft.trim() }),
+      });
+      setDraft("");
+      await loadConvs();
+      await selectConv(target);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const visibleConvs = agentFilter ? convs.filter((c) => c.agent_key === agentFilter) : convs;
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 h-[calc(100vh-7.5rem)]">
+      {/* Left Conversation List (ARTEX Chat Layout) */}
+      <div className="card p-3 flex flex-col gap-3 overflow-hidden">
+        <Button onClick={newConversation} className="w-full">
+          <Plus className="w-4 h-4 mr-1.5" /> New conversation
+        </Button>
+
+        <select className="input-field text-xs" value={agentFilter} onChange={(e) => setAgentFilter(e.target.value)}>
+          <option value="">All agents ({agents.length})</option>
+          {agents.map((a) => (
+            <option key={a.agent_key} value={a.agent_key}>
+              {a.name} ({a.agent_type})
+            </option>
+          ))}
+        </select>
+
+        <div className="text-[11px] text-muted-foreground px-1">{visibleConvs.length} total</div>
+
+        <div className="flex-1 overflow-y-auto space-y-1.5">
+          {visibleConvs.length === 0 ? (
+            <div className="text-xs text-muted-foreground text-center py-8">
+              Start a conversation with Main Brain, Adaptive Planner, or any custom/auto-spawned agent.
+            </div>
+          ) : (
+            visibleConvs.map((c) => (
+              <div
+                key={c.id}
+                onClick={() => selectConv(c)}
+                className={`p-2.5 rounded-lg border cursor-pointer transition group ${
+                  activeConv?.id === c.id ? "border-foreground/30 bg-muted" : "border-transparent hover:bg-muted/60"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium truncate">{c.title}</div>
+                    <div className="text-[10px] text-muted-foreground mt-0.5 flex items-center gap-1.5">
+                      <span className="font-mono">{c.agent_key}</span> · {c.message_count ?? 0} msgs
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      deleteConversation(c.id);
+                    }}
+                    className="opacity-0 group-hover:opacity-100 text-muted-foreground hover:text-destructive p-0.5"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+
+      {/* Right Chat Thread */}
+      <div className="lg:col-span-3 card flex flex-col overflow-hidden">
+        <div className="px-4 py-3 border-b border-border flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs">
+            <Bot className="w-4 h-4 text-muted-foreground" />
+            <span className="font-semibold">{activeConv?.title || "Jobtex-Finder Multi-Agent Chat"}</span>
+            {activeConv && <Badge variant="secondary" className="font-mono text-[10px]">{activeConv.agent_key}</Badge>}
+          </div>
+          <span className="text-[11px] text-muted-foreground">Live workspace-grounded replies</span>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center text-muted-foreground gap-2">
+              <MessageSquare className="w-8 h-8 opacity-40" />
+              <div className="text-sm font-medium text-foreground">Chat with any Jobtex-Finder Agent</div>
+              <p className="text-xs max-w-md">
+                Ask Main Brain to audit pending applications, request strategy pivots from Adaptive Planner, or collaborate with custom and auto-spawned specialist workers.
+              </p>
+            </div>
+          ) : (
+            messages.map((m) => {
+              const isUser = m.role === "user";
+              return (
+                <div key={m.id} className={`flex flex-col ${isUser ? "items-end" : "items-start"} gap-1`}>
+                  <div
+                    className={`max-w-[82%] rounded-xl px-3.5 py-2.5 text-sm whitespace-pre-wrap ${
+                      isUser ? "bg-primary text-primary-foreground" : "bg-muted text-foreground border border-border"
+                    }`}
+                  >
+                    {m.content}
+                  </div>
+                  <div className="text-[10px] text-muted-foreground px-1 flex items-center gap-2">
+                    <span>{isUser ? "Operator" : m.agent_key}</span>
+                    {m.model_used && <span className="font-mono">· {m.model_used}</span>}
+                    <span>· {formatDateTime(m.created_at)}</span>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <form onSubmit={sendMessage} className="p-3 border-t border-border flex gap-2">
+          <Input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Type a directive or question (Enter to send)…"
+            disabled={sending}
+          />
+          <Button type="submit" disabled={sending || !draft.trim()}>
+            <Send className="w-4 h-4" />
+          </Button>
+        </form>
+      </div>
+    </div>
+  );
+}

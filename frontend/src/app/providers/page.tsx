@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import { CheckCircle2, Cpu, FileCode2, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { TokenUsagePanel } from "@/components/TokenUsagePanel";
 import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 
 const ROLES = [
@@ -125,7 +126,8 @@ export default function ProvidersPage() {
 
       <Tabs defaultValue="providers" className="space-y-4">
         <TabsList>
-          <TabsTrigger value="providers">Providers & Role Routing ({providers.length})</TabsTrigger>
+          <TabsTrigger value="providers">Providers &amp; Role Routing ({providers.length})</TabsTrigger>
+          <TabsTrigger value="analytics">Token Usage &amp; Cost Analytics</TabsTrigger>
           <TabsTrigger value="records">LLM Call Records ({records.length})</TabsTrigger>
         </TabsList>
 
@@ -217,6 +219,10 @@ export default function ProvidersPage() {
               </div>
             </div>
           </div>
+        </TabsContent>
+
+        <TabsContent value="analytics">
+          <TokenUsagePanel />
         </TabsContent>
 
         <TabsContent value="records" className="space-y-3">

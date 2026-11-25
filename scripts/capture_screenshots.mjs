@@ -40,6 +40,7 @@ async function run() {
 
   const views = [
     { path: "/", file: "overview.png" },
+    { path: "/chat", file: "chat.png" },
     { path: "/agents", file: "agents-studio.png" },
     { path: "/tasks", file: "tasks.png" },
     { path: "/candidate", file: "candidate-linkedin.png" },
@@ -48,33 +49,24 @@ async function run() {
     { path: "/graph", file: "graph-explorer.png" },
     { path: "/portals", file: "portals.png" },
     { path: "/providers", file: "providers.png" },
+    { path: "/llm-records", file: "llm-records.png" },
     { path: "/skills", file: "skills-mcp.png" },
+    { path: "/tools", file: "tools.png" },
+    { path: "/guardrails", file: "guardrails.png" },
+    { path: "/executions", file: "executions.png" },
     { path: "/activity", file: "live-activity.png" },
     { path: "/settings", file: "settings.png" },
   ];
 
   for (const v of views) {
     await page.goto(`${BASE}${v.path}`, { waitUntil: "networkidle" });
-    await page.waitForTimeout(1200);
+    await page.waitForTimeout(1100);
     if (v.path === "/tasks") {
-      // Select the first task card so Planner Todo, Per-Intent Steering, and /btw Side Questions render
+      // Select the first task card so Planner Todo, Adaptive Approaches, Per-Intent Steering, and /btw render
       const card = page.locator('div.card.cursor-pointer').first();
       if ((await card.count()) > 0) {
         await card.click();
         await page.waitForTimeout(900);
-      }
-    }
-    if (v.path === "/agents") {
-      // Switch to Interactive @shadcn/helpers/ai-sdk Trace & Approval tab and stream the approval gate!
-      const tab = page.locator('button:has-text("Interactive AI SDK Trace")').first();
-      if ((await tab.count()) > 0) {
-        await tab.click();
-        await page.waitForTimeout(400);
-        const nextBtn = page.locator('button:has-text("Stream Next Agent Turn")').first();
-        if ((await nextBtn.count()) > 0 && (await nextBtn.isEnabled())) {
-          await nextBtn.click();
-          await page.waitForTimeout(2500);
-        }
       }
     }
     await page.screenshot({ path: path.join(OUT_DIR, v.file), fullPage: false });

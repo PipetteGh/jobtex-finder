@@ -89,15 +89,17 @@ type ChatRequest struct {
 
 // ChatResponse returns completion output plus exact token/cost metadata.
 type ChatResponse struct {
-	Content      string  `json:"content"`
-	ProviderID   string  `json:"provider_id"`
-	ProviderName string  `json:"provider_name"`
-	ProviderType string  `json:"provider_type"`
-	Model        string  `json:"model"`
-	TokensIn     int64   `json:"tokens_in"`
-	TokensOut    int64   `json:"tokens_out"`
-	CostUSD      float64 `json:"cost_usd"`
-	LatencyMS    int     `json:"latency_ms"`
+	Content          string  `json:"content"`
+	ProviderID       string  `json:"provider_id"`
+	ProviderName     string  `json:"provider_name"`
+	ProviderType     string  `json:"provider_type"`
+	Model            string  `json:"model"`
+	TokensIn         int64   `json:"tokens_in"`
+	TokensOut        int64   `json:"tokens_out"`
+	CacheReadTokens  int64   `json:"cache_read_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	CostUSD          float64 `json:"cost_usd"`
+	LatencyMS        int     `json:"latency_ms"`
 }
 
 // Client is implemented by every LLM provider adapter (including custom plugins).
@@ -112,10 +114,91 @@ type PluginFactory func() Client
 
 // UsageSummary aggregates token consumption and estimated API spend.
 type UsageSummary struct {
-	TotalRequests int64            `json:"total_requests"`
-	TotalTokensIn int64            `json:"total_tokens_in"`
-	TotalTokensOut int64           `json:"total_tokens_out"`
-	TotalCostUSD  float64          `json:"total_cost_usd"`
-	ByProvider    map[string]int64 `json:"by_provider"`
-	CostByRole    map[string]float64 `json:"cost_by_role"`
+	TotalRequests   int64              `json:"total_requests"`
+	TotalTokensIn   int64              `json:"total_tokens_in"`
+	TotalTokensOut  int64              `json:"total_tokens_out"`
+	TotalCacheRead  int64              `json:"total_cache_read"`
+	TotalCacheWrite int64              `json:"total_cache_write"`
+	TotalCostUSD    float64            `json:"total_cost_usd"`
+	ByProvider      map[string]int64   `json:"by_provider"`
+	CostByRole      map[string]float64 `json:"cost_by_role"`
+}
+
+// TokenUsageTotals holds rollup token & cost totals over a query window.
+type TokenUsageTotals struct {
+	Calls            int64   `json:"calls"`
+	Tasks            int64   `json:"tasks"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	CacheReadTokens  int64   `json:"cache_read_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	CostUSD          float64 `json:"cost_usd"`
+}
+
+// ProviderTokenUsage breaks down token usage by configured LLM provider profile.
+type ProviderTokenUsage struct {
+	ProviderName     string  `json:"provider_name"`
+	Calls            int64   `json:"calls"`
+	Tasks            int64   `json:"tasks"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	CacheReadTokens  int64   `json:"cache_read_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	CostUSD          float64 `json:"cost_usd"`
+}
+
+// ModelTokenUsage breaks down token usage by provider & model ID.
+type ModelTokenUsage struct {
+	ProviderName     string  `json:"provider_name"`
+	ModelID          string  `json:"model_id"`
+	Calls            int64   `json:"calls"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	CacheReadTokens  int64   `json:"cache_read_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	CostUSD          float64 `json:"cost_usd"`
+}
+
+// RoleTokenUsage breaks down token usage by autonomous agent role.
+type RoleTokenUsage struct {
+	AgentRole       string  `json:"agent_role"`
+	Calls           int64   `json:"calls"`
+	InputTokens     int64   `json:"input_tokens"`
+	OutputTokens    int64   `json:"output_tokens"`
+	CacheReadTokens int64   `json:"cache_read_tokens"`
+	CostUSD         float64 `json:"cost_usd"`
+}
+
+// TaskTokenUsage breaks down token usage by autonomous job-search task.
+type TaskTokenUsage struct {
+	TaskID          string  `json:"task_id"`
+	TaskName        string  `json:"task_name"`
+	Calls           int64   `json:"calls"`
+	InputTokens     int64   `json:"input_tokens"`
+	OutputTokens    int64   `json:"output_tokens"`
+	CacheReadTokens int64   `json:"cache_read_tokens"`
+	CostUSD         float64 `json:"cost_usd"`
+}
+
+// DailyTokenBucket stores daily per-provider token totals for interactive time-series charts.
+type DailyTokenBucket struct {
+	Date             string  `json:"date"`
+	ProviderName     string  `json:"provider_name"`
+	Calls            int64   `json:"calls"`
+	InputTokens      int64   `json:"input_tokens"`
+	OutputTokens     int64   `json:"output_tokens"`
+	CacheReadTokens  int64   `json:"cache_read_tokens"`
+	CacheWriteTokens int64   `json:"cache_write_tokens"`
+	CostUSD          float64 `json:"cost_usd"`
+}
+
+// TokenUsageAnalytics is the full ARTEX-parity analytics payload served at GET /api/llm/usage/analytics.
+type TokenUsageAnalytics struct {
+	Days       int                  `json:"days"`
+	Totals     TokenUsageTotals     `json:"totals"`
+	ByProvider []ProviderTokenUsage `json:"by_provider"`
+	ByModel    []ModelTokenUsage    `json:"by_model"`
+	ByRole     []RoleTokenUsage     `json:"by_role"`
+	ByTask     []TaskTokenUsage     `json:"by_task"`
+	Daily      []DailyTokenBucket   `json:"daily"`
 }

@@ -3,7 +3,12 @@
 import React, { useEffect, useState } from "react";
 import { Bell, Database, Gauge, Shield, Terminal, Users } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { MessageScroller } from "@/components/ui/message-scroller";
+import {
+  MessageScroller,
+  MessageScrollerContent,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller";
 import { apiFetch, formatDateTime, logStreamURL, statusColor } from "@/lib/api";
 
 const EGRESS_PROFILES = [
@@ -206,20 +211,28 @@ export default function SettingsPage() {
             {logConnected ? "SSE Connected" : "Reconnecting…"}
           </span>
         </div>
-        <MessageScroller className="h-52 rounded-lg bg-slate-950 text-slate-200 p-3 font-mono text-[11px] space-y-1">
-          {logs.length === 0 ? (
-            <div className="text-slate-400">Awaiting backend log lines…</div>
-          ) : (
-            logs.map((entry) => (
-              <div key={entry.seq} className="leading-relaxed break-all">
-                <span className="text-slate-500 mr-2">{entry.timestamp?.slice(11, 19)}</span>
-                <span className={entry.level === "error" ? "text-rose-400" : entry.level === "warn" ? "text-amber-400" : "text-teal-300"}>
-                  {entry.message}
-                </span>
-              </div>
-            ))
-          )}
-        </MessageScroller>
+        <div className="h-52 rounded-lg bg-slate-950 text-slate-200 p-3 font-mono text-[11px] overflow-hidden">
+          <MessageScrollerProvider>
+            <MessageScroller className="h-full">
+              <MessageScrollerViewport className="h-full">
+                <MessageScrollerContent className="gap-1">
+                  {logs.length === 0 ? (
+                    <div className="text-slate-400">Awaiting backend log lines…</div>
+                  ) : (
+                    logs.map((entry) => (
+                      <div key={entry.seq} className="leading-relaxed break-all">
+                        <span className="text-slate-500 mr-2">{entry.timestamp?.slice(11, 19)}</span>
+                        <span className={entry.level === "error" ? "text-rose-400" : entry.level === "warn" ? "text-amber-400" : "text-teal-300"}>
+                          {entry.line || entry.message}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </MessageScrollerContent>
+              </MessageScrollerViewport>
+            </MessageScroller>
+          </MessageScrollerProvider>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

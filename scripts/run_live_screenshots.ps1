@@ -29,7 +29,7 @@ try {
   $env:JOBTEX_KEY_DIR = "$demoDir\keys"
   $env:JOBTEX_SKILL_DIR = "$root\skills"
   $env:JOBTEX_BROWSER_SERVICE_URL = "http://127.0.0.1:9388"
-  $env:JOBTEX_ALLOW_PRIVATE_ENDPOINTS = "127.0.0.1:9388,localhost:9388,127.0.0.1:11434"
+  $env:JOBTEX_ALLOW_PRIVATE_ENDPOINTS = "127.0.0.1:9388,localhost:9388,127.0.0.1:11434,localhost:11434"
   $env:JOBTEX_ADMIN_EMAIL = "admin@jobtex.local"
   $env:JOBTEX_ADMIN_PASSWORD = "AdminPass!2026"
   $pBack = Start-Process -FilePath "$root\backend\jobtex.exe" -WorkingDirectory "$root\backend" -PassThru -WindowStyle Hidden
@@ -140,8 +140,11 @@ try {
     Start-Sleep -Seconds 5
   }
 
-  # Ask a live /btw Side Question against the running task snapshot so the Tasks screenshot displays it
+  # Ask a live /btw Side Question + create a live Chat conversation + spawn an Adaptive Specialist Worker so Light-Mode screenshots showcase all features!
   Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9387/api/tasks/$($task.id)/side-questions" -Headers $hdr -ContentType "application/json" -Body '{"question":"Summarize submitted vs pending applications and top matched roles so far."}' | Out-Null
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9387/api/tasks/$($task.id)/spawn-worker" -Headers $hdr -ContentType "application/json" -Body '{"name":"Adaptive DACH Synonym Scout","strategy":"keyword_synonym_expansion","instruction":"Expand adjacent security role titles across DACH portals."}' | Out-Null
+  $conv = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9387/api/chat/conversations" -Headers $hdr -ContentType "application/json" -Body '{"title":"DACH Cybersecurity Strategy Review","agent_key":"main_brain"}'
+  Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:9387/api/chat/conversations/$($conv.id)/messages" -Headers $hdr -ContentType "application/json" -Body '{"content":"Summarize our discovered vacancies, verified application receipts, and next adaptive strategy."}' | Out-Null
 
   # Capture genuine Playwright UI screenshots across all views!
   $env:JOBTEX_BASE_URL = "http://127.0.0.1:9387"

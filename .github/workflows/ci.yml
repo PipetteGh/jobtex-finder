@@ -1,0 +1,63 @@
+name: CI Build & Test
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  backend:
+    name: Go Backend (vet, build & test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: backend/go.sum
+      - name: Vet & Build
+        run: |
+          go vet ./...
+          go build ./cmd/jobtex
+      - name: Unit & Integration Tests
+        run: go test -p 1 -count=1 ./internal/auth ./internal/candidate ./internal/egress ./internal/llm ./internal/matching ./internal/portals ./internal/security ./internal/skills
+
+  browser-service:
+    name: Playwright Browser Service
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: browser-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install, Build & Test
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+          npm test
+
+  frontend:
+    name: Next.js 15 Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install, Typecheck, Build & Test
+        run: |
+          npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build
+          npm test

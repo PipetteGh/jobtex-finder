@@ -1,0 +1,118 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-jobtex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-jobtex}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jobtex} -d ${POSTGRES_DB:-jobtex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+    networks:
+      - jobtex_net
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-jobtex_redis_pass}"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:-jobtex_redis_pass}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    networks:
+      - jobtex_net
+
+  browser-service:
+    image: ghcr.io/pipettegh/jobtex-finder-browser:${JOBTEX_IMAGE_TAG:-latest}
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      BROWSER_BIND_ADDR: "0.0.0.0"
+      BROWSER_PORT: "9388"
+      BROWSER_HEADLESS: ${BROWSER_HEADLESS:-true}
+      JOBTEX_DATA_DIR: /app/data
+      JOBTEX_BROWSER_SERVICE_TOKEN: ${JOBTEX_BROWSER_SERVICE_TOKEN:-}
+      BROWSER_ALLOW_PRIVATE_HOSTS: ${BROWSER_ALLOW_PRIVATE_HOSTS:-127.0.0.1:9388,localhost:9388,browser-service:9388}
+    volumes:
+      - jobtex_data:/app/data
+    restart: unless-stopped
+    networks:
+      - jobtex_net
+
+  frontend:
+    image: ghcr.io/pipettegh/jobtex-finder-frontend:${JOBTEX_IMAGE_TAG:-latest}
+    security_opt:
+      - "no-new-privileges:true"
+    environment:
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      JOBTEX_API_INTERNAL_URL: http://backend:9387
+    restart: unless-stopped
+    networks:
+      - jobtex_net
+
+  backend:
+    image: ghcr.io/pipettegh/jobtex-finder:${JOBTEX_IMAGE_TAG:-latest}
+    security_opt:
+      - "no-new-privileges:true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      browser-service:
+        condition: service_healthy
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      JOBTEX_LISTEN_ADDR: "0.0.0.0:9387"
+      JOBTEX_PUBLIC_URL: ${JOBTEX_PUBLIC_URL:-http://localhost:9387}
+      JOBTEX_FRONTEND_PROXY_URL: http://frontend:3000
+      JOBTEX_PG_HOST: postgres
+      JOBTEX_PG_PORT: "5432"
+      JOBTEX_PG_USER: ${POSTGRES_USER:-jobtex}
+      JOBTEX_PG_PASSWORD: ${POSTGRES_PASSWORD:?Please set POSTGRES_PASSWORD in .env}
+      JOBTEX_PG_DBNAME: ${POSTGRES_DB:-jobtex}
+      JOBTEX_PG_SSLMODE: disable
+      JOBTEX_REDIS_URL: "redis://:${REDIS_PASSWORD:-jobtex_redis_pass}@redis:6379/0"
+      JOBTEX_BROWSER_SERVICE_URL: http://browser-service:9388
+      JOBTEX_BROWSER_SERVICE_TOKEN: ${JOBTEX_BROWSER_SERVICE_TOKEN:-}
+      JOBTEX_DATA_DIR: /app/data
+      JOBTEX_KEY_DIR: /app/keys
+      JOBTEX_SKILL_DIR: /app/skills
+      JOBTEX_SECRET_KEY: ${JOBTEX_SECRET_KEY:-}
+      JOBTEX_ALLOW_PRIVATE_ENDPOINTS: ${JOBTEX_ALLOW_PRIVATE_ENDPOINTS:-host.docker.internal:11434,127.0.0.1:11434,localhost:11434,browser-service:9388}
+      JOBTEX_UNTRUSTED_BOUNDARY: ${JOBTEX_UNTRUSTED_BOUNDARY:-true}
+      JOBTEX_DEFAULT_WORKERS: ${JOBTEX_DEFAULT_WORKERS:-4}
+      JOBTEX_TASK_BUDGET_TOKENS: ${JOBTEX_TASK_BUDGET_TOKENS:-2000000}
+      JOBTEX_TASK_BUDGET_USD: ${JOBTEX_TASK_BUDGET_USD:-25.0}
+      JOBTEX_COOKIE_SECURE: ${JOBTEX_COOKIE_SECURE:-false}
+      JOBTEX_EGRESS_PROFILE: ${JOBTEX_EGRESS_PROFILE:-balanced}
+      JOBTEX_TRUSTED_PROXIES: ${JOBTEX_TRUSTED_PROXIES:-127.0.0.1,::1}
+      OLLAMA_HOST: ${OLLAMA_HOST:-http://host.docker.internal:11434}
+    ports:
+      - "${JOBTEX_BIND_ADDR:-127.0.0.1}:${JOBTEX_PORT:-9387}:9387"
+    volumes:
+      - jobtex_data:/app/data
+      - ./keys:/app/keys
+    restart: unless-stopped
+    networks:
+      - jobtex_net
+
+volumes:
+  pgdata:
+  redisdata:
+  jobtex_data:
+
+networks:
+  jobtex_net:
+    driver: bridge

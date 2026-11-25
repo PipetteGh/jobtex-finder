@@ -367,6 +367,10 @@ func TestFull20StepEndToEndAcceptanceAndRestartRecovery(t *testing.T) {
 	if code != 200 || llmRecs["records"] == nil {
 		t.Fatalf("Expected /api/llm/records response, got %d %+v", code, llmRecs)
 	}
+	code, tokAnalytics := reqJSON("GET", "/api/llm/usage/analytics?days=30", jwtTok, nil)
+	if code != 200 || tokAnalytics["totals"] == nil || tokAnalytics["daily"] == nil || tokAnalytics["by_provider"] == nil {
+		t.Fatalf("Expected /api/llm/usage/analytics response, got %d %+v", code, tokAnalytics)
+	}
 	code, logRes := reqJSON("GET", "/api/logs", jwtTok, nil)
 	if code != 200 || logRes["logs"] == nil {
 		t.Fatalf("Expected /api/logs response, got %d %+v", code, logRes)
@@ -383,6 +387,75 @@ func TestFull20StepEndToEndAcceptanceAndRestartRecovery(t *testing.T) {
 		if !strings.Contains(string(expBody), "APP-2026-") {
 			t.Fatalf("Report export (%s) missing verified employer reference APP-2026-: %s", fmtName, string(expBody))
 		}
+	}
+
+	// Verify ARTEX Full-Parity APIs: Custom Agent Creator, Adaptive Auto-Worker Spawn, Multi-Chat, Executions, Tools, Guardrails & Workspace
+	code, agDefs := reqJSON("GET", "/api/agent-definitions", jwtTok, nil)
+	if code != 200 || len(agDefs["agents"].([]any)) < 11 {
+		t.Fatalf("Expected >=11 seeded agent definitions, got %d %+v", code, agDefs)
+	}
+	code, customAg := reqJSON("POST", "/api/agent-definitions", jwtTok, map[string]any{
+		"agent_key":     "dach_visa_scout",
+		"name":          "DACH Visa Specialist",
+		"description":   "Finds English-speaking DACH roles sponsoring EU Blue Cards.",
+		"allowed_tools": []string{"discover_portal", "vacancy_match_score"},
+	})
+	if code != 201 || customAg["agent_key"] != "dach_visa_scout" {
+		t.Fatalf("Create custom agent failed: %d %+v", code, customAg)
+	}
+	// Create a task with target=5 against a 3-job mock portal so the Adaptive Planner Hard-Floor Loop MUST auto-create a specialist worker & pivot strategies!
+	code, adaptTaskRes := reqJSON("POST", "/api/tasks", jwtTok, map[string]any{
+		"name":                "Adaptive Strategy Pivot Test",
+		"instruction":         "Visit " + browserURL + "/mock-employer and find 5 Security Architect roles.",
+		"custom_urls":         []string{browserURL + "/mock-employer"},
+		"selected_portals":    []string{},
+		"min_match_threshold": 82,
+		"target_applications": 5,
+		"worker_concurrency":  2,
+		"submission_policy":   "prepare_only",
+		"auto_start":          true,
+	})
+	if code != 201 {
+		t.Fatalf("Create adaptive test task failed: %d %+v", code, adaptTaskRes)
+	}
+	adaptTaskID := adaptTaskRes["id"].(string)
+	pivotedOK := false
+	pivotDeadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(pivotDeadline) {
+		_, apRes := reqJSON("GET", "/api/tasks/"+adaptTaskID+"/approaches", jwtTok, nil)
+		if list, ok := apRes["approaches"].([]any); ok && len(list) >= 2 {
+			pivotedOK = true
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if !pivotedOK {
+		_, apRes := reqJSON("GET", "/api/tasks/"+adaptTaskID+"/approaches", jwtTok, nil)
+		t.Fatalf("Expected Adaptive Planner Hard-Floor Loop to auto-spawn worker & record >=2 approaches, got %+v", apRes)
+	}
+	_, _ = reqJSON("POST", "/api/tasks/"+adaptTaskID+"/cancel", jwtTok, nil)
+
+	// Verify Multi-Conversation Chat, Executions Ledger, Tools, Guardrails, Workspace Files
+	code, convRes := reqJSON("POST", "/api/chat/conversations", jwtTok, map[string]any{"title": "Strategy Review", "agent_key": "dach_visa_scout"})
+	if code != 201 {
+		t.Fatalf("Create chat conversation failed: %d %+v", code, convRes)
+	}
+	convID := convRes["id"].(string)
+	code, msgRes := reqJSON("POST", "/api/chat/conversations/"+convID+"/messages", jwtTok, map[string]any{"content": "Summarize workspace progress."})
+	if code != 201 || !strings.Contains(msgRes["content"].(string), "vacancies") {
+		t.Fatalf("Chat message failed: %d %+v", code, msgRes)
+	}
+	if c, ex := reqJSON("GET", "/api/executions", jwtTok, nil); c != 200 || len(ex["executions"].([]any)) == 0 {
+		t.Fatalf("Expected populated /api/executions ledger, got %d %+v", c, ex)
+	}
+	if c, tl := reqJSON("GET", "/api/tools", jwtTok, nil); c != 200 || len(tl["tools"].([]any)) < 14 {
+		t.Fatalf("Expected >=14 seeded tools in /api/tools, got %d %+v", c, tl)
+	}
+	if c, gr := reqJSON("GET", "/api/guardrails", jwtTok, nil); c != 200 || len(gr["rules"].([]any)) < 6 {
+		t.Fatalf("Expected >=6 seeded guardrail rules in /api/guardrails, got %d %+v", c, gr)
+	}
+	if c, ws := reqJSON("GET", "/api/workspace/files", jwtTok, nil); c != 200 || len(ws["files"].([]any)) == 0 {
+		t.Fatalf("Expected real artifacts in /api/workspace/files, got %d %+v", c, ws)
 	}
 
 	// STEP 20: Simulate Backend Restart & Verify Task Persistence + Interrupted Task Recovery!

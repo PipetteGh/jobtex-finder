@@ -333,8 +333,10 @@ func (c *anthropicClient) Complete(ctx context.Context, cfg ProviderConfig, req 
 			Text string `json:"text"`
 		} `json:"content"`
 		Usage struct {
-			InputTokens  int64 `json:"input_tokens"`
-			OutputTokens int64 `json:"output_tokens"`
+			InputTokens              int64 `json:"input_tokens"`
+			OutputTokens             int64 `json:"output_tokens"`
+			CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+			CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
@@ -346,17 +348,20 @@ func (c *anthropicClient) Complete(ctx context.Context, cfg ProviderConfig, req 
 			out.WriteString(b.Text)
 		}
 	}
+	totalInput := parsed.Usage.InputTokens + parsed.Usage.CacheReadInputTokens + parsed.Usage.CacheCreationInputTokens
 	cost := estimateCost(cfg.ProviderType, model, parsed.Usage.InputTokens, parsed.Usage.OutputTokens)
 	return &ChatResponse{
-		Content:      out.String(),
-		ProviderID:   cfg.ID,
-		ProviderName: cfg.Name,
-		ProviderType: cfg.ProviderType,
-		Model:        model,
-		TokensIn:     parsed.Usage.InputTokens,
-		TokensOut:    parsed.Usage.OutputTokens,
-		CostUSD:      cost,
-		LatencyMS:    int(time.Since(start).Milliseconds()),
+		Content:          out.String(),
+		ProviderID:       cfg.ID,
+		ProviderName:     cfg.Name,
+		ProviderType:     cfg.ProviderType,
+		Model:            model,
+		TokensIn:         totalInput,
+		TokensOut:        parsed.Usage.OutputTokens,
+		CacheReadTokens:  parsed.Usage.CacheReadInputTokens,
+		CacheWriteTokens: parsed.Usage.CacheCreationInputTokens,
+		CostUSD:          cost,
+		LatencyMS:        int(time.Since(start).Milliseconds()),
 	}, nil
 }
 
@@ -489,8 +494,12 @@ func (c *openAIClient) Complete(ctx context.Context, cfg ProviderConfig, req Cha
 			} `json:"message"`
 		} `json:"choices"`
 		Usage struct {
-			PromptTokens     int64 `json:"prompt_tokens"`
-			CompletionTokens int64 `json:"completion_tokens"`
+			PromptTokens        int64 `json:"prompt_tokens"`
+			CompletionTokens    int64 `json:"completion_tokens"`
+			PromptCacheHit      int64 `json:"prompt_cache_hit_tokens"`
+			PromptTokensDetails struct {
+				CachedTokens int64 `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
 		} `json:"usage"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
@@ -499,17 +508,22 @@ func (c *openAIClient) Complete(ctx context.Context, cfg ProviderConfig, req Cha
 	if len(parsed.Choices) == 0 {
 		return nil, fmt.Errorf("%s returned empty choices", cfg.ProviderType)
 	}
+	cached := parsed.Usage.PromptTokensDetails.CachedTokens
+	if cached == 0 && parsed.Usage.PromptCacheHit > 0 {
+		cached = parsed.Usage.PromptCacheHit
+	}
 	cost := estimateCost(cfg.ProviderType, model, parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens)
 	return &ChatResponse{
-		Content:      parsed.Choices[0].Message.Content,
-		ProviderID:   cfg.ID,
-		ProviderName: cfg.Name,
-		ProviderType: cfg.ProviderType,
-		Model:        model,
-		TokensIn:     parsed.Usage.PromptTokens,
-		TokensOut:    parsed.Usage.CompletionTokens,
-		CostUSD:      cost,
-		LatencyMS:    int(time.Since(start).Milliseconds()),
+		Content:         parsed.Choices[0].Message.Content,
+		ProviderID:      cfg.ID,
+		ProviderName:    cfg.Name,
+		ProviderType:    cfg.ProviderType,
+		Model:           model,
+		TokensIn:        parsed.Usage.PromptTokens,
+		TokensOut:       parsed.Usage.CompletionTokens,
+		CacheReadTokens: cached,
+		CostUSD:         cost,
+		LatencyMS:       int(time.Since(start).Milliseconds()),
 	}, nil
 }
 
@@ -647,8 +661,9 @@ func (c *geminiClient) Complete(ctx context.Context, cfg ProviderConfig, req Cha
 			} `json:"content"`
 		} `json:"candidates"`
 		UsageMetadata struct {
-			PromptTokenCount     int64 `json:"promptTokenCount"`
-			CandidatesTokenCount int64 `json:"candidatesTokenCount"`
+			PromptTokenCount        int64 `json:"promptTokenCount"`
+			CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
+			CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
 		} `json:"usageMetadata"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
@@ -663,15 +678,16 @@ func (c *geminiClient) Complete(ctx context.Context, cfg ProviderConfig, req Cha
 	}
 	cost := estimateCost(cfg.ProviderType, model, parsed.UsageMetadata.PromptTokenCount, parsed.UsageMetadata.CandidatesTokenCount)
 	return &ChatResponse{
-		Content:      out.String(),
-		ProviderID:   cfg.ID,
-		ProviderName: cfg.Name,
-		ProviderType: cfg.ProviderType,
-		Model:        model,
-		TokensIn:     parsed.UsageMetadata.PromptTokenCount,
-		TokensOut:    parsed.UsageMetadata.CandidatesTokenCount,
-		CostUSD:      cost,
-		LatencyMS:    int(time.Since(start).Milliseconds()),
+		Content:         out.String(),
+		ProviderID:      cfg.ID,
+		ProviderName:    cfg.Name,
+		ProviderType:    cfg.ProviderType,
+		Model:           model,
+		TokensIn:        parsed.UsageMetadata.PromptTokenCount,
+		TokensOut:       parsed.UsageMetadata.CandidatesTokenCount,
+		CacheReadTokens: parsed.UsageMetadata.CachedContentTokenCount,
+		CostUSD:         cost,
+		LatencyMS:       int(time.Since(start).Milliseconds()),
 	}, nil
 }
 
