@@ -24,6 +24,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Message, MessageContent } from "@/components/ui/message";
 import { CardGridSkeleton, SmartPreloader } from "@/components/Skeletons";
+import TaskWorkspace from "@/components/TaskWorkspace";
 import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 
@@ -32,6 +33,7 @@ export default function TasksPage() {
   const [taskTab, setTaskTab] = useState<"current" | "archived">("current");
   const [templates, setTemplates] = useState<any[]>([]);
   const [selected, setSelected] = useState<any>(null);
+  const [workspaceTaskId, setWorkspaceTaskId] = useState<string | null>(null);
   const [approaches, setApproaches] = useState<any[]>([]);
   const [sideQuestions, setSideQuestions] = useState<any[]>([]);
   const [btwInput, setBtwInput] = useState("");
@@ -260,6 +262,16 @@ export default function TasksPage() {
     setSideQuestions([]);
   };
 
+  if (workspaceTaskId) {
+    return (
+      <TaskWorkspace
+        taskId={workspaceTaskId}
+        onBack={() => setWorkspaceTaskId(null)}
+        onTaskAction={taskAction}
+      />
+    );
+  }
+
   return (
     <div className="space-y-6">
       <SmartPreloader open={creatingTask} title="Decomposing Goal & Launching Workers…" subtitle="Goal Agent is structuring your search targets via LLM and spawning worker lanes" />
@@ -418,7 +430,7 @@ export default function TasksPage() {
             tasks
               .filter((t) => (taskTab === "archived" ? !!t.archived : !t.archived))
               .map((t) => (
-              <div key={t.id} onClick={() => inspectTask(t.id)} className={`card p-4 cursor-pointer transition hover:border-teal-500/60 ${selected?.task?.id === t.id ? "border-teal-500" : ""}`}>
+              <div key={t.id} onClick={() => setWorkspaceTaskId(t.id)} className={`card p-4 cursor-pointer transition hover:border-teal-500/60 ${selected?.task?.id === t.id ? "border-teal-500" : ""}`}>
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
