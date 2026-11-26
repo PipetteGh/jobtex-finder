@@ -27,7 +27,7 @@ func NewClient(baseURL, token string, store *db.Store) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   token,
-		http:    &http.Client{Timeout: 90 * time.Second},
+		http:    &http.Client{Timeout: 150 * time.Second},
 		store:   store,
 	}
 }

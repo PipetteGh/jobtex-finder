@@ -875,7 +875,9 @@ export class BrowserEngine {
               val = f.notice_period || "Immediately";
             } else if (/work permit|arbeitserlaubnis|visa|authorization|sponsorship/i.test(cand.label)) {
               val = f.work_authorization || "Require sponsorship / open to relocation";
-            } else if (/salutation|anrede|title|gender/i.test(cand.label)) {
+            } else if (/gender|self-identification|race|ethnicity|veteran|disability/i.test(cand.label)) {
+              val = "Decline to self-identify";
+            } else if (/salutation|anrede|title/i.test(cand.label)) {
               val = "Mr.";
             } else if (/salary|gehalt|lön|löneanspråk/i.test(cand.label)) {
               val = "Negotiable";

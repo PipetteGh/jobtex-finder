@@ -265,7 +265,9 @@ func (s *Server) handleApproveApplication(w http.ResponseWriter, r *http.Request
 	}
 	_ = decodeJSON(r, &body)
 	u := currentUser(r)
-	res, err := s.Engine.AuthorizeApplication(r.Context(), appID, u.ID, body.Note)
+	authCtx, cancelAuth := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancelAuth()
+	res, err := s.Engine.AuthorizeApplication(authCtx, appID, u.ID, body.Note)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
