@@ -861,6 +861,24 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	if err != nil {
 		return nil, nil, err
 	}
+
+	// Ironclad cross-task / cross-portal duplicate-application guard: never apply twice to the same job!
+	var prevSubmittedID string
+	_ = e.store.Pool.QueryRow(ctx, `
+		SELECT id FROM applications
+		WHERE candidate_id=$1 AND id<>$2 AND status='submitted'
+		  AND (
+			(NULLIF(TRIM($3),'') IS NOT NULL AND LOWER(TRIM(application_url)) = LOWER(TRIM($3)))
+			OR (LOWER(TRIM(employer_name)) = LOWER(TRIM($4)) AND LOWER(TRIM(position_title)) = LOWER(TRIM($5)))
+		  )
+		LIMIT 1
+	`, cid, appID, appURL, emp, pos).Scan(&prevSubmittedID)
+	if prevSubmittedID != "" {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='withdrawn', notes=$2, updated_at=NOW() WHERE id=$1`, appID, "Duplicate prevented: already submitted under application "+prevSubmittedID)
+		e.recordAppEvent(ctx, appID, "ready_for_review", "withdrawn", workerID, "Skipped duplicate submission — candidate already applied to "+pos+" @ "+emp)
+		return map[string]any{"summary": "Duplicate application prevented (already submitted)", "duplicate_of": prevSubmittedID}, nil, nil
+	}
+
 	prof, err := e.candSvc.GetFullProfileByID(ctx, cid)
 	if err != nil {
 		return nil, nil, err

@@ -357,7 +357,13 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 				JOIN job_matches jm ON jm.vacancy_id = v.id AND jm.candidate_id = $2
 				WHERE v.task_id = $1 AND jm.overall_score >= $3
 				  AND NOT EXISTS (
-					SELECT 1 FROM applications a WHERE a.candidate_id = $2 AND a.vacancy_id = v.id
+					SELECT 1 FROM applications a
+					WHERE a.candidate_id = $2
+					  AND (
+						a.vacancy_id = v.id
+						OR (NULLIF(TRIM(v.application_url),'') IS NOT NULL AND LOWER(TRIM(a.application_url)) = LOWER(TRIM(v.application_url)))
+						OR (LOWER(TRIM(a.employer_name)) = LOWER(TRIM(v.employer_name)) AND LOWER(TRIM(a.position_title)) = LOWER(TRIM(v.title)))
+					  )
 				  )
 				ORDER BY jm.overall_score DESC LIMIT $4
 			`, taskID, candID, minScore, remaining); err == nil {

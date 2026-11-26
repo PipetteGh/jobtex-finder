@@ -166,6 +166,29 @@ func (s *Server) handlePrepareApplication(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// Duplicate-application guard: if candidate already submitted to this exact job URL or (employer + title), do not re-apply!
+	var existingID, existingRef string
+	_ = s.Store.Pool.QueryRow(ctx, `
+		SELECT id, COALESCE(confirmation_ref,'') FROM applications
+		WHERE candidate_id=$1 AND status='submitted'
+		  AND (
+			vacancy_id=$2
+			OR (NULLIF(TRIM($3),'') IS NOT NULL AND LOWER(TRIM(application_url)) = LOWER(TRIM($3)))
+			OR (LOWER(TRIM(employer_name)) = LOWER(TRIM($4)) AND LOWER(TRIM(position_title)) = LOWER(TRIM($5)))
+		  )
+		LIMIT 1
+	`, cid, vacID, appURL, emp, title).Scan(&existingID, &existingRef)
+	if existingID != "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"application_id":   existingID,
+			"status":           "submitted",
+			"already_applied":  true,
+			"confirmation_ref": existingRef,
+			"message":          fmt.Sprintf("Already applied to %s at %s — skipped duplicate submission.", title, emp),
+		})
+		return
+	}
+
 	// Respect user's "Use my original uploaded CV file directly" setting, and bound LLM calls to 15s so the UI never hangs
 	var cv *candidate.CVVersionRecord
 	if prof, pErr := s.Candidate.GetFullProfileByID(ctx, cid); pErr == nil && prof.CustomSections.UseOriginalUploadedCV {
