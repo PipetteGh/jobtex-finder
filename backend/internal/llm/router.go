@@ -317,8 +317,36 @@ func (r *Router) ListRoleAssignments(ctx context.Context) ([]RoleAssignment, err
 	return out, rows.Err()
 }
 
+type taskMetaCtxKey struct{}
+
+type taskMeta struct {
+	TaskID   string
+	WorkerID string
+}
+
+// WithTaskMeta attaches task_id and worker_id to ctx so nested LLM calls (CV, Cover Letter, Goal, etc.)
+// automatically attribute token usage and spend to the originating task and worker.
+func WithTaskMeta(ctx context.Context, taskID, workerID string) context.Context {
+	return context.WithValue(ctx, taskMetaCtxKey{}, taskMeta{TaskID: taskID, WorkerID: workerID})
+}
+
+func taskMetaFromContext(ctx context.Context) taskMeta {
+	if v, ok := ctx.Value(taskMetaCtxKey{}).(taskMeta); ok {
+		return v
+	}
+	return taskMeta{}
+}
+
 // Complete routes an LLM request across role preferences, provider chains, rotation, and automatic failover.
 func (r *Router) Complete(ctx context.Context, req ChatRequest) (*ChatResponse, error) {
+	if meta := taskMetaFromContext(ctx); meta.TaskID != "" || meta.WorkerID != "" {
+		if req.TaskID == "" {
+			req.TaskID = meta.TaskID
+		}
+		if req.WorkerID == "" {
+			req.WorkerID = meta.WorkerID
+		}
+	}
 	candidates, modelOverride, err := r.resolveCandidateProviders(ctx, req)
 	if err != nil {
 		return nil, err

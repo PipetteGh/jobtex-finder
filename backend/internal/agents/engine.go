@@ -534,6 +534,7 @@ func (e *Engine) runWorkerLoop(ctx context.Context, r *taskRunner, workerID stri
 }
 
 func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimedIntent) (map[string]any, map[string]any, error) {
+	ctx = llm.WithTaskMeta(ctx, ci.TaskID, workerID)
 	strVal := func(k string) string { s, _ := ci.Payload[k].(string); return s }
 	strSlice := func(k string) []string {
 		var out []string

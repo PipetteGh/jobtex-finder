@@ -14,7 +14,17 @@ export function setStoredToken(token: string) {
   }
 }
 
-export async function apiFetch<T = any>(path: string, init?: RequestInit): Promise<T> {
+export async function apiFetch<T = any>(path: string, init?: RequestInit & { skipDeleteConfirm?: boolean }): Promise<T> {
+  if (
+    typeof window !== "undefined" &&
+    String(init?.method || "").toUpperCase() === "DELETE" &&
+    !init?.skipDeleteConfirm
+  ) {
+    const ok = window.confirm("Are you sure you want to permanently delete this item? This action cannot be undone.");
+    if (!ok) {
+      throw new Error("Deletion cancelled.");
+    }
+  }
   const token = getStoredToken();
   const headers = new Headers(init?.headers || {});
   if (token && !headers.has("Authorization")) {

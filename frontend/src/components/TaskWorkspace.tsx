@@ -278,10 +278,15 @@ export default function TaskWorkspace({ taskId, onBack, onTaskAction }: TaskWork
     return String(n);
   };
 
-  const totalIn = Number(llmStats?.summary?.input_tokens ?? task?.tokens_used ?? 0);
-  const totalCache = Number(llmStats?.summary?.cache_read_tokens ?? 0);
-  const totalOut = Number(llmStats?.summary?.output_tokens ?? 0);
-  const activeModel = llmStats?.by_model?.[0]?.model_name || "Ollama gemma4:12b";
+  const taskUsage = useMemo(() => {
+    const byTask: any[] = llmStats?.by_task || [];
+    return byTask.find((row) => row.task_id === taskId) || null;
+  }, [llmStats, taskId]);
+
+  const totalIn = Number(taskUsage?.input_tokens ?? llmStats?.totals?.input_tokens ?? task?.tokens_used ?? 0);
+  const totalCache = Number(taskUsage?.cache_read_tokens ?? llmStats?.totals?.cache_read_tokens ?? 0);
+  const totalOut = Number(taskUsage?.output_tokens ?? llmStats?.totals?.output_tokens ?? 0);
+  const activeModel = llmStats?.by_model?.[0]?.model_id || llmStats?.by_model?.[0]?.provider_name || "Ollama gemma4:12b";
 
   if (!task) {
     return (
@@ -342,7 +347,6 @@ export default function TaskWorkspace({ taskId, onBack, onTaskAction }: TaskWork
               className="h-8 px-2 text-rose-500"
               onClick={async () => {
                 await onTaskAction(task.id, "delete");
-                onBack();
               }}
               title="Delete task"
             >

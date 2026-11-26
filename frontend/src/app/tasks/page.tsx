@@ -204,6 +204,7 @@ export default function TasksPage() {
       if (action === "delete") {
         await apiFetch(`/api/tasks/${id}`, { method: "DELETE" });
         if (selected?.task?.id === id) setSelected(null);
+        if (workspaceTaskId === id) setWorkspaceTaskId(null);
       } else {
         await apiFetch(`/api/tasks/${id}/${action}`, { method: "POST" });
       }
