@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jobtex-finder/backend/internal/candidate"
 	"github.com/jobtex-finder/backend/internal/db"
@@ -47,7 +48,9 @@ func GenerateInterviewPrep(ctx context.Context, store *db.Store, router *llm.Rou
 			CompanyBrief        string   `json:"company_brief"`
 			GapMitigationNotes  []string `json:"gap_mitigation_notes"`
 		}
-		if _, err := router.CompleteJSON(ctx, llm.ChatRequest{
+		llmCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+		defer cancel()
+		if _, err := router.CompleteJSON(llmCtx, llm.ChatRequest{
 			AgentRole:    "interview_prep",
 			SystemPrompt: "Generate realistic technical and behavioral interview questions grounded in the job description. Return JSON: {technical_questions:[], behavioral_questions:[], company_brief:string, gap_mitigation_notes:[]}.",
 			Messages: []llm.ChatMessage{{
