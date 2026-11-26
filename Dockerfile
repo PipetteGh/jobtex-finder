@@ -15,7 +15,7 @@ LABEL org.opencontainers.image.title="Jobtex-Finder" \
       org.opencontainers.image.url="https://github.com/PipetteGh/jobtex-finder" \
       org.opencontainers.image.licenses="MIT"
 
-RUN apk add --no-cache ca-certificates tzdata curl && \
+RUN apk add --no-cache ca-certificates tzdata curl poppler-utils && \
     addgroup -S -g 10001 jobtex && \
     adduser -S -u 10001 -G jobtex jobtex
 WORKDIR /app

@@ -9,9 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/ledongthuc/pdf"
 
@@ -100,6 +103,24 @@ func ExtractTextFromFile(filename string, data []byte) (string, error) {
 }
 
 func extractPDFText(data []byte) (string, error) {
+	// Primary: use Poppler `pdftotext -layout -enc UTF-8` when available to preserve true multi-column visual reading order
+	if pdfToTextBin, lookErr := exec.LookPath("pdftotext"); lookErr == nil && pdfToTextBin != "" {
+		if tmp, err := os.CreateTemp("", "jobtex-pdf-*.pdf"); err == nil {
+			tmpPath := tmp.Name()
+			_, writeErr := tmp.Write(data)
+			_ = tmp.Close()
+			defer os.Remove(tmpPath)
+			if writeErr == nil {
+				tctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				out, runErr := exec.CommandContext(tctx, pdfToTextBin, "-layout", "-enc", "UTF-8", tmpPath, "-").Output()
+				cancel()
+				if runErr == nil && len(strings.TrimSpace(string(out))) > 40 {
+					return normalizeNewlines(string(out)), nil
+				}
+			}
+		}
+	}
+
 	r, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err == nil {
 		var sb strings.Builder

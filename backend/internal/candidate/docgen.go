@@ -33,12 +33,13 @@ type CustomSectionGroup struct {
 
 // CustomSections holds all optional toggleable CV sections and the user's custom CV section arrangement order.
 type CustomSections struct {
-	SectionOrder []string           `json:"section_order,omitempty"`
-	Projects     CustomSectionGroup `json:"projects"`
-	Leadership   CustomSectionGroup `json:"leadership"`
-	Volunteering CustomSectionGroup `json:"volunteering"`
-	Publications CustomSectionGroup `json:"publications"`
-	Awards       CustomSectionGroup `json:"awards"`
+	UseOriginalUploadedCV bool               `json:"use_original_uploaded_cv,omitempty"`
+	SectionOrder          []string           `json:"section_order,omitempty"`
+	Projects              CustomSectionGroup `json:"projects"`
+	Leadership            CustomSectionGroup `json:"leadership"`
+	Volunteering          CustomSectionGroup `json:"volunteering"`
+	Publications          CustomSectionGroup `json:"publications"`
+	Awards                CustomSectionGroup `json:"awards"`
 }
 
 // DefaultCVSectionOrder returns the canonical CV section rendering order.

@@ -698,10 +698,18 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 			lang = "de"
 		}
 
-		// 1. CV Intelligence Worker generates tailored CV strictly from verified profile
-		tailoredCV, err := e.candSvc.GenerateMasterCV(ctx, cid, title, lang, "executive_eu", &vid, title, desc)
-		if err != nil {
-			return nil, nil, err
+		// 1. CV Intelligence Worker: attach exact original uploaded CV if enabled, else generate tailored CV
+		var tailoredCV *candidate.CVVersionRecord
+		if prof, pErr := e.candSvc.GetFullProfileByID(ctx, cid); pErr == nil && prof.CustomSections.UseOriginalUploadedCV {
+			if orig, oErr := e.candSvc.GetOriginalUploadedCVVersion(ctx, cid); oErr == nil && orig != nil {
+				tailoredCV = orig
+			}
+		}
+		if tailoredCV == nil {
+			tailoredCV, err = e.candSvc.GenerateMasterCV(ctx, cid, title, lang, "executive_eu", &vid, title, desc)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		e.hub.Publish(ctx, ActivityEvent{
 			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "cv_intelligence", EventType: "cv_tailored", Severity: "success",

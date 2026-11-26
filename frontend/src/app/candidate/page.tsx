@@ -84,6 +84,7 @@ export default function CandidatePage() {
   const [city, setCity] = useState("");
   const [summary, setSummary] = useState("");
   const [cloudConsent, setCloudConsent] = useState(false);
+  const [useOriginalCV, setUseOriginalCV] = useState(false);
   const [education, setEducation] = useState<any[]>([]);
   const [dragEduIdx, setDragEduIdx] = useState<number | null>(null);
   const [dragOverEduIdx, setDragOverEduIdx] = useState<number | null>(null);
@@ -147,6 +148,7 @@ export default function CandidatePage() {
           publications: mapGroup(p.custom_sections?.publications),
           awards: mapGroup(p.custom_sections?.awards),
         });
+        setUseOriginalCV(Boolean(p.custom_sections?.use_original_uploaded_cv));
         if (Array.isArray(p.custom_sections?.section_order) && p.custom_sections.section_order.length > 0) {
           const merged = [
             ...p.custom_sections.section_order.filter((k: string) => DEFAULT_SECTION_ORDER.includes(k)),
@@ -233,6 +235,7 @@ export default function CandidatePage() {
             .filter(Boolean)
             .map((name) => ({ name, category: "technical", proficiency: "advanced" })),
           custom_sections: {
+            use_original_uploaded_cv: useOriginalCV,
             section_order: sectionOrder,
             ...Object.fromEntries(
               (Object.keys(customSections) as (keyof CustomSectionsState)[]).map((k) => [
@@ -434,6 +437,17 @@ export default function CandidatePage() {
             <button onClick={() => generateCV("en")} disabled={busy} className="btn-primary text-xs">Generate Master CV (EN · PDF+DOCX)</button>
             <button onClick={() => generateCV("de")} disabled={busy} className="btn-secondary text-xs">Generate Master CV (DE · PDF+DOCX)</button>
           </div>
+          <label className="flex items-start gap-2 pt-2 text-xs cursor-pointer text-[var(--fg-muted)]">
+            <input
+              type="checkbox"
+              checked={useOriginalCV}
+              onChange={(e) => setUseOriginalCV(e.target.checked)}
+              className="mt-0.5 accent-teal-500"
+            />
+            <span>
+              <strong className="text-[var(--fg)]">Use my original uploaded CV file directly when applying</strong> (attaches your exact untouched PDF/DOCX without re-generating — click Save Draft or Approve to apply)
+            </span>
+          </label>
         </div>
 
         {/* LinkedIn Profile Intelligence Card (§9A) */}

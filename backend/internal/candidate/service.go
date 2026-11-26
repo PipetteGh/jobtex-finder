@@ -1291,6 +1291,28 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 	return &out, nil
 }
 
+// GetOriginalUploadedCVVersion returns the candidate's latest uploaded original CV file if it exists on disk.
+func (s *Service) GetOriginalUploadedCVVersion(ctx context.Context, cid string) (*CVVersionRecord, error) {
+	var rec CVVersionRecord
+	err := s.store.Pool.QueryRow(ctx, `
+		SELECT id, vacancy_id::text, version_name, role_focus, language, template_name, is_master, source_content_hash, markdown_content, pdf_path, docx_path, truthfulness_audit, created_at
+		FROM cv_versions
+		WHERE candidate_id=$1 AND template_name='uploaded' AND pdf_path <> ''
+		ORDER BY created_at DESC LIMIT 1
+	`, cid).Scan(
+		&rec.ID, &rec.VacancyID, &rec.VersionName, &rec.RoleFocus, &rec.Language, &rec.TemplateName,
+		&rec.IsMaster, &rec.SourceContentHash, &rec.MarkdownContent, &rec.PDFPath, &rec.DOCXPath,
+		&rec.TruthfulnessAudit, &rec.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	if _, statErr := os.Stat(rec.PDFPath); statErr != nil {
+		return nil, statErr
+	}
+	return &rec, nil
+}
+
 // GenerateCoverLetter creates a personalized, vacancy-specific cover letter (PDF + DOCX) strictly grounded in verified CV+LinkedIn facts.
 func (s *Service) GenerateCoverLetter(ctx context.Context, cid string, appID *string, vacancyID *string, employer, jobTitle, jobDesc, language, style string) (map[string]any, error) {
 	prof, err := s.GetFullProfileByID(ctx, cid)
