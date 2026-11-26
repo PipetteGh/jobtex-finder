@@ -1,27 +1,37 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { ExternalLink, Globe, Search, Sparkles } from "lucide-react";
+import { ExternalLink, Globe, Loader2, Search, Sparkles } from "lucide-react";
+import { CardGridSkeleton, SmartPreloader } from "@/components/Skeletons";
+import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, statusColor } from "@/lib/api";
 
 export default function JobsPage() {
   const [jobs, setJobs] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
   const [q, setQ] = useState("");
   const [country, setCountry] = useState("");
   const [minScore, setMinScore] = useState("");
   const [searchAdapter, setSearchAdapter] = useState("arbeitnow");
   const [customURL, setCustomURL] = useState("");
-  const [keywords, setKeywords] = useState("cybersecurity, cloud security");
+  const [keywords, setKeywords] = useState("software engineer, cloud, devops, cybersecurity, IT, data, network");
   const [busy, setBusy] = useState(false);
+  const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [busyTitle, setBusyTitle] = useState("Processing…");
+  const [busySub, setBusySub] = useState("Preparing verified CV, cover letter & browser application");
   const [notice, setNotice] = useState("");
 
   const load = async () => {
-    const params = new URLSearchParams();
-    if (q) params.set("q", q);
-    if (country) params.set("country", country);
-    if (minScore) params.set("min_score", minScore);
-    const res = await apiFetch<{ jobs: any[] }>(`/api/jobs?${params.toString()}`).catch(() => ({ jobs: [] }));
-    setJobs(res.jobs || []);
+    try {
+      const params = new URLSearchParams();
+      if (q) params.set("q", q);
+      if (country) params.set("country", country);
+      if (minScore) params.set("min_score", minScore);
+      const res = await apiFetch<{ jobs: any[] }>(`/api/jobs?${params.toString()}`).catch(() => ({ jobs: [] }));
+      setJobs(res.jobs || []);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -30,6 +40,8 @@ export default function JobsPage() {
 
   const triggerLiveSearch = async (e: React.FormEvent) => {
     e.preventDefault();
+    setBusyTitle("Discovering live IT vacancies…");
+    setBusySub(`Querying ${customURL.trim() || searchAdapter} and deduplicating results`);
     setBusy(true);
     setNotice("");
     try {
@@ -40,40 +52,82 @@ export default function JobsPage() {
           custom_url: customURL.trim(),
           keywords: keywords.split(",").map((x) => x.trim()).filter(Boolean),
           countries: country ? [country] : [],
-          limit: 15,
+          limit: 25,
         }),
       });
-      setNotice(`Discovered & deduplicated ${res.count} live vacancies.`);
+      const msg = `Discovered & deduplicated ${res.count} live vacancies.`;
+      setNotice(msg);
+      emitToast({ title: "Discovery Complete", message: msg, variant: "success" });
       await load();
     } catch (err: any) {
       setNotice(`Discovery error: ${err.message}`);
+      emitToast({ title: "Discovery Failed", message: err.message, variant: "error" });
     } finally {
       setBusy(false);
     }
   };
 
-  const analyzeJob = async (id: string) => {
+  const analyzeJob = async (id: string, title?: string) => {
+    setBusyJobId(id);
+    setBusyTitle(`Scoring match for ${title || "vacancy"}…`);
+    setBusySub("Evaluating technical skills, experience, salary & visa fit");
+    setBusy(true);
     try {
       const res = await apiFetch<{ match: any }>(`/api/jobs/${id}/analyze`, { method: "POST" });
-      setNotice(`Match score computed: ${res.match.overall_score}% (${res.match.suitability_tier})`);
+      const msg = `Match score computed: ${res.match.overall_score}% (${res.match.suitability_tier})`;
+      setNotice(msg);
+      emitToast({ title: "Match Scored", message: msg, variant: "info" });
       await load();
     } catch (err: any) {
       setNotice(`Analysis error: ${err.message}`);
+      emitToast({ title: "Analysis Error", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
+      setBusyJobId(null);
     }
   };
 
-  const prepareApp = async (id: string) => {
+  const prepareApp = async (id: string, title?: string, employer?: string) => {
+    setBusyJobId(id);
+    setBusyTitle(`Preparing CV & Applying to ${employer || "Employer"}…`);
+    setBusySub(`Attaching CV, generating tailored cover letter & filling ${title || "application form"} via Playwright`);
+    setBusy(true);
+    setNotice("");
     try {
-      await apiFetch(`/api/applications/${id}/prepare`, { method: "POST" });
-      setNotice("Tailored CV & personalized Cover Letter generated and queued in Applications.");
+      const res = await apiFetch<{ application_id: string; status: string; confirmation_ref?: string; apply_error?: string }>(`/api/applications/${id}/prepare`, {
+        method: "POST",
+        body: JSON.stringify({ apply_now: true }),
+      });
+      if (res.status === "submitted") {
+        const msg = `Application submitted to ${employer || "employer"}!${res.confirmation_ref ? ` Ref: ${res.confirmation_ref}` : ""}`;
+        setNotice(msg);
+        emitToast({ title: "Application Submitted", message: msg, variant: "success" });
+      } else if (res.status === "pending_approval") {
+        const msg = `CV & Cover Letter prepared and form pre-filled for ${title || "role"} — awaiting your CAPTCHA/approval in Pending Approvals.`;
+        setNotice(msg);
+        emitToast({ title: "Staged in Approvals", message: msg, variant: "warning" });
+      } else if (res.apply_error) {
+        const msg = `CV & Cover Letter saved in Applications, but employer form paused: ${res.apply_error}`;
+        setNotice(msg);
+        emitToast({ title: "Prepared — Form Paused", message: msg, variant: "warning" });
+      } else {
+        const msg = `CV & Cover Letter prepared and processed (${res.status || "ready_for_review"}). Check Applications for details.`;
+        setNotice(msg);
+        emitToast({ title: "Application Processed", message: msg, variant: "info" });
+      }
       await load();
     } catch (err: any) {
-      setNotice(`Prepare error: ${err.message}`);
+      setNotice(`Prepare & Apply error: ${err.message}`);
+      emitToast({ title: "Prepare & Apply Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
+      setBusyJobId(null);
     }
   };
 
   return (
     <div className="space-y-6">
+      <SmartPreloader open={busy} title={busyTitle} subtitle={busySub} />
       <div>
         <h1 className="text-2xl font-bold">Job Opportunities Database</h1>
         <p className="text-sm text-[var(--fg-muted)]">
@@ -123,7 +177,9 @@ export default function JobsPage() {
 
       {/* Results Table */}
       <div className="space-y-3">
-        {jobs.length === 0 ? (
+        {loading ? (
+          <CardGridSkeleton count={6} />
+        ) : jobs.length === 0 ? (
           <div className="card p-8 text-center text-sm text-[var(--fg-muted)]">No vacancies match your filter. Click <strong>Discover Live</strong> or launch a Task.</div>
         ) : (
           jobs.map((j) => (
@@ -143,12 +199,15 @@ export default function JobsPage() {
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
-                  <button onClick={() => analyzeJob(j.id)} className="btn-secondary text-xs flex items-center gap-1">
+                  <button onClick={() => analyzeJob(j.id, j.title)} disabled={busy} className="btn-secondary text-xs flex items-center gap-1">
                     <Sparkles className="w-3.5 h-3.5" /> Score Match
                   </button>
-                  <button onClick={() => prepareApp(j.id)} className="btn-primary text-xs">Prepare CV & Apply</button>
+                  <button onClick={() => prepareApp(j.id, j.title, j.employer_name)} disabled={busy} className="btn-primary text-xs flex items-center gap-1.5">
+                    {busyJobId === j.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    Prepare CV &amp; Apply
+                  </button>
                   {j.application_url && (
-                    <a href={j.application_url} target="_blank" rel="noreferrer" className="btn-secondary !p-2">
+                    <a href={j.application_url} target="_blank" rel="noreferrer" className="btn-secondary !p-2" title="Open Job Page">
                       <ExternalLink className="w-3.5 h-3.5" />
                     </a>
                   )}

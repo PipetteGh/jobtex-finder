@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -138,6 +139,15 @@ func (s *Server) handlePrepareApplication(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	var reqBody struct {
+		ApplyNow *bool `json:"apply_now"`
+	}
+	_ = decodeJSON(r, &reqBody)
+	applyNow := true
+	if reqBody.ApplyNow != nil {
+		applyNow = *reqBody.ApplyNow
+	}
+
 	// id may be either an existing application ID or a vacancy ID to create a fresh application for
 	id := r.PathValue("id")
 	var vacID, title, emp, country, appURL, desc, portalName string
@@ -156,11 +166,27 @@ func (s *Server) handlePrepareApplication(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	cv, err := s.Candidate.GenerateMasterCV(ctx, cid, title, "en", "executive_eu", &vacID, title, desc)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
-		return
+	// Respect user's "Use my original uploaded CV file directly" setting, and bound LLM calls to 15s so the UI never hangs
+	var cv *candidate.CVVersionRecord
+	if prof, pErr := s.Candidate.GetFullProfileByID(ctx, cid); pErr == nil && prof.CustomSections.UseOriginalUploadedCV {
+		for i := range prof.CVVersions {
+			if prof.CVVersions[i].TemplateName == "uploaded" && prof.CVVersions[i].PDFPath != "" {
+				cCopy := prof.CVVersions[i]
+				cv = &cCopy
+				break
+			}
+		}
 	}
+	if cv == nil {
+		cvCtx, cancelCV := context.WithTimeout(ctx, 15*time.Second)
+		cv, err = s.Candidate.GenerateMasterCV(cvCtx, cid, title, "en", "executive_eu", &vacID, title, desc)
+		cancelCV()
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
 	var appID string
 	err = s.Store.Pool.QueryRow(ctx, `
 		INSERT INTO applications (candidate_id, vacancy_id, employer_name, position_title, country, application_url, source_portal, match_score, cv_version_id, status, worker_responsible, prepared_at)
@@ -173,13 +199,40 @@ func (s *Server) handlePrepareApplication(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	cl, err := s.Candidate.GenerateCoverLetter(ctx, cid, &appID, &vacID, emp, title, desc, "en", "formal")
+	lang := "en"
+	if strings.EqualFold(country, "germany") || strings.EqualFold(country, "austria") || strings.EqualFold(country, "switzerland") || strings.Contains(strings.ToLower(title), "m/w/d") {
+		lang = "de"
+	}
+	clCtx, cancelCL := context.WithTimeout(ctx, 15*time.Second)
+	cl, err := s.Candidate.GenerateCoverLetter(clCtx, cid, &appID, &vacID, emp, title, desc, lang, "formal")
+	cancelCL()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	_, _ = s.Store.Pool.Exec(ctx, `UPDATE applications SET cover_letter_doc_id=$2, updated_at=NOW() WHERE id=$1`, appID, cl["id"])
-	writeJSON(w, http.StatusOK, map[string]any{"application_id": appID, "cv_version": cv, "cover_letter": cl})
+
+	out := map[string]any{
+		"application_id": appID,
+		"cv_version":     cv,
+		"cover_letter":   cl,
+		"status":         "ready_for_review",
+	}
+	if applyNow {
+		applyRes, applyErr := s.Engine.AuthorizeApplication(ctx, appID, u.ID, "Direct Prepare CV & Apply from Job Opportunities")
+		if applyErr != nil {
+			out["apply_error"] = applyErr.Error()
+		} else {
+			out["apply_result"] = applyRes
+			if st, ok := applyRes["status"].(string); ok && st != "" {
+				out["status"] = st
+			}
+			if ref, ok := applyRes["confirmation_ref"].(string); ok && ref != "" {
+				out["confirmation_ref"] = ref
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleApproveApplication(w http.ResponseWriter, r *http.Request) {

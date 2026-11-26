@@ -1609,12 +1609,9 @@ func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed
 			_ = json.Unmarshal(curRaw, &cs)
 		}
 		normalizeCustomSections(&cs)
-		toCustomItems := func(in []ExtractedCustomEntry) []CustomSectionItem {
-			out := make([]CustomSectionItem, 0, len(in))
 		toCustomItems := func(in []ExtractedCustomEntry) []CustomSectionEntry {
 			out := make([]CustomSectionEntry, 0, len(in))
 			for _, it := range in {
-				out = append(out, CustomSectionItem{
 				out = append(out, CustomSectionEntry{
 					Title:        it.Title,
 					Role:         it.Role,
