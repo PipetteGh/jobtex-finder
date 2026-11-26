@@ -38,6 +38,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import ToastCenter from "@/components/ToastCenter";
+import NotificationBell from "@/components/NotificationBell";
 import { apiFetch, setStoredToken } from "@/lib/api";
 
 interface NavItem {
@@ -274,6 +275,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex items-center gap-1.5">
+            <NotificationBell />
             <Link href="/settings">
               <Button variant="outline" size="icon-sm" title="System Settings">
                 <Settings2 className="w-3.5 h-3.5" />

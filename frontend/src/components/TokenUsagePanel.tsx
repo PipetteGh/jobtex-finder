@@ -150,14 +150,18 @@ export function TokenUsagePanel({ compact = false }: { compact?: boolean }) {
   }, [load]);
 
   const providerTabs = useMemo(() => {
-    const names = new Set<string>();
+    const activeNames = new Set<string>();
     for (const p of providers) {
-      if (p?.name) names.add(String(p.name));
+      if (p?.name && p?.is_enabled !== false) activeNames.add(String(p.name));
     }
+    if (activeNames.size > 0) {
+      return Array.from(activeNames);
+    }
+    const fallback = new Set<string>();
     for (const bp of analytics?.by_provider || []) {
-      if (bp?.provider_name) names.add(bp.provider_name);
+      if (bp?.provider_name) fallback.add(bp.provider_name);
     }
-    return Array.from(names);
+    return Array.from(fallback);
   }, [providers, analytics]);
 
   const primaryProviderName = useMemo(() => {

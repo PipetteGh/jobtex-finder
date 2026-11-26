@@ -527,7 +527,13 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.Decision == "approved" {
 		if appID != "" {
-			_, _ = s.Engine.AuthorizeApplication(r.Context(), appID, u.ID, body.Note)
+			_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='submitting', updated_at=NOW() WHERE id=$1 AND status NOT IN ('submitted')`, appID)
+			uidCopy, noteCopy := u.ID, body.Note
+			go func(aid string) {
+				authCtx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+				defer cancel()
+				_, _ = s.Engine.AuthorizeApplication(authCtx, aid, uidCopy, noteCopy)
+			}(appID)
 		}
 		if skillID != "" && rtype == "skill_install" {
 			_, _ = s.Skills.InstallSkill(r.Context(), skillID, u.ID)

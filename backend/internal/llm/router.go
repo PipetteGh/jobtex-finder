@@ -620,17 +620,27 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 		return nil, err
 	}
 
+	// Resolve active connected provider names so deleted legacy providers never appear as phantom 2nd models on the dashboard
+	var singleActiveProvider string
+	var activeProviderCount int
+	_ = r.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM llm_providers WHERE is_enabled=TRUE`).Scan(&activeProviderCount)
+	if activeProviderCount == 1 {
+		_ = r.store.Pool.QueryRow(ctx, `SELECT name FROM llm_providers WHERE is_enabled=TRUE ORDER BY priority ASC LIMIT 1`).Scan(&singleActiveProvider)
+	}
+
 	if rows, err := r.store.Pool.Query(ctx, `
-		SELECT COALESCE(NULLIF(provider_name,''), 'Unknown'), COUNT(*),
-		       COUNT(DISTINCT task_id) FILTER (WHERE task_id IS NOT NULL),
-		       COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
-		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
-		       COALESCE(SUM(cost_usd),0)
-		FROM llm_usage
-		WHERE created_at >= $1
+		SELECT COALESCE(lp.name, CASE WHEN $2 <> '' THEN $2 ELSE COALESCE(NULLIF(u.provider_name,''), 'Unknown') END) AS pname,
+		       COUNT(*),
+		       COUNT(DISTINCT u.task_id) FILTER (WHERE u.task_id IS NOT NULL),
+		       COALESCE(SUM(u.tokens_in),0), COALESCE(SUM(u.tokens_out),0),
+		       COALESCE(SUM(u.cache_read_tokens),0), COALESCE(SUM(u.cache_write_tokens),0),
+		       COALESCE(SUM(u.cost_usd),0)
+		FROM llm_usage u
+		LEFT JOIN llm_providers lp ON lp.id = u.provider_id AND lp.is_enabled = TRUE
+		WHERE u.created_at >= $1
 		GROUP BY 1
-		ORDER BY SUM(tokens_in + tokens_out) DESC
-	`, since); err == nil {
+		ORDER BY SUM(u.tokens_in + u.tokens_out) DESC
+	`, since, singleActiveProvider); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var row ProviderTokenUsage
@@ -641,16 +651,18 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 	}
 
 	if rows, err := r.store.Pool.Query(ctx, `
-		SELECT COALESCE(NULLIF(provider_name,''), 'Unknown'), COALESCE(NULLIF(model_id,''), 'default'), COUNT(*),
-		       COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
-		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
-		       COALESCE(SUM(cost_usd),0)
-		FROM llm_usage
-		WHERE created_at >= $1
+		SELECT COALESCE(lp.name, CASE WHEN $2 <> '' THEN $2 ELSE COALESCE(NULLIF(u.provider_name,''), 'Unknown') END) AS pname,
+		       COALESCE(NULLIF(u.model_id,''), 'default'), COUNT(*),
+		       COALESCE(SUM(u.tokens_in),0), COALESCE(SUM(u.tokens_out),0),
+		       COALESCE(SUM(u.cache_read_tokens),0), COALESCE(SUM(u.cache_write_tokens),0),
+		       COALESCE(SUM(u.cost_usd),0)
+		FROM llm_usage u
+		LEFT JOIN llm_providers lp ON lp.id = u.provider_id AND lp.is_enabled = TRUE
+		WHERE u.created_at >= $1
 		GROUP BY 1, 2
-		ORDER BY SUM(tokens_in + tokens_out) DESC
+		ORDER BY SUM(u.tokens_in + u.tokens_out) DESC
 		LIMIT 30
-	`, since); err == nil {
+	`, since, singleActiveProvider); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var row ModelTokenUsage

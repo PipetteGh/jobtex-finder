@@ -788,11 +788,20 @@ export default function TaskWorkspace({ taskId, onBack, onTaskAction }: TaskWork
                     size="sm"
                     className="h-7 text-xs"
                     onClick={async () => {
-                      await apiFetch("/api/approvals/decide-all", {
-                        method: "POST",
-                        body: JSON.stringify({ decision: "approved", task_id: task.id, note: "Bulk approved from Task Workspace" }),
-                      });
-                      await loadAll();
+                      try {
+                        const res = await apiFetch<{ resolved_count: number; applications: number }>("/api/approvals/decide-all", {
+                          method: "POST",
+                          body: JSON.stringify({ decision: "approved", note: "Bulk approved from Task Workspace" }),
+                        });
+                        emitToast({
+                          title: "Approved All Pending",
+                          message: `Approved ${res.resolved_count} request(s) — submitting ${res.applications} application(s) immediately.`,
+                          variant: "success",
+                        });
+                        await loadAll();
+                      } catch (err: any) {
+                        emitToast({ title: "Approve All Failed", message: err.message, variant: "error" });
+                      }
                     }}
                   >
                     <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve All ({approvals.length})
@@ -802,12 +811,21 @@ export default function TaskWorkspace({ taskId, onBack, onTaskAction }: TaskWork
                     size="sm"
                     className="h-7 text-xs text-rose-500"
                     onClick={async () => {
-                      if (typeof window !== "undefined" && !window.confirm(`Reject all ${approvals.length} pending approval(s) for this task?`)) return;
-                      await apiFetch("/api/approvals/decide-all", {
-                        method: "POST",
-                        body: JSON.stringify({ decision: "rejected", task_id: task.id, note: "Bulk rejected from Task Workspace" }),
-                      });
-                      await loadAll();
+                      if (typeof window !== "undefined" && !window.confirm(`Reject all ${approvals.length} pending approval(s)?`)) return;
+                      try {
+                        const res = await apiFetch<{ resolved_count: number }>("/api/approvals/decide-all", {
+                          method: "POST",
+                          body: JSON.stringify({ decision: "rejected", note: "Bulk rejected from Task Workspace" }),
+                        });
+                        emitToast({
+                          title: "Rejected All Pending",
+                          message: `Rejected ${res.resolved_count} pending request(s).`,
+                          variant: "warning",
+                        });
+                        await loadAll();
+                      } catch (err: any) {
+                        emitToast({ title: "Reject All Failed", message: err.message, variant: "error" });
+                      }
                     }}
                   >
                     <XCircle className="w-3.5 h-3.5 mr-1" /> Reject All ({approvals.length})

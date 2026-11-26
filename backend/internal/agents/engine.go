@@ -306,9 +306,14 @@ func (e *Engine) runPlannerLoop(ctx context.Context, r *taskRunner, maxDuration 
 		case <-deadline.C:
 			_, _ = e.store.Pool.Exec(context.Background(), `UPDATE tasks SET status='completed', completed_at=NOW(), updated_at=NOW() WHERE id=$1 AND status='running'`, r.taskID)
 			e.hub.Publish(context.Background(), ActivityEvent{
-				TaskID: r.taskID, AgentRole: "main_brain", EventType: "task_timeout", Severity: "warning",
+				TaskID: r.taskID, AgentRole: "main_brain", EventType: "task_completed", Severity: "success",
 				Message: "Task reached configured maximum execution duration and completed cleanly.",
 			})
+			if e.notifier != nil {
+				var uid string
+				_ = e.store.Pool.QueryRow(context.Background(), `SELECT user_id FROM tasks WHERE id=$1`, r.taskID).Scan(&uid)
+				e.notifier.Notify(context.Background(), nullPtr(uid), "task_completed", "success", "Job Search Task Finished", "Task "+r.taskID[:8]+" reached its scheduled duration and completed.", map[string]any{"task_id": r.taskID})
+			}
 			r.cancel(errors.New("max duration reached"))
 			return
 		case <-r.wakeCh:
@@ -1352,7 +1357,8 @@ func (e *Engine) SubmitApplicationOTP(ctx context.Context, appID, userID, otpSes
 	}, nil
 }
 
-// AuthorizeApplication approves a pending application and triggers immediate submission via the Engine.
+// AuthorizeApplication approves a pending application and triggers immediate submission via the Engine
+// — even when a parent task is actively running with hundreds of queued discovery intents!
 func (e *Engine) AuthorizeApplication(ctx context.Context, appID, userID, note string) (map[string]any, error) {
 	var taskID, candID string
 	err := e.store.Pool.QueryRow(ctx, `SELECT COALESCE(task_id::text,''), candidate_id FROM applications WHERE id=$1`, appID).Scan(&taskID, &candID)
@@ -1364,28 +1370,21 @@ func (e *Engine) AuthorizeApplication(ctx context.Context, appID, userID, note s
 		WHERE application_id=$1 AND status='pending'
 	`, appID, userID, note)
 
-	// Mark any paused waiting_approval intent for this app as completed and queue explicit authorized submission
-	e.mu.Lock()
-	_, taskRunning := e.runners[taskID]
-	e.mu.Unlock()
-	if taskID != "" && taskRunning {
-		_, _ = e.store.Pool.Exec(ctx, `UPDATE task_intents SET status='completed', updated_at=NOW() WHERE task_id=$1 AND dedup_key=$2 AND status='waiting_approval'`, taskID, "apply:"+appID)
+	if taskID != "" {
 		_, _ = e.store.Pool.Exec(ctx, `
-			INSERT INTO task_intents (task_id, intent_type, worker_role, dedup_key, title, payload, priority, status)
-			VALUES ($1, 'submit_approved_application', 'browser_automation', $2, 'Submit authorized application', $3, 95, 'pending')
-			ON CONFLICT (task_id, dedup_key) DO UPDATE SET status='pending', updated_at=NOW()
-		`, taskID, "submit_approved:"+appID, map[string]any{"application_id": appID, "candidate_id": candID})
-		e.WakeTask(taskID)
-		return map[string]any{"application_id": appID, "status": "queued_for_submission", "task_id": taskID}, nil
+			UPDATE task_intents SET status='completed', updated_at=NOW()
+			WHERE task_id=$1 AND (dedup_key=$2 OR payload->>'application_id'=$3) AND status IN ('waiting_approval','pending')
+		`, taskID, "apply:"+appID, appID)
 	}
 
-	// Direct authorized submission when standalone or parent task is not actively running
+	// Execute human-authorized submission IMMEDIATELY on a dedicated execution path so it never stalls
+	// behind hundreds of background discovery/analysis intents during an ongoing task!
+	ci := &claimedIntent{ID: "direct-" + appID, TaskID: taskID, IntentType: "submit_approved_application", WorkerRole: "browser_automation"}
+	res, _, execErr := e.executeBrowserApply(ctx, "direct-authorized-worker", ci, appID, candID, "auto_low_risk", true)
 	if taskID != "" {
-		_, _ = e.store.Pool.Exec(ctx, `UPDATE task_intents SET status='completed', updated_at=NOW() WHERE task_id=$1 AND dedup_key=$2 AND status='waiting_approval'`, taskID, "apply:"+appID)
+		e.WakeTask(taskID)
 	}
-	ci := &claimedIntent{ID: appID, TaskID: taskID, IntentType: "submit_approved_application", WorkerRole: "browser_automation"}
-	res, _, err := e.executeBrowserApply(ctx, "direct-authorized-worker", ci, appID, candID, "auto_low_risk", true)
-	return res, err
+	return res, execErr
 }
 
 func (e *Engine) auditPreparedDocuments(ctx context.Context, cid string, cv *candidate.CVVersionRecord, coverLetterText string) (bool, string) {

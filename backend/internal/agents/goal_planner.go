@@ -45,7 +45,7 @@ Refine the user's raw instruction into a clear, achievable objective and break i
 Return ONLY valid JSON with keys:
 refined_objective (string), milestones ([]string), job_categories ([]string), countries ([]string), cities ([]string), employment_types ([]string), work_modes ([]string), min_salary_eur (int), languages ([]string), require_visa_sponsorship (bool), min_match_threshold (int), application_target (int), custom_urls ([]string), missing_information ([]string).`
 		var llmGoal StructuredGoal
-		llmCtx, cancelLLM := context.WithTimeout(ctx, 12*time.Second)
+		llmCtx, cancelLLM := context.WithTimeout(ctx, 25*time.Second)
 		_, llmErr := router.CompleteJSON(llmCtx, llm.ChatRequest{
 			AgentRole:    "goal_agent",
 			SystemPrompt: sys,
