@@ -1329,10 +1329,17 @@ func (e *Engine) createApprovalRequest(ctx context.Context, taskID, intentID, ap
 			}
 		}
 	}
+	var intentPtr *string
+	if intentID != "" && !strings.HasPrefix(intentID, "direct-") {
+		var exists bool
+		if e.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM task_intents WHERE id::text=$1)`, intentID).Scan(&exists) == nil && exists {
+			intentPtr = &intentID
+		}
+	}
 	if _, err := e.store.Pool.Exec(ctx, `
 		INSERT INTO approval_requests (task_id, intent_id, application_id, request_type, title, description, payload, status)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')
-	`, nullPtr(taskID), nullPtr(intentID), nullPtr(appID), reqType, title, desc, nonNilMap(payload)); err != nil {
+	`, nullPtr(taskID), intentPtr, nullPtr(appID), reqType, title, desc, nonNilMap(payload)); err != nil {
 		log.Printf("[approvals] failed to insert approval_request type=%s app=%s: %v", reqType, appID, err)
 	}
 }
