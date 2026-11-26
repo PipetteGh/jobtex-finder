@@ -372,11 +372,11 @@ export class BrowserEngine {
           if ((await loc.count()) > 0 && (await loc.isVisible())) {
             const tag = await loc.evaluate((el) => el.tagName.toLowerCase());
             if (tag === "select") {
-              await loc.selectOption({ label: value }).catch(async () => {
-                await loc.selectOption({ value }).catch(() => {});
+              await loc.selectOption({ label: value }, { timeout: 1500 }).catch(async () => {
+                await loc.selectOption({ value }, { timeout: 1500 }).catch(() => {});
               });
             } else {
-              await loc.fill(value);
+              await loc.fill(value, { timeout: 3000 }).catch(() => {});
             }
             filledFields.push(label);
             return;
