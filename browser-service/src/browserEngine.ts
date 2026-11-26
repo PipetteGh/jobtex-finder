@@ -21,6 +21,7 @@ interface ActiveSession {
 interface PendingOtpSession {
   id: string;
   page: Page;
+  frame: Page | Frame;
   cleanup: () => Promise<void>;
   url: string;
   domain: string;
@@ -1207,6 +1208,7 @@ export class BrowserEngine {
         this.otpSessions.set(otpSessionId, {
           id: otpSessionId,
           page,
+          frame: activeFrame,
           cleanup,
           url: page.url(),
           domain: formHost,
@@ -1299,33 +1301,63 @@ export class BrowserEngine {
       throw new Error("Verification code cannot be empty.");
     }
 
-    const { page, cleanup, domain } = sess;
+    const { page, frame, cleanup, domain } = sess;
     try {
-      // Case 1: Multi-box single-character OTP inputs (e.g. Greenhouse 8 boxes: input[id*="security-input"] or input[maxlength="1"])
-      const multiBoxes = page.locator('input[id*="security-input" i]:visible, input[data-testid*="security" i]:visible, input[maxlength="1"]:visible');
-      const boxCount = await multiBoxes.count().catch(() => 0);
-      if (boxCount >= 4) {
-        const chars = code.split("");
-        for (let i = 0; i < Math.min(boxCount, chars.length); i++) {
-          const box = multiBoxes.nth(i);
-          await box.click({ force: true, timeout: 1500 }).catch(() => { });
-          await box.fill(chars[i], { timeout: 1500 }).catch(async () => {
-            await page.keyboard.type(chars[i]).catch(() => { });
-          });
+      // Search saved activeFrame (e.g. Datadog/Greenhouse iframe#grnhse_iframe) FIRST, then main page & all iframes!
+      const candidateFrames: Array<Page | Frame> = [];
+      const addTarget = (t: Page | Frame | null | undefined) => {
+        if (t && !candidateFrames.includes(t)) candidateFrames.push(t);
+      };
+      addTarget(frame);
+      addTarget(page);
+      for (const fr of page.frames()) addTarget(fr);
+
+      let otpFrame: Page | Frame | null = null;
+      let filledOtp = false;
+
+      // Case 1: Multi-box single-character OTP inputs across main page OR embedded Greenhouse iframe (e.g. Datadog / Cloudflare 8 boxes)
+      const multiSel = 'input[id*="security-input" i]:visible, input[id*="security" i][maxlength="1"]:visible, input[data-testid*="security" i]:visible, input[maxlength="1"]:visible, input[aria-label*="character" i]:visible, input[aria-label*="digit" i]:visible';
+      for (const target of candidateFrames) {
+        const multiBoxes = target.locator(multiSel);
+        const boxCount = await multiBoxes.count().catch(() => 0);
+        if (boxCount >= 4) {
+          otpFrame = target;
+          const chars = code.split("");
+          for (let i = 0; i < Math.min(boxCount, chars.length); i++) {
+            const box = multiBoxes.nth(i);
+            await box.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
+            await box.click({ force: true, timeout: 1500 }).catch(() => { });
+            await box.fill(chars[i], { timeout: 1500 }).catch(async () => {
+              await page.keyboard.type(chars[i]).catch(() => { });
+            });
+          }
+          filledOtp = true;
+          break;
         }
-      } else {
-        // Case 2: Single OTP input field
-        const singleOtp = page.locator('input[name*="security_code" i]:visible, input[autocomplete="one-time-code"]:visible, input[name*="otp" i]:visible, input[name*="code" i]:visible, input[placeholder*="code" i]:visible').first();
-        if ((await singleOtp.count()) > 0) {
-          await singleOtp.fill(code, { timeout: 2500 });
-        } else {
-          throw new Error("Could not locate OTP input field on the live browser page.");
+      }
+
+      // Case 2: Single OTP input field across main page OR embedded iframe
+      if (!filledOtp) {
+        const singleSel = 'input[name*="security_code" i]:visible, input[id*="security_code" i]:visible, input[autocomplete="one-time-code"]:visible, input[name*="otp" i]:visible, input[name*="code" i]:visible, input[placeholder*="code" i]:visible, input[aria-label*="verification" i]:visible, input[aria-label*="security code" i]:visible';
+        for (const target of candidateFrames) {
+          const singleOtp = target.locator(singleSel).first();
+          if ((await singleOtp.count().catch(() => 0)) > 0) {
+            otpFrame = target;
+            await singleOtp.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
+            await singleOtp.fill(code, { timeout: 2500 });
+            filledOtp = true;
+            break;
+          }
         }
+      }
+
+      if (!filledOtp || !otpFrame) {
+        throw new Error("Could not locate OTP input field on the live browser page or embedded iframe.");
       }
 
       await page.waitForTimeout(300);
 
-      // Click Submit button
+      // Click Submit button inside the exact OTP frame first, falling back to main page
       const submitSelectors = [
         '#submit-application-btn:visible',
         'form button[type="submit"]:visible',
@@ -1338,16 +1370,20 @@ export class BrowserEngine {
         'button[type="submit"]:visible',
       ];
       let clicked = false;
-      for (const sel of submitSelectors) {
-        const loc = page.locator(sel).last();
-        if ((await loc.count()) > 0 && (await loc.isVisible())) {
-          await Promise.all([
-            page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { }),
-            loc.click({ timeout: 5000 }).catch(() => { }),
-          ]);
-          clicked = true;
-          break;
+      for (const target of [otpFrame, page]) {
+        for (const sel of submitSelectors) {
+          const loc = target.locator(sel).last();
+          if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
+            await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
+            await Promise.all([
+              page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { }),
+              loc.click({ timeout: 5000 }).catch(() => { }),
+            ]);
+            clicked = true;
+            break;
+          }
         }
+        if (clicked) break;
       }
       if (!clicked) {
         await page.keyboard.press("Enter").catch(() => { });
@@ -1355,15 +1391,24 @@ export class BrowserEngine {
       await page.waitForTimeout(2500);
 
       const postShot = await this.saveScreenshot(page, "otp_confirmation");
-      const verify = await page.evaluate(() => {
-        const text = (document.body?.innerText || "").trim();
-        let ref = "";
-        const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
-        if (m) ref = m[0];
-        const confirmed = /successfully submitted|thank you for applying|thank you for your application|application received|application confirmed|we have received your application|application has been sent|we've received your application|your application has been submitted|eingangsbestätigung|vielen dank für ihre bewerbung/i.test(text);
-        const invalidCode = /invalid.*code|incorrect.*code|expired.*code|try again/i.test(text);
-        return { text: text.slice(0, 1500), ref, confirmed, invalidCode };
-      });
+      const evalVerify = async (t: Page | Frame) =>
+        t.evaluate(() => {
+          const text = (document.body?.innerText || "").trim();
+          let ref = "";
+          const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
+          if (m) ref = m[0];
+          const confirmed = /successfully submitted|thank you for applying|thank you for your application|thanks for applying|application received|application confirmed|we have received your application|application has been sent|we've received your application|your application has been submitted|eingangsbestätigung|vielen dank für ihre bewerbung|tack för din ansökan/i.test(text);
+          const invalidCode = /invalid.*code|incorrect.*code|expired.*code|try again/i.test(text);
+          return { text: text.slice(0, 1500), ref, confirmed, invalidCode };
+        }).catch(() => ({ text: "", ref: "", confirmed: false, invalidCode: false }));
+
+      let verify = await evalVerify(otpFrame);
+      if (!verify.confirmed && otpFrame !== page) {
+        const mainVer = await evalVerify(page);
+        if (mainVer.confirmed || (!verify.text && mainVer.text)) {
+          verify = mainVer;
+        }
+      }
 
       if (verify.invalidCode && !verify.confirmed) {
         // Keep session open so user can re-enter the right code!

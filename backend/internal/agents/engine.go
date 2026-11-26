@@ -45,9 +45,10 @@ type Engine struct {
 	notifier  Notifier
 	skills    *skills.Service
 
-	mu       sync.Mutex
-	otpMu    sync.Mutex
-	runners  map[string]*taskRunner
+	mu          sync.Mutex
+	otpMu       sync.Mutex
+	otpInFlight string
+	runners     map[string]*taskRunner
 	baseCtx  context.Context
 	baseStop context.CancelFunc
 }
@@ -971,24 +972,47 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		shouldSubmit = true
 	}
 
+	isGreenhouseOTPBoard := func(u, employer string) bool {
+		lu := strings.ToLower(u)
+		le := strings.ToLower(employer)
+		return strings.Contains(lu, "greenhouse.io") || strings.Contains(lu, "gh_jid") ||
+			strings.Contains(le, "cloudflare") || strings.Contains(le, "datadog") ||
+			strings.Contains(le, "gitlab") || strings.Contains(le, "snyk") ||
+			strings.Contains(le, "elastic") || strings.Contains(le, "celonis")
+	}
+
 	if shouldSubmit {
-		// Serialized Greenhouse / OTP Gate: allow ONLY ONE active email_otp verification at a time across all workers
-		// so multiple workers NEVER send 2-4 conflicting OTP emails at once!
-		if strings.Contains(strings.ToLower(appURL), "greenhouse.io") || strings.Contains(strings.ToLower(emp), "cloudflare") {
+		// Atomic Serialized Greenhouse / Embedded gh_jid OTP Gate:
+		// Guarantees mathematically that ONLY ONE Greenhouse / Cloudflare / Datadog OTP submission is ever
+		// in-flight or awaiting user code at a time — ZERO concurrent overlapping OTP emails!
+		if isGreenhouseOTPBoard(appURL, emp) {
 			e.otpMu.Lock()
-			var activeOtpTitle string
-			_ = e.store.Pool.QueryRow(ctx, `
-				SELECT title FROM approval_requests
-				WHERE request_type='email_otp' AND status='pending' AND application_id <> $1
-				ORDER BY created_at DESC LIMIT 1
-			`, appID).Scan(&activeOtpTitle)
-			e.otpMu.Unlock()
-			if activeOtpTitle != "" {
-				note := fmt.Sprintf("Queued for serialized Email OTP (waiting for active verification: %s). Will auto-start immediately once you submit the current OTP code.", activeOtpTitle)
+			busyTitle := ""
+			if e.otpInFlight != "" && e.otpInFlight != appID {
+				busyTitle = "active Greenhouse submission in progress"
+			} else {
+				_ = e.store.Pool.QueryRow(ctx, `
+					SELECT title FROM approval_requests
+					WHERE request_type='email_otp' AND status='pending' AND application_id <> $1
+					ORDER BY created_at DESC LIMIT 1
+				`, appID).Scan(&busyTitle)
+			}
+			if busyTitle != "" {
+				e.otpMu.Unlock()
+				note := fmt.Sprintf("Queued for serialized Email OTP (waiting for active verification: %s). Will auto-start immediately once you submit the current OTP code.", busyTitle)
 				_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='ready_for_review', notes=$2, updated_at=NOW() WHERE id=$1`, appID, note)
 				e.recordAppEvent(ctx, appID, "pending_approval", "ready_for_review", workerID, note)
 				return map[string]any{"summary": note, "status": "ready_for_review", "otp_queued": true}, nil, nil
 			}
+			e.otpInFlight = appID
+			e.otpMu.Unlock()
+			defer func() {
+				e.otpMu.Lock()
+				if e.otpInFlight == appID {
+					e.otpInFlight = ""
+				}
+				e.otpMu.Unlock()
+			}()
 		}
 		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='submitting', updated_at=NOW() WHERE id=$1`, appID)
 		e.recordAppEvent(ctx, appID, "pending_approval", "submitting", workerID, "Submitting authorized application via Playwright.")
