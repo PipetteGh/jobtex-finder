@@ -354,7 +354,12 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		if minScore <= 0 {
 			minScore = 60
 		}
-		remaining := 40
+		// Keep a lean preparation buffer (max 12 ready/in-flight apps) so workers immediately submit via Playwright
+		// instead of piling up 200+ tailored packages before submitting application #1!
+		remaining := 12 - inFlightApps
+		if remaining < 0 {
+			remaining = 0
+		}
 		if !unlimited && goal.ApplicationTarget > 0 {
 			rem := goal.ApplicationTarget - submittedCount - inFlightApps
 			if rem < remaining {
@@ -394,7 +399,8 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		}
 	}
 
-	// Step 5: For applications ready for browser automation (status='ready_for_review'), dispatch BrowserAutomationWorker
+	// Step 5: For applications ready for browser automation (status='ready_for_review'), dispatch BrowserAutomationWorker at HIGHEST priority (88 > 70)
+	// so tailored packages are submitted LIVE immediately instead of waiting behind preparation batches!
 	if rows, err := store.Pool.Query(ctx, `
 		SELECT id, position_title, employer_name, application_url FROM applications
 		WHERE task_id=$1 AND status='ready_for_review'
@@ -404,7 +410,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		for rows.Next() {
 			var aid, title, emp, appURL string
 			if rows.Scan(&aid, &title, &emp, &appURL) == nil {
-				enqueueIntent("browser_apply", "browser_automation", "apply:"+aid, fmt.Sprintf("Open & fill application form for %s @ %s", title, emp), 60, nil, map[string]any{
+				enqueueIntent("browser_apply", "browser_automation", "apply:"+aid, fmt.Sprintf("Open & fill application form for %s @ %s", title, emp), 88, nil, map[string]any{
 					"application_id":    aid,
 					"candidate_id":      candID,
 					"submission_policy": subPolicy,
