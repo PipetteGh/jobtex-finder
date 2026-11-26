@@ -16,6 +16,8 @@ import (
 
 // StructuredGoal is produced by the Goal Agent from natural language + structured wizard inputs.
 type StructuredGoal struct {
+	RefinedObjective   string   `json:"refined_objective,omitempty"`
+	Milestones         []string `json:"milestones,omitempty"`
 	JobCategories      []string `json:"job_categories"`
 	Countries          []string `json:"countries"`
 	Cities             []string `json:"cities"`
@@ -32,17 +34,27 @@ type StructuredGoal struct {
 	MissingInformation []string `json:"missing_information"`
 }
 
-// ParseGoal runs the Goal Agent to translate user natural-language instructions into structured goals.
+// ParseGoal runs the Goal Agent + Goal Refinement & Decomposition Skill to translate user natural-language instructions
+// into a refined objective, concrete milestones, and structured search constraints.
 func ParseGoal(ctx context.Context, router *llm.Router, instruction string, customURLs, selectedPortals []string, targetCount int, minMatch int) StructuredGoal {
 	goal := deterministicGoalParse(instruction, customURLs, selectedPortals, targetCount, minMatch)
 	if router != nil && strings.TrimSpace(instruction) != "" {
-		sys := `You are Jobtex-Finder's Goal Agent. Convert the user's job search instruction into structured JSON with keys: job_categories ([]string), countries ([]string), cities ([]string), employment_types ([]string), work_modes ([]string), min_salary_eur (int), languages ([]string), require_visa_sponsorship (bool), min_match_threshold (int), application_target (int), custom_urls ([]string), missing_information ([]string).`
+		sys := `You are Jobtex-Finder's Goal Refinement & Decomposition Agent (skill: goal-refinement-decomposer).
+Refine the user's raw instruction into a clear, achievable objective and break it down into 5-6 concrete, sequential milestones.
+Return ONLY valid JSON with keys:
+refined_objective (string), milestones ([]string), job_categories ([]string), countries ([]string), cities ([]string), employment_types ([]string), work_modes ([]string), min_salary_eur (int), languages ([]string), require_visa_sponsorship (bool), min_match_threshold (int), application_target (int), custom_urls ([]string), missing_information ([]string).`
 		var llmGoal StructuredGoal
 		if _, err := router.CompleteJSON(ctx, llm.ChatRequest{
 			AgentRole:    "goal_agent",
 			SystemPrompt: sys,
 			Messages:     []llm.ChatMessage{{Role: "user", Content: security.WrapUntrusted("user_instruction", instruction)}},
 		}, &llmGoal); err == nil {
+			if strings.TrimSpace(llmGoal.RefinedObjective) != "" {
+				goal.RefinedObjective = strings.TrimSpace(llmGoal.RefinedObjective)
+			}
+			if len(llmGoal.Milestones) > 0 {
+				goal.Milestones = llmGoal.Milestones
+			}
 			if len(llmGoal.JobCategories) > 0 {
 				goal.JobCategories = llmGoal.JobCategories
 			}
@@ -63,7 +75,33 @@ func ParseGoal(ctx context.Context, router *llm.Router, instruction string, cust
 			}
 		}
 	}
+	if goal.RefinedObjective == "" {
+		goal.RefinedObjective = fmt.Sprintf("Discover, score (>=%d%% match), prepare verified CV/Cover Letter packages, and submit up to %d applications for %s in %s.",
+			goal.MinMatchThreshold, goal.ApplicationTarget,
+			strings.Join(goal.JobCategories, ", "),
+			firstOr(goal.Countries, "target markets"))
+	}
+	if len(goal.Milestones) == 0 {
+		goal.Milestones = buildDefaultMilestones(goal)
+	}
 	return goal
+}
+
+func buildDefaultMilestones(g StructuredGoal) []string {
+	sources := append([]string(nil), g.CustomURLs...)
+	sources = append(sources, g.PermittedPortals...)
+	srcLabel := "configured portals"
+	if len(sources) > 0 {
+		srcLabel = strings.Join(sources, ", ")
+	}
+	return []string{
+		"Verify candidate CV, LinkedIn provenance, and attachment mode",
+		fmt.Sprintf("Discover fresh matching vacancies across %s", srcLabel),
+		fmt.Sprintf("Score & shortlist strict domain matches (>= %d%%)", g.MinMatchThreshold),
+		"Prepare verified CV & localized Cover Letter packages with QA audit",
+		fmt.Sprintf("Auto-fill & submit up to %d eligible forms (triage CAPTCHA/legal gates to Approvals)", g.ApplicationTarget),
+		"Verify submission receipts & synthesize self-learned skill playbook",
+	}
 }
 
 func deterministicGoalParse(instruction string, customURLs, selectedPortals []string, targetCount int, minMatch int) StructuredGoal {
@@ -361,6 +399,24 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM task_intents WHERE task_id=$1 AND status IN ('pending','claimed','running')`, taskID).Scan(&activeIntents)
 	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM approval_requests WHERE task_id=$1 AND status='pending'`, taskID).Scan(&waitingApprovals)
 
+	for idx, ms := range goal.Milestones {
+		msStatus := "pending"
+		switch idx {
+		case 0:
+			msStatus = "done"
+		case 1:
+			msStatus = statusIf(totalVac > 0)
+		case 2:
+			msStatus = statusIf(analyzedVac > 0 && analyzedVac == totalVac)
+		case 3:
+			msStatus = statusIf(appCount > 0)
+		case 4:
+			msStatus = statusIf(targetReached)
+		case 5:
+			msStatus = statusIf(targetReached && activeIntents == 0)
+		}
+		todos = append(todos, TodoItem{Key: fmt.Sprintf("milestone_%d", idx+1), Title: ms, Status: msStatus})
+	}
 	todos = append(todos,
 		TodoItem{Key: "analysis", Title: fmt.Sprintf("Analyze discovered vacancies (%d/%d)", analyzedVac, totalVac), Status: statusIf(analyzedVac > 0 && analyzedVac == totalVac)},
 		TodoItem{Key: "applications", Title: fmt.Sprintf("Prepare & submit applications (%d submitted, %d awaiting approval)", submittedCount, waitingApprovals), Status: statusIf(targetReached)},

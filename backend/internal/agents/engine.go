@@ -333,9 +333,10 @@ func (e *Engine) runPlannerLoop(ctx context.Context, r *taskRunner, maxDuration 
 		}
 		if done {
 			_, _ = e.store.Pool.Exec(context.Background(), `UPDATE tasks SET status='completed', completed_at=NOW(), updated_at=NOW() WHERE id=$1 AND status='running'`, r.taskID)
+			e.synthesizeTaskLearnings(context.Background(), r.taskID)
 			e.hub.Publish(context.Background(), ActivityEvent{
 				TaskID: r.taskID, AgentRole: "main_brain", EventType: "task_completed", Severity: "success",
-				Message: "Autonomous task objective satisfied; all eligible opportunities processed and verified.",
+				Message: "Autonomous task objective satisfied; all eligible opportunities processed, verified, and distilled into self-learned skill memory.",
 			})
 			if e.notifier != nil {
 				var uid string
@@ -346,6 +347,60 @@ func (e *Engine) runPlannerLoop(ctx context.Context, r *taskRunner, maxDuration 
 			return
 		}
 	}
+}
+
+// synthesizeTaskLearnings distills real execution outcomes from a completed task into a persistent,
+// self-created SKILL.md playbook in skills/ and registers it in skills_registry for future tasks.
+func (e *Engine) synthesizeTaskLearnings(ctx context.Context, taskID string) {
+	if e.skills == nil || e.store == nil {
+		return
+	}
+	var title string
+	var goalJSON []byte
+	_ = e.store.Pool.QueryRow(ctx, `SELECT title FROM tasks WHERE id=$1`, taskID).Scan(&title)
+	_ = e.store.Pool.QueryRow(ctx, `SELECT structured_goal FROM task_goals WHERE task_id=$1 ORDER BY created_at ASC LIMIT 1`, taskID).Scan(&goalJSON)
+	var goal StructuredGoal
+	_ = json.Unmarshal(goalJSON, &goal)
+
+	var totalVac, submitted, pendingApp, uncertain int
+	_ = e.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies WHERE task_id=$1`, taskID).Scan(&totalVac)
+	_ = e.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE task_id=$1 AND status='submitted'`, taskID).Scan(&submitted)
+	_ = e.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE task_id=$1 AND status='pending_approval'`, taskID).Scan(&pendingApp)
+	_ = e.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE task_id=$1 AND status='submission_uncertain'`, taskID).Scan(&uncertain)
+
+	lessons := []string{
+		fmt.Sprintf("Task objective: %s", firstNonEmptyStr(goal.RefinedObjective, title)),
+		fmt.Sprintf("Target roles: %s | Markets: %s", strings.Join(goal.JobCategories, ", "), strings.Join(goal.Countries, ", ")),
+		fmt.Sprintf("Observed yield: %d vacancies discovered, %d verified submissions, %d staged for human approval/CAPTCHA, %d uncertain.", totalVac, submitted, pendingApp, uncertain),
+	}
+	if len(goal.CustomURLs) > 0 {
+		lessons = append(lessons, fmt.Sprintf("Custom career boards inspected: %s (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).", strings.Join(goal.CustomURLs, ", ")))
+	}
+	if pendingApp > 0 || uncertain > 0 {
+		lessons = append(lessons, "Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.")
+	}
+
+	slugBase := strings.ToLower(firstOr(goal.JobCategories, "recruitment"))
+	if len(goal.Countries) > 0 {
+		slugBase += "-" + strings.ToLower(goal.Countries[0])
+	}
+	desc := fmt.Sprintf("Self-learned execution playbook distilled from task %q (%d vacancies, %d submitted).", title, totalVac, submitted)
+	if rec, err := e.skills.SynthesizeLearnedSkill(ctx, slugBase, "Self-Learned Playbook: "+firstNonEmptyStr(title, slugBase), desc, lessons, taskID); err == nil && rec != nil {
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: taskID, AgentRole: "main_brain", EventType: "skill_learned", Severity: "success",
+			Message: fmt.Sprintf("Self-learning forge created/updated skill %q from task outcomes.", rec.Name),
+			Data:    map[string]any{"skill_name": rec.Name, "sha256": rec.SHA256Integrity},
+		})
+	}
+}
+
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 func (e *Engine) runStaleWatcher(ctx context.Context, r *taskRunner) {

@@ -424,6 +424,78 @@ func (s *Service) InstallSkill(ctx context.Context, skillID, adminUserID string)
 	return &rec, err
 }
 
+// SynthesizeLearnedSkill allows Jobtex-Finder to autonomously create or evolve a safe, markdown-only SKILL.md playbook
+// from live task execution outcomes and register it in skills_registry with SHA-256 integrity verification.
+func (s *Service) SynthesizeLearnedSkill(ctx context.Context, slugBase, title, description string, lessons []string, sourceTaskID string) (*SkillRecord, error) {
+	if s == nil || s.skillDir == "" || len(lessons) == 0 {
+		return nil, errors.New("no lessons provided for self-learned skill")
+	}
+	cleanSlug := sanitizeSlug("learned-" + slugBase)
+	if !validSlugRe.MatchString(cleanSlug) {
+		cleanSlug = "learned-task-" + recIDShort(sourceTaskID)
+	}
+	targetDir := filepath.Join(s.skillDir, cleanSlug)
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return nil, err
+	}
+	mdPath := filepath.Join(targetDir, "SKILL.md")
+
+	var content string
+	now := time.Now().UTC().Format("2006-01-02 15:04 UTC")
+	if existing, err := os.ReadFile(mdPath); err == nil && len(existing) > 0 {
+		var sb strings.Builder
+		sb.Write(existing)
+		fmt.Fprintf(&sb, "\n## Learned Update (%s · Task %s)\n", now, recIDShort(sourceTaskID))
+		for _, l := range lessons {
+			if t := strings.TrimSpace(l); t != "" {
+				fmt.Fprintf(&sb, "- %s\n", t)
+			}
+		}
+		content = sb.String()
+	} else {
+		var sb strings.Builder
+		fmt.Fprintf(&sb, "---\nname: %s\ndescription: %s\nlicense: MIT\nmetadata:\n  author: jobtex-self-learning\n  version: \"1.0.0\"\n  category: self-learned\n---\n\n# %s\n\n## Learned Playbook (%s · Task %s)\n",
+			cleanSlug, strings.ReplaceAll(strings.TrimSpace(description), "\n", " "), strings.TrimSpace(title), now, recIDShort(sourceTaskID))
+		for _, l := range lessons {
+			if t := strings.TrimSpace(l); t != "" {
+				fmt.Fprintf(&sb, "- %s\n", t)
+			}
+		}
+		content = sb.String()
+	}
+
+	if err := os.WriteFile(mdPath, []byte(content), 0o644); err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256([]byte(content))
+	integrity := hex.EncodeToString(sum[:])
+
+	var rec SkillRecord
+	err := s.store.Pool.QueryRow(ctx, `
+		INSERT INTO skills_registry (
+			name, slug, skill_id, description, source_url, source_registry, version, author, license,
+			capabilities, install_status, verification_status, security_status, sha256_integrity, installed_path, installed_at
+		) VALUES (
+			$1, $1, $2, $3, $4, 'self_learned', '1.0.0', 'jobtex-self-learning', 'MIT',
+			'["self_learned","task_adaptation"]'::jsonb, 'installed', 'verified', 'passed', $5, $6, NOW()
+		)
+		ON CONFLICT (name) DO UPDATE SET
+			description = EXCLUDED.description,
+			sha256_integrity = EXCLUDED.sha256_integrity,
+			installed_path = EXCLUDED.installed_path,
+			updated_at = NOW()
+		RETURNING id, name, slug, skill_id, description, source_url, source_registry, version, author, license,
+		          dependencies, capabilities, permissions_required, install_status, verification_status,
+		          security_status, security_report, sha256_integrity, installed_at, created_at
+	`, cleanSlug, "jobtex-learned/"+cleanSlug, description, "learned://task/"+sourceTaskID, integrity, targetDir).Scan(
+		&rec.ID, &rec.Name, &rec.Slug, &rec.SkillID, &rec.Description, &rec.SourceURL, &rec.SourceRegistry,
+		&rec.Version, &rec.Author, &rec.License, &rec.Dependencies, &rec.Capabilities, &rec.PermissionsRequired,
+		&rec.InstallStatus, &rec.VerificationStatus, &rec.SecurityStatus, &rec.SecurityReport,
+		&rec.SHA256Integrity, &rec.InstalledAt, &rec.CreatedAt,
+	)
+	return &rec, err
+}
+
 func recIDShort(id string) string {
 	if len(id) >= 8 {
 		return strings.ToLower(id[:8])

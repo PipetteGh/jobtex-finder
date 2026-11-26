@@ -22,6 +22,16 @@ import (
 	"github.com/jobtex-finder/backend/internal/security"
 )
 
+type ExtractedCustomEntry struct {
+	Title        string   `json:"title"`
+	Role         string   `json:"role,omitempty"`
+	Organization string   `json:"organization,omitempty"`
+	Location     string   `json:"location,omitempty"`
+	Period       string   `json:"period,omitempty"`
+	URL          string   `json:"url,omitempty"`
+	Highlights   []string `json:"highlights,omitempty"`
+}
+
 // ExtractedProfile is the structured output extracted from a CV or LinkedIn export.
 type ExtractedProfile struct {
 	FullName            string                 `json:"full_name"`
@@ -43,6 +53,9 @@ type ExtractedProfile struct {
 	Certifications      []ExtractedCert        `json:"certifications"`
 	Languages           []ExtractedLanguage    `json:"languages"`
 	Projects            []string               `json:"projects"`
+	ProjectEntries      []ExtractedCustomEntry `json:"project_entries,omitempty"`
+	LeadershipEntries   []ExtractedCustomEntry `json:"leadership_entries,omitempty"`
+	AwardEntries        []ExtractedCustomEntry `json:"award_entries,omitempty"`
 	MissingFields       []string               `json:"missing_fields"`
 }
 
@@ -219,6 +232,7 @@ func extractRawPrintable(data []byte) string {
 func normalizeNewlines(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.ReplaceAll(s, "\f", "\n")
 	reBlank := regexp.MustCompile(`\n{3,}`)
 	return strings.TrimSpace(reBlank.ReplaceAllString(s, "\n\n"))
 }
@@ -251,11 +265,13 @@ CRITICAL ACCURACY RULES:
 Return ONLY valid JSON with keys: full_name, headline, email, telephone, country, city, address, linkedin_url, portfolio_url, github_url, professional_summary, current_role, years_of_experience, skills ([{name,category,proficiency}]), experience ([{employer,job_title,location,start_date,end_date,is_current,description,responsibilities,achievements,technologies}]), education ([{institution,degree,field_of_study,start_date,end_date}]), certifications ([{name,issuer,issue_date,expiry_date}]), languages ([{language,proficiency}]), projects ([]).`
 
 		clipped := rawText
-		if len(clipped) > 14000 {
-			clipped = clipped[:14000]
+		if len(clipped) > 24000 {
+			clipped = clipped[:24000]
 		}
+		llmCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+		defer cancel()
 		var llmOut ExtractedProfile
-		_, err := router.CompleteJSON(ctx, llm.ChatRequest{
+		_, err := router.CompleteJSON(llmCtx, llm.ChatRequest{
 			AgentRole:         "cv_extraction",
 			SystemPrompt:      sys,
 			ContainsPrivateCV: true,
@@ -281,6 +297,12 @@ func mergeDeterministicBackfill(dst, src *ExtractedProfile) {
 	if dst.FullName == "" {
 		dst.FullName = src.FullName
 	}
+	if dst.Headline == "" {
+		dst.Headline = src.Headline
+	}
+	if dst.CurrentRole == "" {
+		dst.CurrentRole = src.CurrentRole
+	}
 	if dst.Email == "" {
 		dst.Email = src.Email
 	}
@@ -299,10 +321,13 @@ func mergeDeterministicBackfill(dst, src *ExtractedProfile) {
 	if dst.City == "" {
 		dst.City = src.City
 	}
-	if len(dst.Skills) == 0 {
+	if dst.ProfessionalSummary == "" {
+		dst.ProfessionalSummary = src.ProfessionalSummary
+	}
+	if len(dst.Skills) < len(src.Skills) && len(dst.Skills) < 4 {
 		dst.Skills = src.Skills
 	}
-	if len(dst.Experience) == 0 {
+	if len(dst.Experience) == 0 || (len(src.Experience) >= 3 && len(dst.Experience) < 2) {
 		dst.Experience = src.Experience
 	}
 	if len(dst.Education) == 0 {
@@ -314,27 +339,83 @@ func mergeDeterministicBackfill(dst, src *ExtractedProfile) {
 	if len(dst.Languages) == 0 {
 		dst.Languages = src.Languages
 	}
+	if len(dst.ProjectEntries) == 0 {
+		dst.ProjectEntries = src.ProjectEntries
+	}
+	if len(dst.LeadershipEntries) == 0 {
+		dst.LeadershipEntries = src.LeadershipEntries
+	}
+	if len(dst.AwardEntries) == 0 {
+		dst.AwardEntries = src.AwardEntries
+	}
+}
+
+var (
+	reMultiSpace = regexp.MustCompile(`\s{2,}`)
+	reEndYear    = regexp.MustCompile(`\s+((?:19|20)\d{2})\s*$`)
+	reDateRange  = regexp.MustCompile(`(?i)((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\.?\s*(?:19|20)\d{2})\s*(?:[-–—]+|to)\s*((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\.?\s*(?:19|20)\d{2}|present|current|heute)`)
+	reMultiYear  = regexp.MustCompile(`\b((?:19|20)\d{2}(?:\s*,\s*(?:19|20)\d{2})+)\s*$`)
+)
+
+func splitLayoutCols(line string) []string {
+	parts := reMultiSpace.Split(strings.TrimSpace(line), -1)
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func isBulletLine(s string) bool {
+	t := strings.TrimSpace(s)
+	if t == "" {
+		return false
+	}
+	for _, pref := range []string{"-", "•", "*", "▪", "●", "❖", "➢", "✓", "·"} {
+		if strings.HasPrefix(t, pref) {
+			return true
+		}
+	}
+	return false
 }
 
 func deterministicParse(raw string) *ExtractedProfile {
 	p := &ExtractedProfile{}
-	lines := strings.Split(normalizeNewlines(raw), "\n")
-	cleanLines := make([]string, 0, len(lines))
-	for _, l := range lines {
+	rawLines := strings.Split(normalizeNewlines(raw), "\n")
+	cleanLines := make([]string, 0, len(rawLines))
+	for _, l := range rawLines {
 		if t := strings.TrimSpace(l); t != "" {
 			cleanLines = append(cleanLines, t)
 		}
 	}
-	if len(cleanLines) > 0 {
-		// First non-contact line is typically the candidate name
+
+	// Scan top header block (up to first 12 lines) across multi-column tokens for the real person name
+	headerLimit := 12
+	if len(cleanLines) < headerLimit {
+		headerLimit = len(cleanLines)
+	}
+	for _, l := range cleanLines[:headerLimit] {
+		for _, col := range splitLayoutCols(l) {
+			cand := stripBulletNoise(col)
+			if looksLikeValidPersonName(cand) && rePersonNameLine.MatchString(cand) {
+				low := strings.ToLower(cand)
+				if !strings.Contains(low, "summary") && !strings.Contains(low, "curriculum") && !strings.Contains(low, "background") && !strings.Contains(low, "experience") {
+					p.FullName = cand
+					break
+				}
+			}
+		}
+		if p.FullName != "" {
+			break
+		}
+	}
+	if p.FullName == "" && len(cleanLines) > 0 {
 		first := cleanLines[0]
 		if !strings.Contains(first, "@") && len(first) <= 80 && !strings.HasPrefix(strings.ToLower(first), "contact") {
 			p.FullName = first
 		}
-	}
-	if len(cleanLines) > 1 && !strings.Contains(cleanLines[1], "@") && !strings.Contains(cleanLines[1], "http") && len(cleanLines[1]) <= 120 {
-		p.Headline = cleanLines[1]
-		p.CurrentRole = cleanLines[1]
 	}
 
 	reEmail := regexp.MustCompile(`[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}`)
@@ -361,12 +442,16 @@ func deterministicParse(raw string) *ExtractedProfile {
 		p.GitHubURL = m
 	}
 
-	// Country / City heuristics
+	// Country / City heuristics (check top header lines first for accurate current location)
 	knownLocs := map[string][2]string{
+		"accra":     {"Accra", "Ghana"},
+		"kumasi":    {"Kumasi", "Ghana"},
+		"ghana":     {"", "Ghana"},
 		"berlin":    {"Berlin", "Germany"},
 		"munich":    {"Munich", "Germany"},
 		"frankfurt": {"Frankfurt", "Germany"},
 		"hamburg":   {"Hamburg", "Germany"},
+		"bonn":      {"Bonn", "Germany"},
 		"vienna":    {"Vienna", "Austria"},
 		"zurich":    {"Zurich", "Switzerland"},
 		"amsterdam": {"Amsterdam", "Netherlands"},
@@ -374,19 +459,22 @@ func deterministicParse(raw string) *ExtractedProfile {
 		"germany":   {"", "Germany"},
 		"austria":   {"", "Austria"},
 	}
+	headerLower := strings.ToLower(strings.Join(cleanLines[:headerLimit], " "))
 	lowerRaw := strings.ToLower(raw)
-	for kw, loc := range knownLocs {
-		if strings.Contains(lowerRaw, kw) {
-			if p.City == "" && loc[0] != "" {
-				p.City = loc[0]
-			}
-			if p.Country == "" && loc[1] != "" {
-				p.Country = loc[1]
+	for _, scope := range []string{headerLower, lowerRaw} {
+		for kw, loc := range knownLocs {
+			if strings.Contains(scope, kw) {
+				if p.City == "" && loc[0] != "" {
+					p.City = loc[0]
+				}
+				if p.Country == "" && loc[1] != "" {
+					p.Country = loc[1]
+				}
 			}
 		}
 	}
 
-	// Section-based parsing
+	// Section-based layout-aware parsing
 	section := ""
 	var summaryBuf []string
 	var curExp *ExtractedExperience
@@ -397,16 +485,16 @@ func deterministicParse(raw string) *ExtractedProfile {
 		curExp = nil
 	}
 
-	reDateRange := regexp.MustCompile(`(?i)((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\.?\s*\d{4})\s*[-–—to]+\s*((?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)?\.?\s*\d{4}|present|current|heute)`)
-
-	for idx, line := range cleanLines {
-		low := strings.ToLower(strings.TrimRight(line, ":"))
-		switch low {
-		case "summary", "about", "professional summary", "profile", "profil":
+	for _, line := range cleanLines {
+		low := strings.ToLower(strings.TrimSpace(strings.TrimRight(line, ":")))
+		// Normalize internal spacing around slashes for section matching
+		normSec := regexp.MustCompile(`\s+`).ReplaceAllString(low, " ")
+		switch normSec {
+		case "summary", "about", "professional summary", "profile", "profile summary", "profil":
 			flushExp()
 			section = "summary"
 			continue
-		case "experience", "work experience", "employment", "employment history", "professional experience", "berufserfahrung":
+		case "experience", "work experience", "employment", "employment history", "professional experience", "professional/ industry experience", "professional/industry experience", "industry experience", "berufserfahrung":
 			flushExp()
 			section = "experience"
 			continue
@@ -414,11 +502,11 @@ func deterministicParse(raw string) *ExtractedProfile {
 			flushExp()
 			section = "skills"
 			continue
-		case "education", "ausbildung", "studium":
+		case "education", "educational background", "academic background", "ausbildung", "studium":
 			flushExp()
 			section = "education"
 			continue
-		case "certifications", "licenses & certifications", "certificates", "zertifizierungen":
+		case "certifications", "licenses & certifications", "professional licenses & certificates", "licenses and certifications", "certificates", "zertifizierungen":
 			flushExp()
 			section = "certifications"
 			continue
@@ -426,95 +514,184 @@ func deterministicParse(raw string) *ExtractedProfile {
 			flushExp()
 			section = "languages"
 			continue
-		case "projects", "projekte":
+		case "projects", "projects/lead works", "projects / lead works", "key projects", "projekte":
 			flushExp()
 			section = "projects"
 			continue
-		}
-
-		if idx <= 1 {
+		case "leadership", "leadership experience":
+			flushExp()
+			section = "leadership"
+			continue
+		case "awards", "awards & honors", "awards & involvement", "honors & awards", "honors-awards":
+			flushExp()
+			section = "awards"
+			continue
+		case "strength/ attributes", "strengths/ attributes", "strengths & attributes", "strengths", "references", "referees":
+			flushExp()
+			section = "ignore"
 			continue
 		}
+
 		switch section {
 		case "summary":
-			summaryBuf = append(summaryBuf, line)
+			summaryBuf = append(summaryBuf, stripBulletNoise(line))
+
 		case "skills":
-			for _, token := range splitList(line) {
-				if len(token) >= 2 && len(token) <= 60 {
-					p.Skills = append(p.Skills, ExtractedSkill{Name: token, Category: "technical", Proficiency: "advanced"})
+			// Multi-column bulleted skills (e.g. "• C++/C#/Rust   • CI/CD Pipelines   • Java/Javascript")
+			if strings.ContainsAny(line, "•▪●❖") {
+				segs := regexp.MustCompile(`[•▪●❖]+`).Split(line, -1)
+				for _, seg := range segs {
+					if tok := strings.TrimSpace(seg); len(tok) >= 2 && len(tok) <= 65 {
+						p.Skills = append(p.Skills, ExtractedSkill{Name: tok, Category: "technical", Proficiency: "advanced"})
+					}
+				}
+			} else {
+				for _, col := range splitLayoutCols(line) {
+					for _, token := range splitList(col) {
+						if len(token) >= 2 && len(token) <= 60 {
+							p.Skills = append(p.Skills, ExtractedSkill{Name: token, Category: "technical", Proficiency: "advanced"})
+						}
+					}
 				}
 			}
+
 		case "experience":
-			if m := reDateRange.FindStringSubmatch(line); m != nil {
-				if curExp == nil {
-					curExp = &ExtractedExperience{}
-				}
-				curExp.StartDate = strings.TrimSpace(m[1])
-				curExp.EndDate = strings.TrimSpace(m[2])
-				curExp.IsCurrent = strings.Contains(strings.ToLower(curExp.EndDate), "present") || strings.Contains(strings.ToLower(curExp.EndDate), "current")
-				// Extract any title/company prefix on the same line
-				prefix := strings.TrimSpace(reDateRange.ReplaceAllString(line, ""))
-				prefix = strings.Trim(prefix, "|-, ")
-				if prefix != "" && curExp.JobTitle == "" {
-					title, emp := splitTitleEmployer(prefix)
-					curExp.JobTitle = title
-					curExp.Employer = emp
-				}
-			} else if strings.HasPrefix(line, "-") || strings.HasPrefix(line, "•") || strings.HasPrefix(line, "*") {
-				bullet := strings.TrimSpace(strings.TrimLeft(line, "-•* "))
+			if isBulletLine(line) {
+				bullet := stripBulletNoise(line)
 				if curExp != nil && bullet != "" {
 					curExp.Responsibilities = append(curExp.Responsibilities, bullet)
-					if regexp.MustCompile(`\d+%|\$\d+|reduced|improved|led|built|automated|deployed`).MatchString(strings.ToLower(bullet)) {
+					if regexp.MustCompile(`\d+%|\$\d+|reduced|improved|led|built|automated|deployed|designed`).MatchString(strings.ToLower(bullet)) {
 						curExp.Achievements = append(curExp.Achievements, bullet)
 					}
 				}
-			} else if strings.Contains(line, " at ") || strings.Contains(line, " | ") || strings.Contains(line, " - ") || strings.Contains(line, " @ ") {
+				continue
+			}
+			// Check for tabular employer line with date range or multi-year (e.g. "Comsec Technology Solutions Ltd.   East Legon, Accra   2023 – Present")
+			dateMatch := reDateRange.FindStringSubmatch(line)
+			multiYrMatch := reMultiYear.FindStringSubmatch(line)
+			if dateMatch != nil || multiYrMatch != nil {
+				flushExp()
+				var sd, ed string
+				var prefix string
+				if dateMatch != nil {
+					sd = strings.TrimSpace(dateMatch[1])
+					ed = strings.TrimSpace(dateMatch[2])
+					prefix = strings.TrimSpace(reDateRange.ReplaceAllString(line, ""))
+				} else {
+					sd = strings.TrimSpace(multiYrMatch[1])
+					prefix = strings.TrimSpace(reMultiYear.ReplaceAllString(line, ""))
+				}
+				cols := splitLayoutCols(prefix)
+				ex := &ExtractedExperience{
+					StartDate: sd,
+					EndDate:   ed,
+					IsCurrent: strings.Contains(strings.ToLower(ed), "present") || strings.Contains(strings.ToLower(ed), "current") || strings.Contains(strings.ToLower(ed), "heute"),
+				}
+				if len(cols) >= 2 {
+					ex.Employer = cols[0]
+					ex.Location = cols[1]
+				} else if len(cols) == 1 {
+					title, emp := splitTitleEmployer(cols[0])
+					if emp != "" {
+						ex.JobTitle = title
+						ex.Employer = emp
+					} else {
+						ex.Employer = cols[0]
+					}
+				}
+				curExp = ex
+			} else if curExp != nil && curExp.JobTitle == "" && len(curExp.Responsibilities) == 0 {
+				// Line immediately following Employer + Dates is the Job Title!
+				curExp.JobTitle = strings.TrimSpace(line)
+			} else if curExp != nil && len(curExp.Responsibilities) > 0 {
+				// Wrapped continuation line of the previous bullet!
+				last := len(curExp.Responsibilities) - 1
+				curExp.Responsibilities[last] = strings.TrimSpace(curExp.Responsibilities[last] + " " + line)
+			} else if strings.Contains(line, " at ") || strings.Contains(line, " | ") || strings.Contains(line, " @ ") {
 				flushExp()
 				title, emp := splitTitleEmployer(line)
 				curExp = &ExtractedExperience{JobTitle: title, Employer: emp}
-			} else if curExp == nil {
-				curExp = &ExtractedExperience{Employer: line}
-			} else if curExp.JobTitle == "" {
-				curExp.JobTitle = line
-			} else {
-				curExp.Description = strings.TrimSpace(curExp.Description + " " + line)
 			}
+
 		case "education":
-			ed := ExtractedEducation{}
-			if m := reDateRange.FindStringSubmatch(line); m != nil {
-				ed.StartDate = strings.TrimSpace(m[1])
-				ed.EndDate = strings.TrimSpace(m[2])
-				line = strings.TrimSpace(reDateRange.ReplaceAllString(line, ""))
-			}
-			parts := splitPipeOrComma(line)
-			if len(parts) >= 2 {
-				ed.Degree = parts[0]
-				ed.Institution = parts[1]
-				if len(parts) >= 3 {
-					ed.FieldOfStudy = parts[2]
-				}
-			} else {
-				ed.Institution = line
-			}
-			if ed.Institution != "" {
-				p.Education = append(p.Education, ed)
-			}
-		case "certifications":
-			clean := strings.TrimSpace(strings.TrimLeft(line, "-•*▪●❖ "))
-			parts := splitPipeOrComma(clean)
-			if len(parts) == 0 {
+			lowEdu := strings.ToLower(line)
+			// Skip coursework/GPA continuation lines cleanly so they never become fake universities!
+			if strings.HasPrefix(lowEdu, "relevant coursework") || strings.HasPrefix(lowEdu, "coursework") ||
+				strings.HasPrefix(lowEdu, "fgpa") || strings.HasPrefix(lowEdu, "cgpa") || strings.HasPrefix(lowEdu, "gpa") ||
+				strings.HasPrefix(lowEdu, "(first class") || strings.HasPrefix(lowEdu, "(second class") ||
+				strings.HasPrefix(lowEdu, "agona ") || strings.HasPrefix(lowEdu, "& ") {
 				continue
 			}
-			c := ExtractedCert{Name: parts[0]}
-			if len(parts) >= 2 {
-				c.Issuer = parts[1]
+			// Attach "Major: ..." directly to the most recent education entry's FieldOfStudy
+			if strings.HasPrefix(lowEdu, "major:") {
+				if len(p.Education) > 0 {
+					maj := strings.TrimSpace(line[len("major:"):])
+					// Strip any trailing FGPA column
+					maj = strings.TrimSpace(regexp.MustCompile(`(?i)\s+FGPA:.*$`).ReplaceAllString(maj, ""))
+					if maj != "" {
+						p.Education[len(p.Education)-1].FieldOfStudy = maj
+					}
+				}
+				continue
 			}
-			if len(parts) >= 3 {
-				c.IssueDate = parts[2]
+			// Only start a new Education row when it has a date range or looks like a real institution line
+			ed := ExtractedEducation{}
+			workLine := line
+			hasDate := false
+			if m := reDateRange.FindStringSubmatch(workLine); m != nil {
+				hasDate = true
+				ed.StartDate = strings.TrimSpace(m[1])
+				ed.EndDate = strings.TrimSpace(m[2])
+				workLine = strings.TrimSpace(reDateRange.ReplaceAllString(workLine, ""))
+			}
+			cols := splitLayoutCols(workLine)
+			if len(cols) >= 2 {
+				ed.Institution = cols[0]
+				ed.Degree = cols[1]
+				if len(cols) >= 3 {
+					ed.FieldOfStudy = cols[2]
+				}
+			} else if len(cols) == 1 && (hasDate || reSchoolTokens.MatchString(cols[0])) {
+				parts := splitPipeOrComma(cols[0])
+				if len(parts) >= 2 {
+					ed.Institution = parts[0]
+					ed.Degree = parts[1]
+					if len(parts) >= 3 {
+						ed.FieldOfStudy = parts[2]
+					}
+				} else {
+					ed.Institution = cols[0]
+				}
+			}
+			if ed.Institution != "" && (hasDate || reSchoolTokens.MatchString(ed.Institution)) {
+				p.Education = append(p.Education, ed)
+			}
+
+		case "certifications":
+			clean := stripBulletNoise(line)
+			if clean == "" {
+				continue
+			}
+			c := ExtractedCert{}
+			if ym := reEndYear.FindStringSubmatch(clean); ym != nil {
+				c.IssueDate = ym[1]
+				clean = strings.TrimSpace(reEndYear.ReplaceAllString(clean, ""))
+			}
+			// Split "Certificate Name – Issuer" or "Certificate Name - Issuer" (never on commas!)
+			for _, sep := range []string{" – ", " — ", " - "} {
+				if idx := strings.LastIndex(clean, sep); idx > 4 {
+					c.Name = strings.TrimSpace(clean[:idx])
+					c.Issuer = strings.TrimSpace(clean[idx+len(sep):])
+					break
+				}
+			}
+			if c.Name == "" {
+				c.Name = clean
 			}
 			if c.Name != "" {
 				p.Certifications = append(p.Certifications, c)
 			}
+
 		case "languages":
 			for _, item := range splitList(line) {
 				parts := strings.SplitN(item, "(", 2)
@@ -530,10 +707,69 @@ func deterministicParse(raw string) *ExtractedProfile {
 					p.Languages = append(p.Languages, ExtractedLanguage{Language: lang, Proficiency: prof})
 				}
 			}
+
 		case "projects":
-			clean := strings.TrimSpace(strings.TrimLeft(line, "-•* "))
-			if clean != "" {
-				p.Projects = append(p.Projects, clean)
+			if isBulletLine(line) {
+				clean := stripBulletNoise(line)
+				if clean != "" {
+					p.Projects = append(p.Projects, clean)
+					p.ProjectEntries = append(p.ProjectEntries, ExtractedCustomEntry{Title: clean})
+				}
+			} else if len(p.ProjectEntries) > 0 {
+				// Wrapped continuation line
+				last := len(p.ProjectEntries) - 1
+				p.ProjectEntries[last].Title = strings.TrimSpace(p.ProjectEntries[last].Title + " " + line)
+				p.Projects[last] = p.ProjectEntries[last].Title
+			}
+
+		case "leadership":
+			clean := stripBulletNoise(line)
+			if clean == "" {
+				continue
+			}
+			entry := ExtractedCustomEntry{}
+			work := clean
+			if m := reDateRange.FindStringSubmatch(work); m != nil {
+				entry.Period = strings.TrimSpace(m[1]) + " – " + strings.TrimSpace(m[2])
+				work = strings.TrimSpace(reDateRange.ReplaceAllString(work, ""))
+			} else if ym := reEndYear.FindStringSubmatch(work); ym != nil {
+				entry.Period = ym[1]
+				work = strings.TrimSpace(reEndYear.ReplaceAllString(work, ""))
+			}
+			cols := splitLayoutCols(work)
+			if len(cols) >= 2 {
+				entry.Organization = cols[0]
+				entry.Title = cols[1]
+			} else {
+				entry.Title = work
+			}
+			if entry.Title != "" {
+				p.LeadershipEntries = append(p.LeadershipEntries, entry)
+			}
+
+		case "awards":
+			clean := stripBulletNoise(line)
+			if clean == "" {
+				continue
+			}
+			entry := ExtractedCustomEntry{}
+			work := clean
+			if m := reDateRange.FindStringSubmatch(work); m != nil {
+				entry.Period = strings.TrimSpace(m[1]) + " – " + strings.TrimSpace(m[2])
+				work = strings.TrimSpace(reDateRange.ReplaceAllString(work, ""))
+			} else if ym := reEndYear.FindStringSubmatch(work); ym != nil {
+				entry.Period = ym[1]
+				work = strings.TrimSpace(reEndYear.ReplaceAllString(work, ""))
+			}
+			cols := splitLayoutCols(work)
+			if len(cols) >= 2 {
+				entry.Organization = cols[0]
+				entry.Title = cols[1]
+			} else {
+				entry.Title = work
+			}
+			if entry.Title != "" {
+				p.AwardEntries = append(p.AwardEntries, entry)
 			}
 		}
 	}
@@ -550,11 +786,19 @@ func deterministicParse(raw string) *ExtractedProfile {
 		}
 	}
 	p.Skills = dedupSkills(p.Skills)
-	if len(p.Experience) > 0 && p.CurrentRole == "" {
-		p.CurrentRole = p.Experience[0].JobTitle
+	if len(p.Experience) > 0 {
+		if p.CurrentRole == "" {
+			p.CurrentRole = p.Experience[0].JobTitle
+		}
+		if p.Headline == "" {
+			p.Headline = p.Experience[0].JobTitle
+		}
 	}
 	if p.YearsOfExperience == 0 && len(p.Experience) > 0 {
-		p.YearsOfExperience = float64(len(p.Experience)) * 2.5
+		p.YearsOfExperience = float64(len(p.Experience)) * 1.5
+		if p.YearsOfExperience > 8 {
+			p.YearsOfExperience = 6
+		}
 	}
 	return p
 }

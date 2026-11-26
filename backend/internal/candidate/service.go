@@ -658,7 +658,7 @@ func (s *Service) UploadCV(ctx context.Context, userID, filename string, data []
 		return nil, nil, err
 	}
 
-	if err := s.ingestExtractedProfile(ctx, cid, parsed, "uploaded_cv", doc.OriginalName); err != nil {
+	if err := s.ingestExtractedProfile(ctx, cid, parsed, "uploaded_cv", doc.OriginalName, true); err != nil {
 		return nil, nil, err
 	}
 	// Record initial master CV version referencing uploaded file
@@ -785,7 +785,7 @@ func (s *Service) GenerateFullCVFromLinkedIn(ctx context.Context, userID, rawURL
 			if json.Unmarshal(rawBytes, &parsed) == nil {
 				cur, gErr := s.GetFullProfileByID(ctx, cid)
 				if gErr == nil && (len(cur.Experience) == 0 || len(cur.Education) == 0 || len(cur.Skills) == 0) {
-					_ = s.ingestExtractedProfile(ctx, cid, &parsed, "linkedin_pdf", rec.ProfileURL)
+					_ = s.ingestExtractedProfile(ctx, cid, &parsed, "linkedin_pdf", rec.ProfileURL, false)
 				}
 			}
 		}
@@ -801,7 +801,7 @@ func (s *Service) GenerateFullCVFromLinkedIn(ctx context.Context, userID, rawURL
 				if strings.Contains(resp.Request.URL.Path, "authwall") || strings.Contains(bodyStr, "authwall") {
 					_, _ = s.store.Pool.Exec(ctx, `UPDATE linkedin_profiles SET last_error='LinkedIn public fetch gated by authwall; upload official LinkedIn PDF/JSON export for full history.' WHERE id=$1`, rec.ID)
 				} else if parsed, pErr := ParseCandidateText(ctx, s.router, stripHTMLTags(bodyStr), "linkedin_public:"+rec.VanitySlug, s.getCloudConsent(ctx, cid)); pErr == nil && (parsed.FullName != "" || len(parsed.Skills) > 0) {
-					_ = s.ingestExtractedProfile(ctx, cid, parsed, "linkedin_pdf", rec.ProfileURL)
+					_ = s.ingestExtractedProfile(ctx, cid, parsed, "linkedin_pdf", rec.ProfileURL, false)
 				}
 			}
 		}
@@ -948,11 +948,23 @@ func (s *Service) reconcileLinkedInWithProfile(ctx context.Context, cid string, 
 	// If the candidate has no existing CV data yet, safely populate directly with linkedin_pdf provenance!
 	hasExistingCV := existing.FullName != "" && (len(existing.Experience) > 0 || len(existing.Skills) > 0 || existing.ProfessionalSummary != "")
 	if !hasExistingCV {
-		if err := s.ingestExtractedProfile(ctx, cid, li, "linkedin_pdf", sourceRef); err != nil {
+		if err := s.ingestExtractedProfile(ctx, cid, li, "linkedin_pdf", sourceRef, false); err != nil {
 			return nil, err
 		}
 		return []ReconciliationItem{}, nil
 	}
+
+	// Auto-fill blank scalar fields from LinkedIn immediately without overwriting existing CV values
+	_, _ = s.store.Pool.Exec(ctx, `
+		UPDATE candidate_profiles SET
+			headline = COALESCE(NULLIF(headline,''), NULLIF($2,'')),
+			professional_summary = COALESCE(NULLIF(professional_summary,''), NULLIF($3,'')),
+			city = COALESCE(NULLIF(city,''), NULLIF($4,'')),
+			country = COALESCE(NULLIF(country,''), NULLIF($5,'')),
+			linkedin_url = COALESCE(NULLIF(linkedin_url,''), NULLIF($6,'')),
+			updated_at = NOW()
+		WHERE id = $1
+	`, cid, li.Headline, li.ProfessionalSummary, li.City, li.Country, li.LinkedInURL)
 
 	// Clear old unresolved items before regenerating fresh diff
 	_, _ = s.store.Pool.Exec(ctx, `DELETE FROM profile_reconciliation_items WHERE candidate_id=$1 AND approval_status='pending'`, cid)
@@ -1475,7 +1487,7 @@ Sincerely,
 		detail, employer, nonEmpty(prof.FullName, "Candidate"))
 }
 
-func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed *ExtractedProfile, sourceType, sourceRef string) error {
+func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed *ExtractedProfile, sourceType, sourceRef string, replaceExisting bool) error {
 	_, err := s.store.Pool.Exec(ctx, `
 		UPDATE candidate_profiles SET
 			full_name = COALESCE(NULLIF($2,''), full_name),
@@ -1510,6 +1522,22 @@ func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed
 		}
 	}
 
+	// When uploading a fresh CV document, replace stale structured sections if the new CV extracted valid rows
+	if replaceExisting {
+		if len(parsed.Skills) > 0 {
+			_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_skills WHERE candidate_id=$1`, cid)
+		}
+		if len(parsed.Experience) > 0 {
+			_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_experience WHERE candidate_id=$1`, cid)
+		}
+		if len(parsed.Education) > 0 {
+			_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_education WHERE candidate_id=$1`, cid)
+		}
+		if len(parsed.Certifications) > 0 {
+			_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_certifications WHERE candidate_id=$1`, cid)
+		}
+	}
+
 	for _, sk := range parsed.Skills {
 		cat := sk.Category
 		if cat != "technical" && cat != "soft" && cat != "tool" && cat != "domain" && cat != "language" {
@@ -1521,7 +1549,7 @@ func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed
 			ON CONFLICT (candidate_id, name, category) DO NOTHING
 		`, cid, sk.Name, cat, nonEmpty(sk.Proficiency, "advanced"), sourceType, sourceRef)
 	}
-	for _, ex := range parsed.Experience {
+	for idx, ex := range parsed.Experience {
 		if ex.Employer == "" && ex.JobTitle == "" {
 			continue
 		}
@@ -1529,26 +1557,26 @@ func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed
 		_ = s.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM candidate_experience WHERE candidate_id=$1 AND LOWER(employer)=LOWER($2) AND LOWER(job_title)=LOWER($3))`, cid, ex.Employer, ex.JobTitle).Scan(&exists)
 		if !exists {
 			_, _ = s.store.Pool.Exec(ctx, `
-				INSERT INTO candidate_experience (candidate_id, employer, job_title, location, start_date, end_date, is_current, description, responsibilities, achievements, technologies, source_type, source_ref)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-			`, cid, ex.Employer, ex.JobTitle, ex.Location, ex.StartDate, ex.EndDate, ex.IsCurrent, ex.Description,
+				INSERT INTO candidate_experience (candidate_id, employer, job_title, location, start_date, end_date, is_current, display_order, description, responsibilities, achievements, technologies, source_type, source_ref)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+			`, cid, ex.Employer, ex.JobTitle, ex.Location, ex.StartDate, ex.EndDate, ex.IsCurrent, idx, ex.Description,
 				nonNilSlice(ex.Responsibilities), nonNilSlice(ex.Achievements), nonNilSlice(ex.Technologies), sourceType, sourceRef)
 		}
 	}
-	for _, ed := range parsed.Education {
+	for idx, ed := range parsed.Education {
 		if ed.Institution == "" {
 			continue
 		}
 		var exists bool
-		_ = s.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM candidate_education WHERE candidate_id=$1 AND LOWER(institution)=LOWER($2))`, cid, ed.Institution).Scan(&exists)
+		_ = s.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM candidate_education WHERE candidate_id=$1 AND LOWER(institution)=LOWER($2) AND LOWER(degree)=LOWER($3))`, cid, ed.Institution, ed.Degree).Scan(&exists)
 		if !exists {
 			_, _ = s.store.Pool.Exec(ctx, `
-				INSERT INTO candidate_education (candidate_id, institution, degree, field_of_study, start_date, end_date, source_type, source_ref)
-				VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-			`, cid, ed.Institution, ed.Degree, ed.FieldOfStudy, ed.StartDate, ed.EndDate, sourceType, sourceRef)
+				INSERT INTO candidate_education (candidate_id, institution, degree, field_of_study, start_date, end_date, display_order, source_type, source_ref)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+			`, cid, ed.Institution, ed.Degree, ed.FieldOfStudy, ed.StartDate, ed.EndDate, idx, sourceType, sourceRef)
 		}
 	}
-	for _, c := range parsed.Certifications {
+	for idx, c := range parsed.Certifications {
 		if c.Name == "" {
 			continue
 		}
@@ -1556,9 +1584,9 @@ func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed
 		_ = s.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM candidate_certifications WHERE candidate_id=$1 AND LOWER(name)=LOWER($2))`, cid, c.Name).Scan(&exists)
 		if !exists {
 			_, _ = s.store.Pool.Exec(ctx, `
-				INSERT INTO candidate_certifications (candidate_id, name, issuer, issue_date, expiry_date, source_type, source_ref)
-				VALUES ($1,$2,$3,$4,$5,$6,$7)
-			`, cid, c.Name, c.Issuer, c.IssueDate, c.ExpiryDate, sourceType, sourceRef)
+				INSERT INTO candidate_certifications (candidate_id, name, issuer, issue_date, expiry_date, display_order, source_type, source_ref)
+				VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+			`, cid, c.Name, c.Issuer, c.IssueDate, c.ExpiryDate, idx, sourceType, sourceRef)
 		}
 	}
 	for _, l := range parsed.Languages {
@@ -1570,6 +1598,50 @@ func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed
 			VALUES ($1,$2,$3,$4,$5)
 			ON CONFLICT (candidate_id, language) DO NOTHING
 		`, cid, l.Language, nonEmpty(l.Proficiency, "professional"), sourceType, sourceRef)
+	}
+
+	// Populate optional toggleable custom sections (Projects, Leadership, Awards) while preserving user settings
+	if len(parsed.ProjectEntries) > 0 || len(parsed.LeadershipEntries) > 0 || len(parsed.AwardEntries) > 0 {
+		var curRaw []byte
+		_ = s.store.Pool.QueryRow(ctx, `SELECT COALESCE(custom_sections, '{}'::jsonb) FROM candidate_profiles WHERE id=$1`, cid).Scan(&curRaw)
+		var cs CustomSections
+		if len(curRaw) > 0 {
+			_ = json.Unmarshal(curRaw, &cs)
+		}
+		normalizeCustomSections(&cs)
+		toCustomItems := func(in []ExtractedCustomEntry) []CustomSectionItem {
+			out := make([]CustomSectionItem, 0, len(in))
+		toCustomItems := func(in []ExtractedCustomEntry) []CustomSectionEntry {
+			out := make([]CustomSectionEntry, 0, len(in))
+			for _, it := range in {
+				out = append(out, CustomSectionItem{
+				out = append(out, CustomSectionEntry{
+					Title:        it.Title,
+					Role:         it.Role,
+					Organization: it.Organization,
+					Location:     it.Location,
+					Period:       it.Period,
+					URL:          it.URL,
+					Highlights:   it.Highlights,
+				})
+			}
+			return out
+		}
+		if len(parsed.ProjectEntries) > 0 && (replaceExisting || len(cs.Projects.Items) == 0) {
+			cs.Projects.Enabled = true
+			cs.Projects.Items = toCustomItems(parsed.ProjectEntries)
+		}
+		if len(parsed.LeadershipEntries) > 0 && (replaceExisting || len(cs.Leadership.Items) == 0) {
+			cs.Leadership.Enabled = true
+			cs.Leadership.Items = toCustomItems(parsed.LeadershipEntries)
+		}
+		if len(parsed.AwardEntries) > 0 && (replaceExisting || len(cs.Awards.Items) == 0) {
+			cs.Awards.Enabled = true
+			cs.Awards.Items = toCustomItems(parsed.AwardEntries)
+		}
+		if b, mErr := json.Marshal(cs); mErr == nil {
+			_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_profiles SET custom_sections=$2::jsonb, updated_at=NOW() WHERE id=$1`, cid, string(b))
+		}
 	}
 	return nil
 }
