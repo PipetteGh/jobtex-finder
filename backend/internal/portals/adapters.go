@@ -316,60 +316,87 @@ func (a *arbeitnowAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]D
 	return a.SearchJobs(ctx, q)
 }
 func (a *arbeitnowAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.arbeitnow.com/api/job-board-api", nil)
-	if err != nil {
-		return nil, err
+	maxPages := 1
+	if q.Limit <= 0 || q.Limit > 20 {
+		maxPages = 3
 	}
-	req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
-	resp, err := a.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("arbeitnow returned HTTP %d", resp.StatusCode)
-	}
-	var payload struct {
-		Data []struct {
-			Slug        string   `json:"slug"`
-			CompanyName string   `json:"company_name"`
-			Title       string   `json:"title"`
-			Description string   `json:"description"`
-			Remote      bool     `json:"remote"`
-			URL         string   `json:"url"`
-			Tags        []string `json:"tags"`
-			Location    string   `json:"location"`
-		} `json:"data"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, err
-	}
+	seenSlugs := map[string]bool{}
 	var out []DiscoveredVacancy
-	for _, j := range payload.Data {
-		desc := stripHTML(j.Description)
-		if !matchesFilters(j.Title+" "+desc+" "+strings.Join(j.Tags, " "), j.Location, q) {
-			continue
+	for page := 1; page <= maxPages; page++ {
+		apiURL := fmt.Sprintf("https://www.arbeitnow.com/api/job-board-api?page=%d", page)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL, nil)
+		if err != nil {
+			return out, err
 		}
-		wm := "onsite"
-		if j.Remote {
-			wm = "remote"
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil {
+			if len(out) > 0 {
+				return out, nil
+			}
+			return nil, err
 		}
-		visa := strings.Contains(strings.ToLower(desc), "visa")
-		out = append(out, DiscoveredVacancy{
-			ExternalID:      j.Slug,
-			Title:           j.Title,
-			EmployerName:    j.CompanyName,
-			Location:        j.Location,
-			Country:         inferCountry(j.Location),
-			WorkMode:        wm,
-			Description:     desc,
-			VisaSponsorship: &visa,
-			ApplicationURL:  j.URL,
-			SourceURL:       j.URL,
-			SourcePortal:    "Arbeitnow",
-		})
-		if q.Limit > 0 && len(out) >= q.Limit {
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			if len(out) > 0 {
+				return out, nil
+			}
+			return nil, fmt.Errorf("arbeitnow returned HTTP %d", resp.StatusCode)
+		}
+		var payload struct {
+			Data []struct {
+				Slug        string   `json:"slug"`
+				CompanyName string   `json:"company_name"`
+				Title       string   `json:"title"`
+				Description string   `json:"description"`
+				Remote      bool     `json:"remote"`
+				URL         string   `json:"url"`
+				Tags        []string `json:"tags"`
+				Location    string   `json:"location"`
+				CreatedAt   int64    `json:"created_at"`
+			} `json:"data"`
+		}
+		decErr := json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		if decErr != nil {
+			if len(out) > 0 {
+				return out, nil
+			}
+			return nil, decErr
+		}
+		if len(payload.Data) == 0 {
 			break
+		}
+		for _, j := range payload.Data {
+			if seenSlugs[j.Slug] {
+				continue
+			}
+			seenSlugs[j.Slug] = true
+			desc := stripHTML(j.Description)
+			if !matchesFilters(j.Title+" "+desc+" "+strings.Join(j.Tags, " "), j.Location, q) {
+				continue
+			}
+			wm := "onsite"
+			if j.Remote {
+				wm = "remote"
+			}
+			visa := strings.Contains(strings.ToLower(desc), "visa")
+			out = append(out, DiscoveredVacancy{
+				ExternalID:      j.Slug,
+				Title:           j.Title,
+				EmployerName:    j.CompanyName,
+				Location:        j.Location,
+				Country:         inferCountry(j.Location),
+				WorkMode:        wm,
+				Description:     desc,
+				VisaSponsorship: &visa,
+				ApplicationURL:  j.URL,
+				SourceURL:       j.URL,
+				SourcePortal:    "Arbeitnow",
+			})
+			if q.Limit > 0 && len(out) >= q.Limit {
+				return out, nil
+			}
 		}
 	}
 	return out, nil

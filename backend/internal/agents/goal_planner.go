@@ -301,7 +301,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		if minScore <= 0 {
 			minScore = 60
 		}
-		remaining := 5
+		remaining := 10
 		if !unlimited && goal.ApplicationTarget > 0 {
 			rem := goal.ApplicationTarget - submittedCount - inFlightApps
 			if rem < remaining {

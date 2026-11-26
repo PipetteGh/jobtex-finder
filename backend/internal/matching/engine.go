@@ -312,6 +312,10 @@ func Evaluate(prof *candidate.FullProfile, vac VacancyInput, w Weights) MatchRes
 		weighted = math.Min(weighted, 28.0)
 		res.Concerns = append(res.Concerns, "No verified technical skill or role overlap detected with candidate profile")
 	}
+	if isNonITRoleTitle(vac.Title) && isITCandidate(candCorpus) {
+		weighted = math.Min(weighted, 24.0)
+		res.Concerns = append(res.Concerns, "Role title is outside candidate's IT/Engineering domain")
+	}
 
 	res.OverallScore = round2(weighted)
 	switch {
@@ -554,30 +558,49 @@ func hasWholeToken(corpus, needle string) bool {
 	return regexp.MustCompile(pattern).MatchString(corpus)
 }
 
+func isITCandidate(candCorpus string) bool {
+	candITSignals := []string{"cybersecurity", "cloud", "network", "software", "linux", "aws", "devops", "system", "security", "python", "information technology", "computer science"}
+	for _, sig := range candITSignals {
+		if strings.Contains(candCorpus, sig) {
+			return true
+		}
+	}
+	return false
+}
+
+func isNonITRoleTitle(vacTitle string) bool {
+	lowTitle := strings.ToLower(vacTitle)
+	nonITBlockers := []string{
+		"compliance counsel", "finance & controlling", "office manager", "administrative assistant",
+		"administrative business partner", "executive assistant", "health and safety",
+		"kaufmännisch", "kaufmaennisch", "buchhaltung", "rechtsanwalt", "human resources",
+		"talent acquisition", "recruiter", "vertrieb", "sales manager", "inside sales",
+		"account executive", "revenue operations", "accountant", "corporate accountant",
+		"copywriter", "freelance writer", "content reviewer", "patient care", "customer service",
+		"customer success", "payment integrity", "chief of staff", "structured finance",
+		"vice president, biddable", "real estate", "marketing manager", "social media",
+		"tax manager", "payroll", "nurse", "doctor", "receptionist", "driver", "warehouse",
+		"waiter", "chef", "cleaner", "housekeeping", "cashier", "retail",
+	}
+	for _, blk := range nonITBlockers {
+		if strings.Contains(lowTitle, blk) {
+			return true
+		}
+	}
+	return false
+}
+
 // detectITDomainOverlap recognizes genuine English & German IT/Tech/Cybersecurity/Cloud/SysAdmin/Software
 // job titles even when a portal list page only provides a short title snippet, while keeping non-IT roles
 // (Finance, Legal, Compliance, Office Manager, Sales, HR) strictly excluded.
 func detectITDomainOverlap(vacTitle, lowDesc, candCorpus string) []string {
-	candITSignals := []string{"cybersecurity", "cloud", "network", "software", "linux", "aws", "devops", "system", "security", "python", "information technology", "computer science"}
-	candIsIT := false
-	for _, sig := range candITSignals {
-		if strings.Contains(candCorpus, sig) {
-			candIsIT = true
-			break
-		}
-	}
-	if !candIsIT {
+	if !isITCandidate(candCorpus) {
 		return nil
 	}
-
-	lowTitle := strings.ToLower(vacTitle)
-	// Exclude clearly non-IT internships/legal/office/finance roles unless title explicitly has strong IT engineering terms
-	nonITBlockers := []string{"compliance counsel", "finance & controlling", "office manager", "administrative assistant", "health and safety", "kaufmännisch", "kaufmaennisch", "buchhaltung", "rechtsanwalt", "human resources", "recruiter", "vertrieb", "sales manager"}
-	for _, blk := range nonITBlockers {
-		if strings.Contains(lowTitle, blk) {
-			return nil
-		}
+	if isNonITRoleTitle(vacTitle) {
+		return nil
 	}
+	lowTitle := strings.ToLower(vacTitle)
 
 	itTitlePatterns := []struct {
 		needle string
