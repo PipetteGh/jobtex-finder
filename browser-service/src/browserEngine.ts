@@ -61,7 +61,7 @@ export class BrowserEngine {
   private async newPage(sessionId?: string): Promise<{ page: Page; cleanup: () => Promise<void> }> {
     if (sessionId && this.sessions.has(sessionId)) {
       const s = this.sessions.get(sessionId)!;
-      return { page: s.page, cleanup: async () => {} };
+      return { page: s.page, cleanup: async () => { } };
     }
     if (sessionId) {
       const userDir = path.join(this.profilesDir, sessionId.replace(/[^a-zA-Z0-9_-]/g, "_"));
@@ -109,7 +109,7 @@ export class BrowserEngine {
     try {
       await this.attachEgressFilter(page);
       await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
-      await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+      await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => { });
 
       // Attempt to fill search box if keywords provided and page has no job links yet
       if (keywords.length > 0 && !/\/suche\/|\/jobs\//i.test(page.url())) {
@@ -117,8 +117,8 @@ export class BrowserEngine {
         if ((await searchInput.count()) > 0 && (await searchInput.isVisible())) {
           await searchInput.fill(keywords[0]);
           await searchInput.press("Enter");
-          await page.waitForLoadState("domcontentloaded", { timeout: 10000 }).catch(() => {});
-          await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => {});
+          await page.waitForLoadState("domcontentloaded", { timeout: 10000 }).catch(() => { });
+          await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => { });
         }
       }
 
@@ -159,7 +159,7 @@ export class BrowserEngine {
                 });
               }
             }
-          } catch {}
+          } catch { }
         });
         // 2. Parse job-card DOM elements
         if (results.length === 0) {
@@ -236,7 +236,7 @@ export class BrowserEngine {
           Boolean(document.querySelector('input[type="checkbox"]'));
         const isMultiStep = Boolean(
           document.querySelector('#next-step-btn, button[data-next], button:not([type="submit"])') &&
-            /step\s*1|next step/i.test(bodyText)
+          /step\s*1|next step/i.test(bodyText)
         );
         const fields: Array<Record<string, unknown>> = [];
         document.querySelectorAll("form input, form select, form textarea").forEach((el) => {
@@ -329,7 +329,7 @@ export class BrowserEngine {
                 if (new URL(href).hostname !== curHost || /bewerben|apply/i.test(href)) {
                   return href;
                 }
-              } catch {}
+              } catch { }
             }
           }
           return "";
@@ -341,7 +341,7 @@ export class BrowserEngine {
             await page.goto(externalApplyURL, { waitUntil: "domcontentloaded", timeout: 25000 });
             await page.waitForTimeout(800);
             hasAppForm = await checkHasAppForm();
-          } catch {}
+          } catch { }
         }
       }
 
@@ -375,12 +375,12 @@ export class BrowserEngine {
               await loc.selectOption({ label: value }, { timeout: 1500 }).catch(async () => {
                 await loc.selectOption({ value }, { timeout: 1500 }).catch(async () => {
                   await loc.selectOption({ label: "Other / International" }, { timeout: 800 }).catch(async () => {
-                    await loc.selectOption({ label: "Other" }, { timeout: 800 }).catch(() => {});
+                    await loc.selectOption({ label: "Other" }, { timeout: 800 }).catch(() => { });
                   });
                 });
               });
             } else {
-              await loc.fill(value, { timeout: 3000 }).catch(() => {});
+              await loc.fill(value, { timeout: 3000 }).catch(() => { });
             }
             filledFields.push(label);
             return;
@@ -389,27 +389,27 @@ export class BrowserEngine {
       };
 
       const f = req.fields || {};
-      await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]'], f.first_name, "first_name");
-      await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]'], f.last_name, "last_name");
-      await tryFill(['input[name="full_name"]', 'input[name="name"]'], f.full_name, "full_name");
-      await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]'], f.email, "email");
-      await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]'], f.phone, "phone");
-      await tryFill(['select[name*="country" i]', 'input[name*="country" i]'], f.country, "country");
-      await tryFill(['input[name*="city" i]'], f.city, "city");
+      await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]', 'input[id*="vorname" i]', 'input[placeholder*="vorname" i]'], f.first_name, "first_name");
+      await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]', 'input[id*="nachname" i]', 'input[placeholder*="nachname" i]'], f.last_name, "last_name");
+      await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[placeholder*="ihr name" i]'], f.full_name, "full_name");
+      await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[placeholder*="e-mail" i]'], f.email, "email");
+      await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
+      await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]'], f.country, "country");
+      await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name*="ort" i]'], f.city, "city");
       await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
       await tryFill(['input[name*="github" i]'], f.github, "github");
-      await tryFill(['input[name*="notice" i]'], f.notice_period, "notice_period");
+      await tryFill(['input[name*="notice" i]', 'input[name*="eintritt" i]', 'input[name*="kuendigung" i]'], f.notice_period, "notice_period");
 
-      // Upload real CV & Cover Letter files when file inputs exist
+      // Upload real CV & Cover Letter files when file inputs exist (English + German DACH selectors)
       if (req.cv_file_path && fs.existsSync(req.cv_file_path)) {
-        const cvInput = page.locator('input[type="file"][name*="cv" i], input[type="file"][name*="resume" i], input[type="file"]').first();
+        const cvInput = page.locator('input[type="file"][name*="cv" i], input[type="file"][name*="resume" i], input[type="file"][name*="lebenslauf" i], input[type="file"][id*="lebenslauf" i], input[type="file"]').first();
         if ((await cvInput.count()) > 0) {
           await cvInput.setInputFiles(req.cv_file_path);
           filledFields.push("cv_upload");
         }
       }
       if (req.cover_letter_path && fs.existsSync(req.cover_letter_path)) {
-        const clInput = page.locator('input[type="file"][name*="cover" i], input[type="file"][name*="letter" i]').first();
+        const clInput = page.locator('input[type="file"][name*="cover" i], input[type="file"][name*="letter" i], input[type="file"][name*="anschreiben" i], input[type="file"][id*="anschreiben" i]').first();
         if ((await clInput.count()) > 0) {
           await clInput.setInputFiles(req.cover_letter_path);
           filledFields.push("cover_letter_upload");
@@ -418,11 +418,11 @@ export class BrowserEngine {
 
       let stepsCompleted = 1;
 
-      // Advance multi-step wizard if Next button is present
-      const nextBtn = page.locator('#next-step-btn, button:has-text("Next Step"), button:has-text("Continue")').first();
+      // Advance multi-step wizard if Next / German "Weiter" button is present
+      const nextBtn = page.locator('#next-step-btn, button:has-text("Next Step"), button:has-text("Continue"), button:has-text("Weiter"), button:has-text("Nächster Schritt"), button:has-text("Fortfahren")').first();
       if ((await nextBtn.count()) > 0 && (await nextBtn.isVisible())) {
         await nextBtn.click();
-        await page.waitForTimeout(300);
+        await page.waitForTimeout(400);
         stepsCompleted = 2;
       }
 
@@ -455,7 +455,7 @@ export class BrowserEngine {
         await checkboxes.nth(i).check();
       }
 
-      const submitBtn = page.locator('#submit-application-btn:visible, button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Submit application"):visible, button:has-text("Apply"):visible').first();
+      const submitBtn = page.locator('#submit-application-btn:visible, button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Submit application"):visible, button:has-text("Apply"):visible, button:has-text("Bewerbung absenden"):visible, button:has-text("Jetzt bewerben"):visible, button:has-text("Absenden"):visible, button:has-text("Abschicken"):visible, button:has-text("Bewerben"):visible').first();
       if ((await submitBtn.count()) === 0) {
         const shot = await this.saveScreenshot(page, "no_submit_btn");
         return {
@@ -469,7 +469,7 @@ export class BrowserEngine {
       }
 
       await Promise.all([
-        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => {}),
+        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { }),
         submitBtn.click(),
       ]);
       await page.waitForTimeout(1500);
@@ -569,11 +569,11 @@ export class BrowserEngine {
 
   async closeAll() {
     for (const s of this.sessions.values()) {
-      await s.context.close().catch(() => {});
+      await s.context.close().catch(() => { });
     }
     this.sessions.clear();
     if (this.browser) {
-      await this.browser.close().catch(() => {});
+      await this.browser.close().catch(() => { });
       this.browser = null;
     }
   }
