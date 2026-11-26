@@ -22,16 +22,25 @@ type Router struct {
 	vault      *security.Vault
 	egress     *security.EgressGuard
 	httpClient *http.Client
+	localSem   chan struct{}
 	rotCounter atomic.Uint64
 }
 
 // NewRouter creates a database-backed multi-provider LLM router.
 func NewRouter(store *db.Store, vault *security.Vault, egress *security.EgressGuard) *Router {
+	hc := egress.NewHTTPClient(90 * time.Second)
+	if tr, ok := hc.Transport.(*http.Transport); ok && tr != nil {
+		tr.MaxIdleConns = 16
+		tr.MaxIdleConnsPerHost = 4
+		tr.MaxConnsPerHost = 4
+		tr.IdleConnTimeout = 90 * time.Second
+	}
 	return &Router{
 		store:      store,
 		vault:      vault,
 		egress:     egress,
-		httpClient: egress.NewHTTPClient(90 * time.Second),
+		httpClient: hc,
+		localSem:   make(chan struct{}, 2),
 	}
 }
 
@@ -42,7 +51,7 @@ func (r *Router) SeedDefaultOllama(ctx context.Context, ollamaURL string) {
 	}
 	_, _ = r.store.Pool.Exec(ctx, `
 		INSERT INTO llm_providers (name, provider_type, base_url, default_model, is_enabled, is_local, priority, context_window, temperature, timeout_seconds, data_sharing_policy, health_status)
-		VALUES ('Local Ollama', 'ollama', $1, 'llama3.1:8b', TRUE, TRUE, 50, 32768, 0.2, 120, 'local_only', 'unknown')
+		VALUES ('Local Ollama', 'ollama', $1, 'llama3.1:8b', FALSE, TRUE, 50, 32768, 0.2, 120, 'local_only', 'unknown')
 		ON CONFLICT (name) DO NOTHING
 	`, ollamaURL)
 }
@@ -380,9 +389,36 @@ func (r *Router) Complete(ctx context.Context, req ChatRequest) (*ChatResponse, 
 		if callReq.Model == "" && modelOverride != "" {
 			callReq.Model = modelOverride
 		}
-		tctx, cancel := context.WithTimeout(ctx, time.Duration(maxInt(p.TimeoutSeconds, 30))*time.Second)
-		resp, err := cl.Complete(tctx, p, callReq)
-		cancel()
+		// Serialize concurrent calls to local/LAN Ollama GPU (max 2 in-flight) to prevent Windows/WARP WSAEACCES socket bursts!
+		var releaseLocal func()
+		if p.IsLocal && r.localSem != nil {
+			select {
+			case r.localSem <- struct{}{}:
+				releaseLocal = func() { <-r.localSem }
+			case <-ctx.Done():
+				errs = append(errs, fmt.Sprintf("%s skipped: %v", p.Name, ctx.Err()))
+				continue
+			}
+		}
+
+		var resp *ChatResponse
+		for attempt := 0; attempt < 2; attempt++ {
+			tctx, cancel := context.WithTimeout(ctx, time.Duration(maxInt(p.TimeoutSeconds, 30))*time.Second)
+			resp, err = cl.Complete(tctx, p, callReq)
+			cancel()
+			if err == nil {
+				break
+			}
+			lowErr := strings.ToLower(err.Error())
+			if attempt == 0 && (strings.Contains(lowErr, "connectex") || strings.Contains(lowErr, "access a socket") || strings.Contains(lowErr, "aborted") || strings.Contains(lowErr, "connection reset") || strings.Contains(lowErr, "eof")) {
+				time.Sleep(450 * time.Millisecond)
+				continue
+			}
+			break
+		}
+		if releaseLocal != nil {
+			releaseLocal()
+		}
 		if err != nil {
 			r.recordUsage(ctx, p, pickModel(callReq.Model, p.DefaultModel, ""), req, "", 0, 0, 0, 0, 0, 0, false, err.Error())
 			_, _ = r.store.Pool.Exec(ctx, `UPDATE llm_providers SET health_status='degraded', last_error=$2, last_checked_at=NOW() WHERE id=$1`, p.ID, err.Error())

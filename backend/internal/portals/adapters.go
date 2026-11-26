@@ -1210,6 +1210,19 @@ func extractJobPostingsFromHTML(pageURL, rawHTML string) []DiscoveredVacancy {
 
 func matchesFilters(haystack, loc string, q SearchQuery) bool {
 	low := strings.ToLower(haystack)
+	// Reject clearly non-IT Sales/HR/Legal/Marketing titles when searching IT/Tech/Support roles
+	firstLine := low
+	if idx := strings.IndexAny(firstLine, "\n."); idx > 0 && idx < 140 {
+		firstLine = firstLine[:idx]
+	}
+	if len(firstLine) > 120 {
+		firstLine = firstLine[:120]
+	}
+	nonITTitle := regexp.MustCompile(`(?i)\b(vp of sales|account executive|business development representative|bdr|sdr|people operations|human resources|hr partner|hr manager|recruiter|recruiting manager|talent acquisition|legal counsel|governance counsel|finance business partner|brand manager|growth marketing|paid media|content writer|payroll|sales manager|commercial strategy|event manager|marketing operations|office manager|medical writer)\b`)
+	itTitleKeep := regexp.MustCompile(`(?i)\b(it|ict|engineer|developer|software|security|cyber|cloud|devops|devsecops|sre|network|system|sysadmin|admin|support|helpdesk|service desk|technician|architect|data|analyst|qa|tester|infrastructure|platform|database|linux|endpoint|application)\b`)
+	if nonITTitle.MatchString(firstLine) && !itTitleKeep.MatchString(firstLine) {
+		return false
+	}
 	if len(q.Keywords) > 0 {
 		matched := false
 		shortTech := map[string]bool{"it": true, "qa": true, "ai": true, "ml": true, "bi": true, "ui": true, "ux": true}
