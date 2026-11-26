@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -178,9 +177,7 @@ func (s *Server) handlePrepareApplication(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if cv == nil {
-		cvCtx, cancelCV := context.WithTimeout(ctx, 15*time.Second)
-		cv, err = s.Candidate.GenerateMasterCV(cvCtx, cid, title, "en", "executive_eu", &vacID, title, desc)
-		cancelCV()
+		cv, err = s.Candidate.GenerateMasterCV(ctx, cid, title, "en", "executive_eu", &vacID, title, desc)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -203,9 +200,7 @@ func (s *Server) handlePrepareApplication(w http.ResponseWriter, r *http.Request
 	if strings.EqualFold(country, "germany") || strings.EqualFold(country, "austria") || strings.EqualFold(country, "switzerland") || strings.Contains(strings.ToLower(title), "m/w/d") {
 		lang = "de"
 	}
-	clCtx, cancelCL := context.WithTimeout(ctx, 15*time.Second)
-	cl, err := s.Candidate.GenerateCoverLetter(clCtx, cid, &appID, &vacID, emp, title, desc, lang, "formal")
-	cancelCL()
+	cl, err := s.Candidate.GenerateCoverLetter(ctx, cid, &appID, &vacID, emp, title, desc, lang, "formal")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

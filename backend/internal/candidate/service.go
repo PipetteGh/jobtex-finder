@@ -1212,8 +1212,9 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 		summary = fmt.Sprintf("%s with proven expertise in %s.", nonEmpty(prof.Headline, roleFocus), strings.Join(skills[:minInt(len(skills), 6)], ", "))
 	}
 	if vacancyTitle != "" && s.router != nil {
-		// Optionally tailor summary strictly from verified facts
-		if resp, err := s.router.Complete(ctx, llm.ChatRequest{
+		// Optionally tailor summary strictly from verified facts (bounded to 12s so DB writes never fail on timeout)
+		llmCtx, cancelLLM := context.WithTimeout(ctx, 12*time.Second)
+		resp, err := s.router.Complete(llmCtx, llm.ChatRequest{
 			AgentRole:         "cv_extraction",
 			ContainsPrivateCV: true,
 			CloudDataConsent:  s.getCloudConsent(ctx, cid),
@@ -1223,7 +1224,9 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 				Content: fmt.Sprintf("Target language: %s\nTarget role: %s\nVerified Summary: %s\nVerified Skills: %s\n%s",
 					language, vacancyTitle, summary, strings.Join(skills, ", "), security.WrapUntrusted("vacancy_description", vacancyDesc)),
 			}},
-		}); err == nil && strings.TrimSpace(resp.Content) != "" {
+		})
+		cancelLLM()
+		if err == nil && strings.TrimSpace(resp.Content) != "" {
 			summary = strings.TrimSpace(resp.Content)
 		}
 	}
@@ -1376,13 +1379,16 @@ Strict rules:
 			language, style, employer, jobTitle, prof.FullName, recentRole, recentEmployer,
 			strings.Join(topSkills, ", "), strings.Join(highlights[:minInt(len(highlights), 4)], "; "),
 			security.WrapUntrusted("vacancy_description", jobDesc))
-		if resp, err := s.router.Complete(ctx, llm.ChatRequest{
+		llmCtx, cancelLLM := context.WithTimeout(ctx, 12*time.Second)
+		resp, err := s.router.Complete(llmCtx, llm.ChatRequest{
 			AgentRole:         "cover_letter",
 			ContainsPrivateCV: true,
 			CloudDataConsent:  s.getCloudConsent(ctx, cid),
 			SystemPrompt:      sys,
 			Messages:          []llm.ChatMessage{{Role: "user", Content: prompt}},
-		}); err == nil && strings.TrimSpace(resp.Content) != "" {
+		})
+		cancelLLM()
+		if err == nil && strings.TrimSpace(resp.Content) != "" {
 			candBody := strings.TrimSpace(resp.Content)
 			lowCand := strings.ToLower(candBody)
 			if !strings.Contains(lowCand, "please provide") &&

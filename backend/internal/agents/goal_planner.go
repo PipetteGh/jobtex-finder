@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jobtex-finder/backend/internal/candidate"
 	"github.com/jobtex-finder/backend/internal/db"
@@ -44,11 +45,14 @@ Refine the user's raw instruction into a clear, achievable objective and break i
 Return ONLY valid JSON with keys:
 refined_objective (string), milestones ([]string), job_categories ([]string), countries ([]string), cities ([]string), employment_types ([]string), work_modes ([]string), min_salary_eur (int), languages ([]string), require_visa_sponsorship (bool), min_match_threshold (int), application_target (int), custom_urls ([]string), missing_information ([]string).`
 		var llmGoal StructuredGoal
-		if _, err := router.CompleteJSON(ctx, llm.ChatRequest{
+		llmCtx, cancelLLM := context.WithTimeout(ctx, 12*time.Second)
+		_, llmErr := router.CompleteJSON(llmCtx, llm.ChatRequest{
 			AgentRole:    "goal_agent",
 			SystemPrompt: sys,
 			Messages:     []llm.ChatMessage{{Role: "user", Content: security.WrapUntrusted("user_instruction", instruction)}},
-		}, &llmGoal); err == nil {
+		}, &llmGoal)
+		cancelLLM()
+		if llmErr == nil {
 			if strings.TrimSpace(llmGoal.RefinedObjective) != "" {
 				goal.RefinedObjective = strings.TrimSpace(llmGoal.RefinedObjective)
 			}
