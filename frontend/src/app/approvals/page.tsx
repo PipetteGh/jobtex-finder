@@ -56,6 +56,41 @@ export default function ApprovalsPage() {
     }
   };
 
+  const decideAll = async (decision: "approved" | "rejected") => {
+    const pendingCount = approvals.filter((a) => a.status === "pending").length;
+    if (pendingCount === 0) return;
+    if (decision === "rejected") {
+      if (typeof window !== "undefined" && !window.confirm(`Reject all ${pendingCount} pending approval request(s)? Rejected applications will be marked withdrawn and will not be re-queued.`)) {
+        return;
+      }
+    }
+    setMsg("");
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ resolved_count: number; applications: number }>("/api/approvals/decide-all", {
+        method: "POST",
+        body: JSON.stringify({ decision, note: `Operator bulk ${decision} all pending approvals` }),
+      });
+      const text = decision === "approved"
+        ? `Approved all ${res.resolved_count} pending request(s) and dispatched ${res.applications} application(s) in background.`
+        : `Rejected all ${res.resolved_count} pending request(s) cleanly — they will not reappear.`;
+      setMsg(text);
+      emitToast({
+        title: decision === "approved" ? "Approved All Pending" : "Rejected All Pending",
+        message: text,
+        variant: decision === "approved" ? "success" : "warning",
+      });
+      await load(statusFilter);
+    } catch (err: any) {
+      setMsg(`Bulk action error: ${err.message}`);
+      emitToast({ title: "Bulk Action Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pendingCount = approvals.filter((a) => a.status === "pending").length;
+
   return (
     <div className="space-y-5">
       <SmartPreloader open={busy} title="Processing Approval Decision…" subtitle="Dispatching browser application worker and updating audit trail" />
@@ -68,9 +103,21 @@ export default function ApprovalsPage() {
             Review, authorize, or reject paused application submissions, legal declarations, browser challenges, and third-party skill installations.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={() => load(statusFilter)}>
-          <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Refresh
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          {pendingCount > 0 && (
+            <>
+              <Button size="sm" disabled={busy} onClick={() => decideAll("approved")}>
+                <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" /> Approve All ({pendingCount})
+              </Button>
+              <Button variant="outline" size="sm" disabled={busy} className="text-destructive" onClick={() => decideAll("rejected")}>
+                <XCircle className="w-3.5 h-3.5 mr-1.5" /> Reject All ({pendingCount})
+              </Button>
+            </>
+          )}
+          <Button variant="outline" size="sm" onClick={() => load(statusFilter)}>
+            <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Refresh
+          </Button>
+        </div>
       </div>
 
       {msg && <div className="card p-3 text-xs bg-muted">{msg}</div>}

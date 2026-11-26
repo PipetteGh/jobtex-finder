@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -320,6 +321,10 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid payload")
 		return
 	}
+	if body.Decision != "approved" && body.Decision != "rejected" {
+		writeErr(w, http.StatusBadRequest, "decision must be 'approved' or 'rejected'")
+		return
+	}
 	u := currentUser(r)
 	var appID, skillID, rtype string
 	err := s.Store.Pool.QueryRow(r.Context(), `
@@ -330,6 +335,13 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "approval request not found")
 		return
 	}
+	// Resolve any duplicate pending approval rows for the exact same application so it never reappears
+	if appID != "" {
+		_, _ = s.Store.Pool.Exec(r.Context(), `
+			UPDATE approval_requests SET status=$2, decided_by=$3, decision_source='human', decision_note=$4, decided_at=NOW()
+			WHERE application_id=$1 AND status='pending'
+		`, appID, body.Decision, u.ID, body.Note)
+	}
 	if body.Decision == "approved" {
 		if appID != "" {
 			_, _ = s.Engine.AuthorizeApplication(r.Context(), appID, u.ID, body.Note)
@@ -339,8 +351,98 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if body.Decision == "rejected" && appID != "" {
 		_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='withdrawn', notes=$2, updated_at=NOW() WHERE id=$1`, appID, "Rejected at approval gate: "+body.Note)
+		_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE task_intents SET status='cancelled', updated_at=NOW() WHERE status IN ('pending','waiting_approval') AND payload->>'application_id'=$1`, appID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "decision": body.Decision})
+}
+
+func (s *Server) handleDecideAllApprovals(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Decision string `json:"decision"` // approved, rejected
+		TaskID   string `json:"task_id"`  // optional: scope to a specific task
+		Note     string `json:"note"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if body.Decision != "approved" && body.Decision != "rejected" {
+		writeErr(w, http.StatusBadRequest, "decision must be 'approved' or 'rejected'")
+		return
+	}
+	u := currentUser(r)
+	note := strings.TrimSpace(body.Note)
+	if note == "" {
+		note = fmt.Sprintf("Bulk %s all pending approvals by operator", body.Decision)
+	}
+
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		UPDATE approval_requests
+		SET status=$1, decided_by=$2, decision_source='human', decision_note=$3, decided_at=NOW()
+		WHERE status='pending' AND ($4='' OR task_id::text=$4)
+		RETURNING id, COALESCE(application_id::text,''), COALESCE(skill_id::text,''), request_type
+	`, body.Decision, u.ID, note, strings.TrimSpace(body.TaskID))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	type decidedItem struct {
+		id, appID, skillID, rtype string
+	}
+	var items []decidedItem
+	seenApp := map[string]bool{}
+	var appIDs []string
+	var skillIDs []string
+	for rows.Next() {
+		var it decidedItem
+		if rows.Scan(&it.id, &it.appID, &it.skillID, &it.rtype) == nil {
+			items = append(items, it)
+			if it.appID != "" && !seenApp[it.appID] {
+				seenApp[it.appID] = true
+				appIDs = append(appIDs, it.appID)
+			}
+			if it.skillID != "" && it.rtype == "skill_install" {
+				skillIDs = append(skillIDs, it.skillID)
+			}
+		}
+	}
+	rows.Close()
+
+	if body.Decision == "rejected" {
+		for _, aid := range appIDs {
+			_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='withdrawn', notes=$2, updated_at=NOW() WHERE id=$1`, aid, "Bulk rejected at approval gate: "+note)
+			_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE task_intents SET status='cancelled', updated_at=NOW() WHERE status IN ('pending','waiting_approval') AND payload->>'application_id'=$1`, aid)
+		}
+	} else if body.Decision == "approved" {
+		for _, sid := range skillIDs {
+			_, _ = s.Skills.InstallSkill(r.Context(), sid, u.ID)
+		}
+		// Dispatch Playwright execution for all approved applications asynchronously with bounded concurrency
+		if len(appIDs) > 0 {
+			uidCopy := u.ID
+			go func(ids []string) {
+				sem := make(chan struct{}, 3)
+				for _, aid := range ids {
+					sem <- struct{}{}
+					go func(appID string) {
+						defer func() { <-sem }()
+						_, _ = s.Engine.AuthorizeApplication(context.Background(), appID, uidCopy, note)
+					}(aid)
+				}
+			}(appIDs)
+		}
+	}
+
+	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "approvals.bulk_"+body.Decision, "approval_requests", body.TaskID, clientIP(r), "success", map[string]any{
+		"total_resolved": len(items),
+		"unique_apps":    len(appIDs),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":             true,
+		"decision":       body.Decision,
+		"resolved_count": len(items),
+		"applications":   len(appIDs),
+	})
 }
 
 // ============================================================================

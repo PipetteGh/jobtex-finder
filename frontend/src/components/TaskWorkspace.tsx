@@ -778,9 +778,43 @@ export default function TaskWorkspace({ taskId, onBack, onTaskAction }: TaskWork
       {/* TAB 5: APPROVALS */}
       {activeTab === "approvals" && (
         <div className="card p-4 space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold text-sm">Pending Human Approvals ({approvals.length})</h3>
-            <Link href="/approvals"><Button variant="outline" size="sm" className="text-xs">Open All Approvals</Button></Link>
+            <div className="flex flex-wrap items-center gap-2">
+              {approvals.length > 0 && (
+                <>
+                  <Button
+                    size="sm"
+                    className="h-7 text-xs"
+                    onClick={async () => {
+                      await apiFetch("/api/approvals/decide-all", {
+                        method: "POST",
+                        body: JSON.stringify({ decision: "approved", task_id: task.id, note: "Bulk approved from Task Workspace" }),
+                      });
+                      await loadAll();
+                    }}
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve All ({approvals.length})
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-xs text-rose-500"
+                    onClick={async () => {
+                      if (typeof window !== "undefined" && !window.confirm(`Reject all ${approvals.length} pending approval(s) for this task?`)) return;
+                      await apiFetch("/api/approvals/decide-all", {
+                        method: "POST",
+                        body: JSON.stringify({ decision: "rejected", task_id: task.id, note: "Bulk rejected from Task Workspace" }),
+                      });
+                      await loadAll();
+                    }}
+                  >
+                    <XCircle className="w-3.5 h-3.5 mr-1" /> Reject All ({approvals.length})
+                  </Button>
+                </>
+              )}
+              <Link href="/approvals"><Button variant="outline" size="sm" className="h-7 text-xs">Open All Approvals</Button></Link>
+            </div>
           </div>
           <div className="space-y-2 max-h-[520px] overflow-y-auto">
             {approvals.length === 0 ? (

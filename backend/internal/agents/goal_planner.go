@@ -357,7 +357,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 				JOIN job_matches jm ON jm.vacancy_id = v.id AND jm.candidate_id = $2
 				WHERE v.task_id = $1 AND jm.overall_score >= $3
 				  AND NOT EXISTS (
-					SELECT 1 FROM applications a WHERE a.candidate_id = $2 AND a.vacancy_id = v.id AND a.status <> 'withdrawn'
+					SELECT 1 FROM applications a WHERE a.candidate_id = $2 AND a.vacancy_id = v.id
 				  )
 				ORDER BY jm.overall_score DESC LIMIT $4
 			`, taskID, candID, minScore, remaining); err == nil {

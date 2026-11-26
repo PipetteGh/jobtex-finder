@@ -1146,6 +1146,21 @@ func (e *Engine) verifyAndAuditSubmission(ctx context.Context, appID string, res
 }
 
 func (e *Engine) createApprovalRequest(ctx context.Context, taskID, intentID, appID, reqType, title, desc string, payload map[string]any) {
+	if appID != "" {
+		// Never re-create an approval if this application already has a pending or rejected approval,
+		// already had this exact approval type approved, or was already withdrawn/rejected by the operator.
+		var skip bool
+		_ = e.store.Pool.QueryRow(ctx, `
+			SELECT (
+				EXISTS(SELECT 1 FROM approval_requests WHERE application_id=$1 AND status IN ('pending','rejected'))
+				OR EXISTS(SELECT 1 FROM approval_requests WHERE application_id=$1 AND request_type=$2 AND status='approved')
+				OR EXISTS(SELECT 1 FROM applications WHERE id=$1 AND status IN ('withdrawn','submitted'))
+			)
+		`, appID, reqType).Scan(&skip)
+		if skip {
+			return
+		}
+	}
 	_, _ = e.store.Pool.Exec(ctx, `
 		INSERT INTO approval_requests (task_id, intent_id, application_id, request_type, title, description, payload, status)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')

@@ -205,6 +205,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/applications/{id}/interview-prep", s.requireAuth(s.handleGenerateInterviewPrep))
 	s.mux.HandleFunc("GET /api/applications/{id}/interview-prep", s.requireAuth(s.handleGetInterviewPrep))
 	s.mux.HandleFunc("GET /api/approvals", s.requireAuth(s.handleListApprovals))
+	s.mux.HandleFunc("POST /api/approvals/decide-all", s.requireAuth(s.handleDecideAllApprovals))
 	s.mux.HandleFunc("POST /api/approvals/{id}/decide", s.requireAuth(s.handleDecideApproval))
 
 	// Candidate Profile, CV Upload, LinkedIn Intelligence & Reconciliation
