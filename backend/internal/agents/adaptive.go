@@ -148,8 +148,8 @@ func AdaptiveStrategyPivot(
 	// Strategy 2: Auto-create Near-Miss Calibration Specialist when discovered vacancies scored just below threshold
 	if !tried["near_miss_calibration"] && candID != "" {
 		relaxedMin := float64(goal.MinMatchThreshold - 15)
-		if relaxedMin < 40 {
-			relaxedMin = 40
+		if relaxedMin < 48 {
+			relaxedMin = 48
 		}
 		var nearMisses []struct{ id, title, emp string; score float64 }
 		if rows, err := store.Pool.Query(ctx, `
@@ -176,11 +176,15 @@ func AdaptiveStrategyPivot(
 			registerAutoWorker(ctx, store, workerKey, "Adaptive Near-Miss Calibration Worker", rationale, "near_miss_calibration", taskID, `["generate_tailored_cv","generate_cover_letter"]`)
 
 			added := 0
+			calPolicy := subPolicy
+			if calPolicy == "" {
+				calPolicy = "prepare_only"
+			}
 			for _, nm := range nearMisses {
-				if enqueueIntent("prepare_application", workerKey, "adaptive_prep:"+nm.id, fmt.Sprintf("[Adaptive Calibration] Prepare review-only CV & CL for %s @ %s (%.0f%%)", nm.title, nm.emp, nm.score), 68, nil, map[string]any{
+				if enqueueIntent("prepare_application", workerKey, "adaptive_prep:"+nm.id, fmt.Sprintf("[Adaptive Calibration] Prepare CV & CL for %s @ %s (%.0f%%)", nm.title, nm.emp, nm.score), 68, nil, map[string]any{
 					"vacancy_id":        nm.id,
 					"candidate_id":      candID,
-					"submission_policy": "prepare_only",
+					"submission_policy": calPolicy,
 					"adaptive_strategy": "near_miss_calibration",
 				}) {
 					added++
@@ -236,7 +240,88 @@ func AdaptiveStrategyPivot(
 		}
 	}
 
-	// Strategy 4: Auto-create Failed/Blocked Recovery Specialist (recovers dead_letter intents into assisted review flows)
+	// Strategy 4: Auto-create External ATS Deep-Follow Specialist for failed/uncertain applications
+	if !tried["external_ats_deep_apply"] && candID != "" {
+		var retryApps []struct{ id, title, emp string }
+		if rows, err := store.Pool.Query(ctx, `
+			SELECT id, position_title, employer_name FROM applications
+			WHERE task_id=$1 AND status IN ('failed','submission_uncertain')
+			ORDER BY updated_at ASC LIMIT 6
+		`, taskID); err == nil {
+			for rows.Next() {
+				var r struct{ id, title, emp string }
+				if rows.Scan(&r.id, &r.title, &r.emp) == nil {
+					retryApps = append(retryApps, r)
+				}
+			}
+			rows.Close()
+		}
+		if len(retryApps) > 0 {
+			workerKey := fmt.Sprintf("auto_ats_specialist_%s", short)
+			rationale := fmt.Sprintf("Detected %d failed/uncertain submission(s); auto-created ATS specialist %s to re-attempt via external ATS link-following and alternate form selectors.", len(retryApps), workerKey)
+			registerAutoWorker(ctx, store, workerKey, "Adaptive External ATS Specialist Worker", rationale, "external_ats_deep_apply", taskID, `["playwright_analyze_form","playwright_fill_submit","verification_auditor"]`)
+			added := 0
+			for _, ra := range retryApps {
+				_, _ = store.Pool.Exec(ctx, `UPDATE applications SET status='ready_for_review', updated_at=NOW() WHERE id=$1`, ra.id)
+				if enqueueIntent("browser_apply", workerKey, "ats_retry:"+ra.id, fmt.Sprintf("[Adaptive ATS Specialist] Follow external ATS & apply for %s @ %s", ra.title, ra.emp), 66, nil, map[string]any{
+					"application_id":    ra.id,
+					"candidate_id":      candID,
+					"submission_policy": subPolicy,
+					"adaptive_strategy": "external_ats_deep_apply",
+				}) {
+					added++
+				}
+			}
+			recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, "external_ats_deep_apply", "External ATS Deep-Follow & Selector Retry", rationale, workerKey, added, spawnWorker)
+			if added > 0 {
+				return adaptivePivotResult{Pivoted: true, StrategyKey: "external_ats_deep_apply", SpawnedWorkerKey: workerKey, IntentsAdded: added}
+			}
+		}
+	}
+
+	// Strategy 5: Auto-create Broad Multi-Portal & Germany IT Category Expansion Scout when target_applications is still unmet
+	if !tried["broad_portal_expansion"] {
+		workerKey := fmt.Sprintf("auto_portal_expander_%s", short)
+		extraPortals := []string{"arbeitnow", "remotive", "remoteok", "greenhouse", "lever", "smartrecruiters"}
+		extraURLs := []string{
+			"https://www.stellenanzeigen.de/suche/cybersecurity/",
+			"https://www.stellenanzeigen.de/suche/systemadministrator/",
+			"https://www.stellenanzeigen.de/suche/devops/",
+			"https://www.stellenanzeigen.de/suche/softwareentwickler/",
+		}
+		broadKeywords := []string{"IT", "Cybersecurity", "Cloud", "DevOps", "System Administrator", "Network Engineer", "Software Engineer", "IT Support", "Security Analyst", "Linux"}
+		rationale := fmt.Sprintf("Application target still unmet; auto-created portal expansion worker %s to discover IT roles across all 6 live adapters and 4 additional German IT category URLs.", workerKey)
+		registerAutoWorker(ctx, store, workerKey, "Adaptive Multi-Portal Expansion Scout", rationale, "broad_portal_expansion", taskID, `["discover_portal","discover_custom_url","vacancy_match_score"]`)
+		added := 0
+		for _, pk := range extraPortals {
+			if enqueueIntent("discover_portal", workerKey, "expand_portal:"+pk, "[Adaptive Portal Expander] Broad IT search via "+pk, 70, nil, map[string]any{
+				"adapter_key":  pk,
+				"keywords":     broadKeywords,
+				"countries":    goal.Countries,
+				"candidate_id": candID,
+				"limit":        25,
+			}) {
+				added++
+			}
+		}
+		for _, u := range extraURLs {
+			if enqueueIntent("discover_custom_url", workerKey, "expand_url:"+u, "[Adaptive Portal Expander] Scan German IT board "+u, 70, nil, map[string]any{
+				"url":          u,
+				"keywords":     broadKeywords,
+				"countries":    goal.Countries,
+				"candidate_id": candID,
+				"limit":        20,
+			}) {
+				added++
+			}
+		}
+		recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, "broad_portal_expansion", "Broad Multi-Portal & German IT Category Expansion", rationale, workerKey, added, spawnWorker)
+		if added > 0 {
+			return adaptivePivotResult{Pivoted: true, StrategyKey: "broad_portal_expansion", SpawnedWorkerKey: workerKey, IntentsAdded: added}
+		}
+	}
+
+	// Strategy 6: Auto-create Failed/Blocked Recovery Specialist (recovers dead_letter intents into assisted review flows)
 	if !tried["assisted_recovery_fallback"] {
 		var failedCount int
 		_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM task_intents WHERE task_id=$1 AND status='dead_letter'`, taskID).Scan(&failedCount)

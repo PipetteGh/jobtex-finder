@@ -281,14 +281,19 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		}
 	}
 
-	// Count current applications toward target
-	var appCount int
+	// Count VERIFIED submitted applications toward target (never count failed/draft/review as goal achieved!)
+	var submittedCount, inFlightApps int
 	_ = store.Pool.QueryRow(ctx, `
 		SELECT COUNT(*) FROM applications
-		WHERE task_id=$1 AND status IN ('ready_for_review','pending_approval','submitting','submitted')
-	`, taskID).Scan(&appCount)
+		WHERE task_id=$1 AND status = 'submitted'
+	`, taskID).Scan(&submittedCount)
+	_ = store.Pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM applications
+		WHERE task_id=$1 AND status IN ('draft','ready_for_review','submitting')
+	`, taskID).Scan(&inFlightApps)
+	appCount := submittedCount + inFlightApps
 
-	targetReached := !unlimited && goal.ApplicationTarget > 0 && appCount >= goal.ApplicationTarget
+	targetReached := !unlimited && goal.ApplicationTarget > 0 && submittedCount >= goal.ApplicationTarget
 
 	// Step 4: For shortlisted vacancies above match threshold without an application yet, dispatch tailor + prepare + apply chain
 	if !targetReached && candID != "" {
@@ -298,7 +303,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		}
 		remaining := 5
 		if !unlimited && goal.ApplicationTarget > 0 {
-			rem := goal.ApplicationTarget - appCount
+			rem := goal.ApplicationTarget - submittedCount - inFlightApps
 			if rem < remaining {
 				remaining = rem
 			}
@@ -350,12 +355,11 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 	}
 
 	// Persist task todolist & progress summary
-	var totalVac, analyzedVac, activeIntents, waitingApprovals, submittedCount int
+	var totalVac, analyzedVac, activeIntents, waitingApprovals int
 	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies WHERE task_id=$1`, taskID).Scan(&totalVac)
 	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies WHERE task_id=$1 AND status <> 'discovered'`, taskID).Scan(&analyzedVac)
 	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM task_intents WHERE task_id=$1 AND status IN ('pending','claimed','running')`, taskID).Scan(&activeIntents)
 	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM approval_requests WHERE task_id=$1 AND status='pending'`, taskID).Scan(&waitingApprovals)
-	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE task_id=$1 AND status='submitted'`, taskID).Scan(&submittedCount)
 
 	todos = append(todos,
 		TodoItem{Key: "analysis", Title: fmt.Sprintf("Analyze discovered vacancies (%d/%d)", analyzedVac, totalVac), Status: statusIf(analyzedVac > 0 && analyzedVac == totalVac)},

@@ -305,6 +305,65 @@ export class BrowserEngine {
         };
       }
 
+      // Low-noise pre-flight: check if page actually has an application form; if not, follow 1 external Apply link hop (e.g. Arbeitnow -> employer ATS or stellenanzeigen.de -> Jetzt bewerben)
+      await page.waitForTimeout(450 + Math.floor(Math.random() * 450));
+      const checkHasAppForm = async () =>
+        page.evaluate(() => {
+          const appInputs = document.querySelectorAll(
+            'input[name*="first" i], input[name*="last" i], input[name="full_name"], input[type="file"], #next-step-btn, #submit-application-btn'
+          );
+          return appInputs.length > 0;
+        });
+
+      let hasAppForm = await checkHasAppForm();
+      if (!hasAppForm) {
+        const externalApplyURL = await page.evaluate(() => {
+          const curHost = window.location.hostname;
+          const anchors = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
+          for (const a of anchors) {
+            const txt = (a.textContent || "").trim();
+            const href = a.href || "";
+            if (!href.startsWith("http")) continue;
+            if (/jetzt bewerben|zur bewerbung|online bewerben|company portal|apply now|apply for this|apply on/i.test(txt)) {
+              try {
+                if (new URL(href).hostname !== curHost || /bewerben|apply/i.test(href)) {
+                  return href;
+                }
+              } catch {}
+            }
+          }
+          return "";
+        }).catch(() => "");
+
+        if (externalApplyURL) {
+          try {
+            await validateBrowserURL(externalApplyURL);
+            await page.goto(externalApplyURL, { waitUntil: "domcontentloaded", timeout: 25000 });
+            await page.waitForTimeout(800);
+            hasAppForm = await checkHasAppForm();
+          } catch {}
+        }
+      }
+
+      if (!hasAppForm) {
+        const shot = await this.saveScreenshot(page, "no_app_form");
+        return {
+          ok: false,
+          submitted: false,
+          confirmed: false,
+          reference_number: "",
+          confirmation_text: "",
+          screenshot_path: shot,
+          filled_fields: [],
+          missing_fields: [],
+          validation_errors: ["No application form detected on page or external redirect target; skipped cleanly to avoid noise."],
+          challenge_detected: false,
+          legal_consent_required: false,
+          steps_completed: 0,
+          error: "No application form detected on page",
+        };
+      }
+
       const filledFields: string[] = [];
       const tryFill = async (selectors: string[], value: string | undefined, label: string) => {
         if (!value || !value.trim()) return;
@@ -329,7 +388,7 @@ export class BrowserEngine {
       await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]'], f.first_name, "first_name");
       await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]'], f.last_name, "last_name");
       await tryFill(['input[name="full_name"]', 'input[name="name"]'], f.full_name, "full_name");
-      await tryFill(['input[type="email"]', 'input[name*="email" i]'], f.email, "email");
+      await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]'], f.email, "email");
       await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]'], f.phone, "phone");
       await tryFill(['select[name*="country" i]', 'input[name*="country" i]'], f.country, "country");
       await tryFill(['input[name*="city" i]'], f.city, "city");
@@ -424,6 +483,27 @@ export class BrowserEngine {
         const duplicate = /duplicate application|already applied|already received/i.test(text);
         return { text: text.slice(0, 1500), ref, confirmed, duplicate };
       });
+
+      const hasRealFormFill = filledFields.some((k) =>
+        ["first_name", "last_name", "full_name", "cv_upload", "cover_letter_upload"].includes(k)
+      );
+      if (!hasRealFormFill && !verify.confirmed) {
+        return {
+          ok: false,
+          submitted: false,
+          confirmed: false,
+          reference_number: "",
+          confirmation_text: verify.text,
+          screenshot_path: postShot,
+          filled_fields: filledFields,
+          missing_fields: [],
+          validation_errors: ["No employer application form present on page (external redirect or non-application button)"],
+          challenge_detected: false,
+          legal_consent_required: false,
+          steps_completed: stepsCompleted,
+          error: "No employer application form present on page (external redirect or non-application button)",
+        };
+      }
 
       return {
         ok: !verify.duplicate,

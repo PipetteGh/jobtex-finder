@@ -163,7 +163,15 @@ func Evaluate(prof *candidate.FullProfile, vac VacancyInput, w Weights) MatchRes
 		if hits > 0 {
 			techScore = math.Min(100, 45+float64(hits)*12)
 		} else {
-			techScore = 10
+			domainHits := detectITDomainOverlap(vac.Title, lowDesc, candCorpus)
+			if len(domainHits) > 0 {
+				for _, dh := range domainHits {
+					res.TransferableSkills = append(res.TransferableSkills, dh+" (IT domain match)")
+				}
+				techScore = math.Min(82, 60+float64(len(domainHits))*8)
+			} else {
+				techScore = 10
+			}
 		}
 	}
 	res.ComponentScores["technical_skills"] = round2(techScore)
@@ -301,7 +309,7 @@ func Evaluate(prof *candidate.FullProfile, vac VacancyInput, w Weights) MatchRes
 		senScore*w.Seniority) / totalW
 
 	if len(res.StrongMatches) == 0 && len(res.TransferableSkills) == 0 {
-		weighted = math.Min(weighted, 42.0)
+		weighted = math.Min(weighted, 28.0)
 		res.Concerns = append(res.Concerns, "No verified technical skill or role overlap detected with candidate profile")
 	}
 
@@ -544,4 +552,84 @@ func hasWholeToken(corpus, needle string) bool {
 	}
 	pattern := `(?i)(?:^|[^a-z0-9\+\#])` + regexp.QuoteMeta(needle) + `(?:$|[^a-z0-9\+\#])`
 	return regexp.MustCompile(pattern).MatchString(corpus)
+}
+
+// detectITDomainOverlap recognizes genuine English & German IT/Tech/Cybersecurity/Cloud/SysAdmin/Software
+// job titles even when a portal list page only provides a short title snippet, while keeping non-IT roles
+// (Finance, Legal, Compliance, Office Manager, Sales, HR) strictly excluded.
+func detectITDomainOverlap(vacTitle, lowDesc, candCorpus string) []string {
+	candITSignals := []string{"cybersecurity", "cloud", "network", "software", "linux", "aws", "devops", "system", "security", "python", "information technology", "computer science"}
+	candIsIT := false
+	for _, sig := range candITSignals {
+		if strings.Contains(candCorpus, sig) {
+			candIsIT = true
+			break
+		}
+	}
+	if !candIsIT {
+		return nil
+	}
+
+	lowTitle := strings.ToLower(vacTitle)
+	// Exclude clearly non-IT internships/legal/office/finance roles unless title explicitly has strong IT engineering terms
+	nonITBlockers := []string{"compliance counsel", "finance & controlling", "office manager", "administrative assistant", "health and safety", "kaufmännisch", "kaufmaennisch", "buchhaltung", "rechtsanwalt", "human resources", "recruiter", "vertrieb", "sales manager"}
+	for _, blk := range nonITBlockers {
+		if strings.Contains(lowTitle, blk) {
+			return nil
+		}
+	}
+
+	itTitlePatterns := []struct {
+		needle string
+		label  string
+	}{
+		{"it-security", "IT Security"},
+		{"cybersecurity", "Cybersecurity"},
+		{"information security", "Information Security"},
+		{"it-systemadministrator", "IT System Administration"},
+		{"systemadministrator", "System Administration"},
+		{"sysadmin", "System Administration"},
+		{"it-administration", "IT Administration"},
+		{"it-notfallmanagement", "IT Continuity & Security"},
+		{"application engineer", "IT Application Engineering"},
+		{"cloud", "Cloud Engineering"},
+		{"devops", "DevOps Engineering"},
+		{"netzwerk", "Network Engineering"},
+		{"network", "Network Engineering"},
+		{"softwareentwickler", "Software Engineering"},
+		{"software engineer", "Software Engineering"},
+		{"developer", "Software Development"},
+		{"entwickler", "Software Development"},
+		{"it-support", "IT Support"},
+		{"helpdesk", "IT Helpdesk"},
+		{"service desk", "IT Service Desk"},
+		{"system engineer", "Systems Engineering"},
+		{"systems engineer", "Systems Engineering"},
+		{"platform engineer", "Platform Engineering"},
+		{"site reliability", "Site Reliability Engineering"},
+		{"infrastructure", "IT Infrastructure"},
+		{"infrastruktur", "IT Infrastructure"},
+		{"datenbank", "Database Engineering"},
+		{"database", "Database Engineering"},
+		{"data engineer", "Data Engineering"},
+		{"informatik", "Computer Science / IT"},
+		{"it-projekt", "IT Project Management"},
+		{"it project", "IT Project Management"},
+		{"sap", "SAP / Enterprise IT"},
+	}
+
+	seen := map[string]bool{}
+	var hits []string
+	for _, p := range itTitlePatterns {
+		if strings.Contains(lowTitle, p.needle) {
+			if !seen[p.label] {
+				seen[p.label] = true
+				hits = append(hits, p.label)
+			}
+		}
+	}
+	if len(hits) == 0 && (hasWholeToken(lowTitle, "it") || strings.Contains(lowTitle, "it-")) {
+		hits = append(hits, "Information Technology")
+	}
+	return hits
 }

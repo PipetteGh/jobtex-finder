@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -52,6 +53,7 @@ type FullProfile struct {
 	Education           []EducationRecord         `json:"education"`
 	Certifications      []CertRecord              `json:"certifications"`
 	Languages           []LanguageRecord          `json:"languages"`
+	CustomSections      CustomSections            `json:"custom_sections"`
 	LinkedIn            *LinkedInRecord           `json:"linkedin,omitempty"`
 	ReconciliationItems []ReconciliationItem      `json:"reconciliation_items"`
 	Provenance          []FieldProvenance         `json:"provenance"`
@@ -95,6 +97,7 @@ type EducationRecord struct {
 	FieldOfStudy string `json:"field_of_study"`
 	StartDate    string `json:"start_date"`
 	EndDate      string `json:"end_date"`
+	DisplayOrder int    `json:"display_order"`
 	SourceType   string `json:"source_type"`
 	Verified     bool   `json:"verified"`
 	Approved     bool   `json:"approved"`
@@ -248,21 +251,26 @@ func (s *Service) GetFullProfileByID(ctx context.Context, cid string) (*FullProf
 		CVVersions:          []CVVersionRecord{},
 		UploadedDocuments:   []UploadedDocRecord{},
 	}
+	var customSecRaw []byte
 	err := s.store.Pool.QueryRow(ctx, `
 		SELECT id, user_id, full_name, headline, email, telephone, country, city, address,
 		       linkedin_url, portfolio_url, github_url, professional_summary, current_title,
 		       years_of_experience, notice_period, work_authorization, visa_sponsorship_req,
-		       verified, approved_at, completeness_score
+		       verified, approved_at, completeness_score, COALESCE(custom_sections, '{}'::jsonb)
 		FROM candidate_profiles WHERE id=$1
 	`, cid).Scan(
 		&p.ID, &p.UserID, &p.FullName, &p.Headline, &p.Email, &p.Telephone, &p.Country, &p.City, &p.Address,
 		&p.LinkedInURL, &p.PortfolioURL, &p.GitHubURL, &p.ProfessionalSummary, &p.CurrentRole,
 		&p.YearsOfExperience, &p.NoticePeriod, &p.WorkAuthorization, &p.VisaSponsorshipReq,
-		&p.Verified, &p.ApprovedAt, &p.CompletenessScore,
+		&p.Verified, &p.ApprovedAt, &p.CompletenessScore, &customSecRaw,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if len(customSecRaw) > 0 {
+		_ = json.Unmarshal(customSecRaw, &p.CustomSections)
+	}
+	normalizeCustomSections(&p.CustomSections)
 
 	// Preferences
 	var titles, countries, cities, workModes, empTypes, prefLangs, weights any
@@ -312,12 +320,12 @@ func (s *Service) GetFullProfileByID(ctx context.Context, cid string) (*FullProf
 			}
 		}
 	}
-	// Education
-	if rows, err := s.store.Pool.Query(ctx, `SELECT id, institution, degree, field_of_study, start_date, end_date, source_type, verified, approved FROM candidate_education WHERE candidate_id=$1 ORDER BY end_date DESC`, cid); err == nil {
+	// Education (ordered by user's drag-and-drop display_order first, then end_date DESC)
+	if rows, err := s.store.Pool.Query(ctx, `SELECT id, institution, degree, field_of_study, start_date, end_date, display_order, source_type, verified, approved FROM candidate_education WHERE candidate_id=$1 ORDER BY display_order ASC, end_date DESC, id ASC`, cid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var r EducationRecord
-			if rows.Scan(&r.ID, &r.Institution, &r.Degree, &r.FieldOfStudy, &r.StartDate, &r.EndDate, &r.SourceType, &r.Verified, &r.Approved) == nil {
+			if rows.Scan(&r.ID, &r.Institution, &r.Degree, &r.FieldOfStudy, &r.StartDate, &r.EndDate, &r.DisplayOrder, &r.SourceType, &r.Verified, &r.Approved) == nil {
 				p.Education = append(p.Education, r)
 			}
 		}
@@ -448,6 +456,110 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, upd map[stri
 		verified = true
 	}
 
+	if v, ok := upd["reset_structured"].(bool); ok && v {
+		for _, tbl := range []string{"candidate_skills", "candidate_experience", "candidate_education", "candidate_certifications", "candidate_languages", "cv_versions"} {
+			_, _ = s.store.Pool.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE candidate_id=$1", tbl), cid)
+		}
+	}
+
+	// Allow direct editing & saving of structured Education (preserving drag-and-drop display_order), Experience, Certifications, Skills, and Custom Sections from the UI
+	if rawEdu, ok := upd["education"].([]any); ok {
+		_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_education WHERE candidate_id=$1`, cid)
+		for idx, item := range rawEdu {
+			if m, ok := item.(map[string]any); ok {
+				inst, _ := m["institution"].(string)
+				deg, _ := m["degree"].(string)
+				fos, _ := m["field_of_study"].(string)
+				sd, _ := m["start_date"].(string)
+				ed, _ := m["end_date"].(string)
+				if strings.TrimSpace(inst) != "" {
+					_, _ = s.store.Pool.Exec(ctx, `
+						INSERT INTO candidate_education (candidate_id, institution, degree, field_of_study, start_date, end_date, display_order, source_type, verified, approved)
+						VALUES ($1,$2,$3,$4,$5,$6,$7,'user_input',TRUE,TRUE)
+					`, cid, strings.TrimSpace(inst), strings.TrimSpace(deg), strings.TrimSpace(fos), strings.TrimSpace(sd), strings.TrimSpace(ed), idx)
+				}
+			}
+		}
+	}
+	if rawExp, ok := upd["experience"].([]any); ok {
+		_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_experience WHERE candidate_id=$1`, cid)
+		for _, item := range rawExp {
+			if m, ok := item.(map[string]any); ok {
+				emp, _ := m["employer"].(string)
+				jt, _ := m["job_title"].(string)
+				loc, _ := m["location"].(string)
+				sd, _ := m["start_date"].(string)
+				ed, _ := m["end_date"].(string)
+				isCur, _ := m["is_current"].(bool)
+				var resps []string
+				if rl, ok := m["responsibilities"].([]any); ok {
+					for _, r := range rl {
+						if rs, ok := r.(string); ok && strings.TrimSpace(rs) != "" {
+							resps = append(resps, strings.TrimSpace(rs))
+						}
+					}
+				}
+				if strings.TrimSpace(emp) != "" || strings.TrimSpace(jt) != "" {
+					_, _ = s.store.Pool.Exec(ctx, `
+						INSERT INTO candidate_experience (candidate_id, employer, job_title, location, start_date, end_date, is_current, responsibilities, source_type, verified, approved)
+						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'user_input',TRUE,TRUE)
+					`, cid, strings.TrimSpace(emp), strings.TrimSpace(jt), strings.TrimSpace(loc), strings.TrimSpace(sd), strings.TrimSpace(ed), isCur, nonNilSlice(resps))
+				}
+			}
+		}
+	}
+	if rawCerts, ok := upd["certifications"].([]any); ok {
+		_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_certifications WHERE candidate_id=$1`, cid)
+		for _, item := range rawCerts {
+			if m, ok := item.(map[string]any); ok {
+				nm, _ := m["name"].(string)
+				iss, _ := m["issuer"].(string)
+				dt, _ := m["issue_date"].(string)
+				if strings.TrimSpace(nm) != "" {
+					_, _ = s.store.Pool.Exec(ctx, `
+						INSERT INTO candidate_certifications (candidate_id, name, issuer, issue_date, source_type, verified, approved)
+						VALUES ($1,$2,$3,$4,'user_input',TRUE,TRUE)
+					`, cid, strings.TrimSpace(nm), strings.TrimSpace(iss), strings.TrimSpace(dt))
+				}
+			}
+		}
+	}
+	if rawSkills, ok := upd["skills"].([]any); ok {
+		_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_skills WHERE candidate_id=$1`, cid)
+		for _, item := range rawSkills {
+			if m, ok := item.(map[string]any); ok {
+				nm, _ := m["name"].(string)
+				cat, _ := m["category"].(string)
+				prof, _ := m["proficiency"].(string)
+				if cat == "" {
+					cat = "technical"
+				}
+				if prof == "" {
+					prof = "advanced"
+				}
+				if strings.TrimSpace(nm) != "" {
+					_, _ = s.store.Pool.Exec(ctx, `
+						INSERT INTO candidate_skills (candidate_id, name, category, proficiency, source_type, verified, approved)
+						VALUES ($1,$2,$3,$4,'user_input',TRUE,TRUE)
+						ON CONFLICT (candidate_id, name, category) DO NOTHING
+					`, cid, strings.TrimSpace(nm), cat, prof)
+				}
+			}
+		}
+	}
+
+	if rawCustom, ok := upd["custom_sections"]; ok && rawCustom != nil {
+		if b, err := json.Marshal(rawCustom); err == nil {
+			var cs CustomSections
+			if json.Unmarshal(b, &cs) == nil {
+				normalizeCustomSections(&cs)
+				if cleanB, err := json.Marshal(cs); err == nil {
+					_, _ = s.store.Pool.Exec(ctx, `UPDATE candidate_profiles SET custom_sections=$2::jsonb, updated_at=NOW() WHERE id=$1`, cid, string(cleanB))
+				}
+			}
+		}
+	}
+
 	_, err = s.store.Pool.Exec(ctx, `
 		UPDATE candidate_profiles SET
 			full_name=$2, headline=$3, email=$4, telephone=$5, country=$6, city=$7, address=$8,
@@ -553,6 +665,7 @@ func (s *Service) UploadCV(ctx context.Context, userID, filename string, data []
 		VALUES ($1, $2, $3, $4, 'en', 'uploaded', TRUE, $5, $6, $7)
 	`, cid, doc.ID, "Uploaded CV — "+doc.OriginalName, nonEmpty(parsed.CurrentRole, "Master"), sumHex, parsed, storePath)
 
+	_, _ = s.deduplicateCandidateByID(ctx, cid)
 	s.recomputeCompleteness(ctx, cid)
 	s.SyncCandidateGraph(ctx, cid)
 	return &doc, parsed, nil
@@ -633,6 +746,103 @@ func (s *Service) ConnectLinkedInURL(ctx context.Context, userID, rawURL string)
 		return nil, err
 	}
 	return &rec, nil
+}
+
+// GenerateFullCVFromLinkedIn validates/syncs the LinkedIn profile (using imported LinkedIn data and/or public metadata),
+// builds a clean professional CV (PDF & DOCX), and verifies layout alignment before returning.
+func (s *Service) GenerateFullCVFromLinkedIn(ctx context.Context, userID, rawURL, roleFocus, language, template string) (*CVVersionRecord, *LinkedInRecord, bool, []string, error) {
+	cid, err := s.EnsureProfileForUser(ctx, userID)
+	if err != nil {
+		return nil, nil, false, nil, err
+	}
+	var rec *LinkedInRecord
+	if strings.TrimSpace(rawURL) != "" {
+		rec, err = s.ConnectLinkedInURL(ctx, userID, rawURL)
+		if err != nil {
+			return nil, nil, false, nil, err
+		}
+	} else {
+		var r LinkedInRecord
+		var urlStr string
+		err = s.store.Pool.QueryRow(ctx, `
+			SELECT id, profile_url, vanity_slug, connection_method, verification_state, extraction_status, raw_extracted_data, content_hash, last_synced_at, last_error
+			FROM linkedin_profiles WHERE candidate_id=$1
+		`, cid).Scan(&r.ID, &r.ProfileURL, &r.VanitySlug, &r.ConnectionMethod, &r.VerificationState, &r.ExtractionStatus, &r.RawExtractedData, &r.ContentHash, &r.LastSyncedAt, &r.LastError)
+		if err != nil {
+			return nil, nil, false, nil, errors.New("connect a LinkedIn URL or import a LinkedIn PDF/JSON export first")
+		}
+		rec = &r
+		urlStr = r.ProfileURL
+		_ = urlStr
+	}
+
+	// If LinkedIn raw_extracted_data has structured fields, ensure they are ingested when profile is sparse
+	if len(rec.RawExtractedData) > 0 {
+		if rawBytes, mErr := json.Marshal(rec.RawExtractedData); mErr == nil {
+			var parsed ExtractedProfile
+			if json.Unmarshal(rawBytes, &parsed) == nil {
+				cur, gErr := s.GetFullProfileByID(ctx, cid)
+				if gErr == nil && (len(cur.Experience) == 0 || len(cur.Education) == 0 || len(cur.Skills) == 0) {
+					_ = s.ingestExtractedProfile(ctx, cid, &parsed, "linkedin_pdf", rec.ProfileURL)
+				}
+			}
+		}
+	} else if s.egress != nil && rec.ProfileURL != "" {
+		// Opportunistic SSRF-checked fetch of public metadata (respects LinkedIn authwall without bypassing)
+		hc := s.egress.NewHTTPClient(10 * time.Second)
+		if req, rErr := http.NewRequestWithContext(ctx, http.MethodGet, rec.ProfileURL, nil); rErr == nil {
+			req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; JobtexFinder/1.0)")
+			if resp, doErr := hc.Do(req); doErr == nil {
+				bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+				resp.Body.Close()
+				bodyStr := string(bodyBytes)
+				if strings.Contains(resp.Request.URL.Path, "authwall") || strings.Contains(bodyStr, "authwall") {
+					_, _ = s.store.Pool.Exec(ctx, `UPDATE linkedin_profiles SET last_error='LinkedIn public fetch gated by authwall; upload official LinkedIn PDF/JSON export for full history.' WHERE id=$1`, rec.ID)
+				} else if parsed, pErr := ParseCandidateText(ctx, s.router, stripHTMLTags(bodyStr), "linkedin_public:"+rec.VanitySlug, s.getCloudConsent(ctx, cid)); pErr == nil && (parsed.FullName != "" || len(parsed.Skills) > 0) {
+					_ = s.ingestExtractedProfile(ctx, cid, parsed, "linkedin_pdf", rec.ProfileURL)
+				}
+			}
+		}
+	}
+
+	if language == "" {
+		language = "en"
+	}
+	if template == "" {
+		template = "executive_eu"
+	}
+	cv, err := s.GenerateMasterCV(ctx, cid, roleFocus, language, template, nil, "", "")
+	if err != nil {
+		return nil, rec, false, nil, err
+	}
+	prof, _ := s.GetFullProfileByID(ctx, cid)
+	var edus []ExtractedEducation
+	var certs []ExtractedCert
+	var skills []string
+	if prof != nil {
+		for _, e := range prof.Education {
+			edus = append(edus, ExtractedEducation{Institution: e.Institution, Degree: e.Degree, FieldOfStudy: e.FieldOfStudy, StartDate: e.StartDate, EndDate: e.EndDate})
+		}
+		for _, c := range prof.Certifications {
+			certs = append(certs, ExtractedCert{Name: c.Name, Issuer: c.Issuer, IssueDate: c.IssueDate})
+		}
+		for _, sk := range prof.Skills {
+			skills = append(skills, sk.Name)
+		}
+	}
+	qaOK, qaIssues := ValidateCVAndLetterLayout(CVDocumentData{
+		FullName:       nonEmpty(prof.FullName, ""),
+		Email:          nonEmpty(prof.Email, ""),
+		Skills:         skills,
+		Education:      edus,
+		Certifications: certs,
+	}, cv.PDFPath, cv.DOCXPath)
+	return cv, rec, qaOK, qaIssues, nil
+}
+
+func stripHTMLTags(s string) string {
+	re := regexp.MustCompile(`<[^>]+>`)
+	return strings.TrimSpace(re.ReplaceAllString(s, " "))
 }
 
 // DisconnectLinkedIn removes the active LinkedIn connection record (retaining already-approved candidate profile facts).
@@ -722,6 +932,7 @@ func (s *Service) ImportLinkedInExport(ctx context.Context, userID, filename str
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	_, _ = s.deduplicateCandidateByID(ctx, cid)
 	s.recomputeCompleteness(ctx, cid)
 	s.SyncCandidateGraph(ctx, cid)
 	return &rec, liParsed, items, nil
@@ -1018,6 +1229,7 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 		Education:           edus,
 		Certifications:      certs,
 		Languages:           langs,
+		CustomSections:      prof.CustomSections,
 		Language:            language,
 		Template:            template,
 	}
@@ -1106,15 +1318,21 @@ func (s *Service) GenerateCoverLetter(ctx context.Context, cid string, appID *st
 			for _, a := range e.Achievements {
 				highlights = append(highlights, a)
 			}
+			if len(e.Achievements) == 0 {
+				for _, r := range e.Responsibilities {
+					highlights = append(highlights, r)
+				}
+			}
 		}
 	}
 
 	letterBody := ""
 	if s.router != nil {
 		sys := `You are Jobtex-Finder's Cover Letter Specialist.
-Write an authentic, specific, professional cover letter for the exact employer and position.
+Write an authentic, specific, professional cover letter ready to send to the employer.
 Strict rules:
 - Use ONLY verified facts from the candidate's CV and LinkedIn profile.
+- NEVER ask the user for missing information, placeholders, or job descriptions — always output the finished cover letter directly.
 - NEVER claim certifications, employers, or skills the candidate does not possess.
 - Avoid generic filler clichés.
 - Write in the requested language and style.`
@@ -1129,7 +1347,14 @@ Strict rules:
 			SystemPrompt:      sys,
 			Messages:          []llm.ChatMessage{{Role: "user", Content: prompt}},
 		}); err == nil && strings.TrimSpace(resp.Content) != "" {
-			letterBody = strings.TrimSpace(resp.Content)
+			candBody := strings.TrimSpace(resp.Content)
+			lowCand := strings.ToLower(candBody)
+			if !strings.Contains(lowCand, "please provide") &&
+				!strings.Contains(lowCand, "missing information") &&
+				!strings.Contains(lowCand, "[company") &&
+				!strings.Contains(lowCand, "paste the text") {
+				letterBody = candBody
+			}
 		}
 	}
 

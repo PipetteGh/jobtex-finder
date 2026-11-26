@@ -182,12 +182,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="min-h-screen flex bg-background text-foreground">
-      {/* ARTEX-style Grouped Collapsible Sidebar */}
+    <div className="h-screen overflow-hidden flex bg-background text-foreground">
+      {/* Grouped Collapsible Sticky Sidebar */}
       <aside
         className={`${
           collapsed ? "w-16" : "w-60"
-        } shrink-0 border-r border-sidebar-border bg-sidebar flex flex-col transition-[width] duration-150`}
+        } h-screen shrink-0 border-r border-sidebar-border bg-sidebar flex flex-col transition-[width] duration-150`}
       >
         <div className="h-12 px-3.5 flex items-center gap-2.5 border-b border-sidebar-border">
           <Link href="/" className="flex items-center gap-2.5 min-w-0">
@@ -253,8 +253,8 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </aside>
 
-      {/* Main Content Area with ARTEX-style Top Bar */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      {/* Main Content Area with Sticky Top Bar & Independent Scroll */}
+      <div className="flex-1 min-w-0 h-screen overflow-y-auto flex flex-col">
         <header className="h-12 shrink-0 border-b border-border bg-background/95 backdrop-blur px-4 flex items-center justify-between gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-2.5">
             <Button variant="ghost" size="icon-sm" onClick={() => setCollapsed((v) => !v)} title="Toggle sidebar">

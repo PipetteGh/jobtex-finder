@@ -674,6 +674,7 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		e.useSkill(ctx, "ats-resume-optimizer", "cv_intelligence", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		e.useSkill(ctx, "dach-cover-letter", "cover_letter", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		e.useSkill(ctx, "pdf-docx-document-engineering", "cv_intelligence", ci.TaskID, ci.ID, strVal("vacancy_id"))
+		e.useSkill(ctx, "cv-layout-alignment-qa", "qa_worker", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		vid := strVal("vacancy_id")
 		cid := strVal("candidate_id")
 		subPolicy := strVal("submission_policy")
@@ -986,6 +987,34 @@ func (e *Engine) auditPreparedDocuments(ctx context.Context, cid string, cv *can
 	}
 	if cv == nil || cv.PDFPath == "" || strings.TrimSpace(coverLetterText) == "" {
 		return false, "missing generated CV or cover letter"
+	}
+	var edus []candidate.ExtractedEducation
+	for _, ed := range prof.Education {
+		edus = append(edus, candidate.ExtractedEducation{
+			Institution:  ed.Institution,
+			Degree:       ed.Degree,
+			FieldOfStudy: ed.FieldOfStudy,
+			StartDate:    ed.StartDate,
+			EndDate:      ed.EndDate,
+		})
+	}
+	var certs []candidate.ExtractedCert
+	for _, c := range prof.Certifications {
+		certs = append(certs, candidate.ExtractedCert{Name: c.Name, Issuer: c.Issuer, IssueDate: c.IssueDate})
+	}
+	var skills []string
+	for _, s := range prof.Skills {
+		skills = append(skills, s.Name)
+	}
+	layoutOK, layoutIssues := candidate.ValidateCVAndLetterLayout(candidate.CVDocumentData{
+		FullName:       prof.FullName,
+		Email:          prof.Email,
+		Skills:         skills,
+		Education:      edus,
+		Certifications: certs,
+	}, cv.PDFPath, cv.DOCXPath)
+	if !layoutOK {
+		return false, "QA layout check failed: " + strings.Join(layoutIssues, "; ")
 	}
 	// Check that no unverified high-stakes certifications are falsely claimed in the cover letter
 	candCerts := strings.ToLower(fmt.Sprintf("%+v", prof.Certifications))

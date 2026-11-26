@@ -686,6 +686,16 @@ func (s *Server) handleUpdateCandidate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"profile": prof})
 }
 
+func (s *Server) handleDeduplicateCandidate(w http.ResponseWriter, r *http.Request) {
+	report, err := s.Candidate.DeduplicateProfile(r.Context(), currentUser(r).ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	prof, _ := s.Candidate.GetFullProfile(r.Context(), currentUser(r).ID)
+	writeJSON(w, http.StatusOK, map[string]any{"report": report, "profile": prof})
+}
+
 func (s *Server) handleUploadCV(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(s.Cfg.MaxUploadBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "multipart upload error: "+err.Error())
@@ -763,6 +773,27 @@ func (s *Server) handleConnectLinkedIn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"linkedin": rec})
+}
+
+func (s *Server) handleGenerateCVFromLinkedIn(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProfileURL string `json:"profile_url"`
+		RoleFocus  string `json:"role_focus"`
+		Language   string `json:"language"`
+		Template   string `json:"template"`
+	}
+	_ = decodeJSON(r, &body)
+	cv, li, qaOK, qaIssues, err := s.Candidate.GenerateFullCVFromLinkedIn(r.Context(), currentUser(r).ID, body.ProfileURL, body.RoleFocus, body.Language, body.Template)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"cv":        cv,
+		"linkedin":  li,
+		"qa_passed": qaOK,
+		"qa_issues": qaIssues,
+	})
 }
 
 func (s *Server) handleDisconnectLinkedIn(w http.ResponseWriter, r *http.Request) {

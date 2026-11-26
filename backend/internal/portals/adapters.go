@@ -207,6 +207,8 @@ func (s *Service) PersistVacancies(ctx context.Context, items []DiscoveredVacanc
 			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25)
 			ON CONFLICT (dedup_fingerprint) DO UPDATE SET
 				updated_at = NOW(),
+				task_id = COALESCE(EXCLUDED.task_id, vacancies.task_id),
+				status = CASE WHEN vacancies.status = 'applied' THEN 'applied' ELSE 'discovered' END,
 				application_url = COALESCE(NULLIF(EXCLUDED.application_url,''), vacancies.application_url)
 			RETURNING id, (xmax = 0) AS inserted
 		`, nullIfEmpty(empID), portalID, taskID, v.ExternalID, fp,

@@ -15,6 +15,7 @@ metadata:
 2. **Never Bypass Challenges**: If CAPTCHA, Cloudflare Turnstile, MFA, SSO login, or anti-bot gates are detected, capture a screenshot, transition the application to `pending_approval`, and pause for human assistance.
 3. **Legal & Compliance Gate**: Any checkbox or question concerning work authorization, GDPR consent, criminal background, diversity/EEO, or legal declarations MUST pause for explicit operator approval unless already signed off for that application.
 4. **Submission Proof Mandate**: Never mark an application `submitted` solely because a button was clicked. Capture confirmation page text, reference number (e.g., `APP-YYYY-...`), and screenshot into `application_evidence` so the independent Verification Auditor can validate it.
+5. **Low-Noise Precision**: Scope all field fills and submit clicks strictly to genuine application `<form>` containers — never fill footer/newsletter inputs or click unrelated links. Abort cleanly if no application form exists on the page.
 
 ## Multi-Step Execution Pattern
 - Step 1: Validate target URL against `EgressGuard` (block RFC1918/loopback/metadata unless explicitly allowlisted).

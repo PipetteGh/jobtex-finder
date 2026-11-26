@@ -214,10 +214,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/candidate/cv", s.requireAuth(s.handleListCVs))
 	s.mux.HandleFunc("POST /api/candidate/cv/generate", s.requireAuth(s.handleGenerateCV))
 	s.mux.HandleFunc("POST /api/candidate/linkedin/connect", s.requireAuth(s.handleConnectLinkedIn))
+	s.mux.HandleFunc("POST /api/candidate/linkedin/generate-cv", s.requireAuth(s.handleGenerateCVFromLinkedIn))
 	s.mux.HandleFunc("DELETE /api/candidate/linkedin", s.requireAuth(s.handleDisconnectLinkedIn))
 	s.mux.HandleFunc("POST /api/candidate/linkedin/import", s.requireAuth(s.handleImportLinkedIn))
 	s.mux.HandleFunc("POST /api/candidate/linkedin/refresh", s.requireAuth(s.handleRefreshLinkedIn))
 	s.mux.HandleFunc("POST /api/candidate/reconciliation/{id}/resolve", s.requireAuth(s.handleResolveReconciliation))
+	s.mux.HandleFunc("POST /api/candidate/deduplicate", s.requireAuth(s.handleDeduplicateCandidate))
 
 	// Documents (Cover Letters + Download)
 	s.mux.HandleFunc("GET /api/documents", s.requireAuth(s.handleListDocuments))
