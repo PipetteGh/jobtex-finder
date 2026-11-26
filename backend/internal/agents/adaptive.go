@@ -145,72 +145,138 @@ func AdaptiveStrategyPivot(
 		}
 	}
 
-	// Strategy 2: Auto-create Near-Miss Calibration Specialist when discovered vacancies scored just below threshold
-	if !tried["near_miss_calibration"] && candID != "" {
-		relaxedMin := float64(goal.MinMatchThreshold - 15)
-		if relaxedMin < 48 {
-			relaxedMin = 48
-		}
-		var nearMisses []struct{ id, title, emp string; score float64 }
-		if rows, err := store.Pool.Query(ctx, `
-			SELECT v.id, v.title, v.employer_name, jm.overall_score
-			FROM vacancies v
-			JOIN job_matches jm ON jm.vacancy_id = v.id AND jm.candidate_id = $2
-			WHERE v.task_id = $1 AND jm.overall_score >= $3
-			  AND NOT EXISTS (
-				SELECT 1 FROM applications a
-				WHERE a.candidate_id = $2
-				  AND (
-					a.vacancy_id = v.id
-					OR (NULLIF(TRIM(v.application_url),'') IS NOT NULL AND LOWER(TRIM(a.application_url)) = LOWER(TRIM(v.application_url)))
-					OR (LOWER(TRIM(a.employer_name)) = LOWER(TRIM(v.employer_name)) AND LOWER(TRIM(a.position_title)) = LOWER(TRIM(v.title)))
-				  )
-			  )
-			ORDER BY jm.overall_score DESC LIMIT 5
-		`, taskID, candID, relaxedMin); err == nil {
-			for rows.Next() {
-				var r struct{ id, title, emp string; score float64 }
-				if rows.Scan(&r.id, &r.title, &r.emp, &r.score) == nil {
-					nearMisses = append(nearMisses, r)
+	// Strategy 2: Multi-Round Self-Learning Failure Diagnosis & Adaptive Submission Recovery (up to 3 learning rounds!)
+	// Runs FIRST whenever failed/submission_uncertain applications exist so the agent learns from every error and retries immediately.
+	if candID != "" {
+		for round := 1; round <= 3; round++ {
+			stratKey := fmt.Sprintf("self_learning_recovery_r%d", round)
+			if tried[stratKey] {
+				continue
+			}
+			var retryApps []struct{ id, title, emp, reason string }
+			if rows, err := store.Pool.Query(ctx, `
+				SELECT id, position_title, employer_name, COALESCE(verification_notes,'')
+				FROM applications
+				WHERE task_id=$1 AND status IN ('failed','submission_uncertain')
+				  AND LOWER(COALESCE(verification_notes,'')) NOT LIKE '%captcha%'
+				  AND LOWER(COALESCE(verification_notes,'')) NOT LIKE '%turnstile%'
+				  AND LOWER(COALESCE(verification_notes,'')) NOT LIKE '%login%'
+				ORDER BY updated_at ASC LIMIT 25
+			`, taskID); err == nil {
+				for rows.Next() {
+					var r struct{ id, title, emp, reason string }
+					if rows.Scan(&r.id, &r.title, &r.emp, &r.reason) == nil {
+						retryApps = append(retryApps, r)
+					}
+				}
+				rows.Close()
+			}
+			if len(retryApps) > 0 {
+				workerKey := fmt.Sprintf("auto_learner_r%d_%s", round, short)
+				modeLabel := "field_repair"
+				if round == 2 {
+					modeLabel = "deep_hunt"
+				} else if round == 3 {
+					modeLabel = "ats_web_search_fallback"
+				}
+				rationale := fmt.Sprintf("Self-Learning Cycle #%d: diagnosed %d failed/uncertain submission(s); applying updated learned DOM rules & %s strategy to recover and re-submit toward the goal.", round, len(retryApps), modeLabel)
+				registerAutoWorker(ctx, store, workerKey, fmt.Sprintf("Self-Learning Recovery Worker (Round %d)", round), rationale, stratKey, taskID, `["playwright_analyze_form","playwright_fill_submit","verification_auditor"]`)
+				added := 0
+				for _, ra := range retryApps {
+					_, _ = store.Pool.Exec(ctx, `UPDATE applications SET status='ready_for_review', updated_at=NOW() WHERE id=$1`, ra.id)
+					if enqueueIntent("browser_apply", workerKey, fmt.Sprintf("self_learn_r%d:%s", round, ra.id), fmt.Sprintf("[Self-Learning R%d / %s] Re-attempt %s @ %s", round, modeLabel, ra.title, ra.emp), 74, nil, map[string]any{
+						"application_id":    ra.id,
+						"candidate_id":      candID,
+						"submission_policy": subPolicy,
+						"adaptive_strategy": stratKey,
+						"force_strategy":    modeLabel,
+					}) {
+						added++
+					}
+				}
+				recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, stratKey, fmt.Sprintf("Self-Learning Submission Recovery (Round %d)", round), rationale, workerKey, added, spawnWorker)
+				if added > 0 {
+					return adaptivePivotResult{Pivoted: true, StrategyKey: stratKey, SpawnedWorkerKey: workerKey, IntentsAdded: added}
 				}
 			}
-			rows.Close()
-		}
-		if len(nearMisses) > 0 {
-			workerKey := fmt.Sprintf("auto_calibration_%s", short)
-			rationale := fmt.Sprintf("Primary threshold (%d%%) left goal unmet; auto-created specialist worker %s to prepare operator-reviewed packages for %d high-potential near-miss role(s) (>=%.0f%%).", goal.MinMatchThreshold, workerKey, len(nearMisses), relaxedMin)
-			registerAutoWorker(ctx, store, workerKey, "Adaptive Near-Miss Calibration Worker", rationale, "near_miss_calibration", taskID, `["generate_tailored_cv","generate_cover_letter"]`)
-
-			added := 0
-			calPolicy := subPolicy
-			if calPolicy == "" {
-				calPolicy = "prepare_only"
-			}
-			for _, nm := range nearMisses {
-				if enqueueIntent("prepare_application", workerKey, "adaptive_prep:"+nm.id, fmt.Sprintf("[Adaptive Calibration] Prepare CV & CL for %s @ %s (%.0f%%)", nm.title, nm.emp, nm.score), 68, nil, map[string]any{
-					"vacancy_id":        nm.id,
-					"candidate_id":      candID,
-					"submission_policy": calPolicy,
-					"adaptive_strategy": "near_miss_calibration",
-				}) {
-					added++
-				}
-			}
-			recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, "near_miss_calibration", "Adaptive Near-Miss Match Calibration", rationale, workerKey, added, spawnWorker)
-			if added > 0 {
-				return adaptivePivotResult{Pivoted: true, StrategyKey: "near_miss_calibration", SpawnedWorkerKey: workerKey, IntentsAdded: added}
-			}
-		} else {
-			_, _ = store.Pool.Exec(ctx, `
-				INSERT INTO task_approaches (task_id, approach_num, strategy_key, title, rationale, status, completed_at)
-				VALUES ($1,$2,'near_miss_calibration','Adaptive Near-Miss Match Calibration','No unapplied near-miss vacancies available; advancing to next approach.','exhausted',NOW())
-				ON CONFLICT (task_id, strategy_key) DO NOTHING
-			`, taskID, maxNum+1)
-			maxNum++
+			// Only check the next unexecuted round when failures actually exist
+			break
 		}
 	}
 
-	// Strategy 3: Auto-create Semantic Keyword Synonym & Adjacent Title Scout targeting custom URLs or active portals
+	// Strategy 3: Continuous Multi-Round Goal-Pursuit & Near-Miss Threshold Calibration (6 rounds x 30 roles = up to 180 apps!)
+	if candID != "" {
+		for round := 1; round <= 6; round++ {
+			stratKey := fmt.Sprintf("continuous_goal_pursuit_r%d", round)
+			if tried[stratKey] {
+				continue
+			}
+			stepDrop := float64((round - 1) * 6)
+			relaxedMin := float64(goal.MinMatchThreshold) - stepDrop
+			if relaxedMin < 42 {
+				relaxedMin = 42
+			}
+			var candidates []struct{ id, title, emp string; score float64 }
+			if rows, err := store.Pool.Query(ctx, `
+				SELECT v.id, v.title, v.employer_name, jm.overall_score
+				FROM vacancies v
+				JOIN job_matches jm ON jm.vacancy_id = v.id AND jm.candidate_id = $2
+				WHERE v.task_id = $1 AND jm.overall_score >= $3
+				  AND NOT EXISTS (
+					SELECT 1 FROM applications a
+					WHERE a.candidate_id = $2
+					  AND (
+						a.vacancy_id = v.id
+						OR (NULLIF(TRIM(v.application_url),'') IS NOT NULL AND LOWER(TRIM(a.application_url)) = LOWER(TRIM(v.application_url)))
+						OR (LOWER(TRIM(a.employer_name)) = LOWER(TRIM(v.employer_name)) AND LOWER(TRIM(a.position_title)) = LOWER(TRIM(v.title)))
+					  )
+				  )
+				ORDER BY jm.overall_score DESC LIMIT 30
+			`, taskID, candID, relaxedMin); err == nil {
+				for rows.Next() {
+					var r struct{ id, title, emp string; score float64 }
+					if rows.Scan(&r.id, &r.title, &r.emp, &r.score) == nil {
+						candidates = append(candidates, r)
+					}
+				}
+				rows.Close()
+			}
+			if len(candidates) > 0 {
+				workerKey := fmt.Sprintf("auto_goal_pursuit_r%d_%s", round, short)
+				rationale := fmt.Sprintf("Goal-Pursuit Loop #%d: target submissions still unmet; calibrated threshold to >=%.0f%% and dispatched next batch of %d verified IT role(s) via %s.", round, relaxedMin, len(candidates), workerKey)
+				registerAutoWorker(ctx, store, workerKey, fmt.Sprintf("Goal-Pursuit Specialist (Round %d)", round), rationale, stratKey, taskID, `["generate_tailored_cv","generate_cover_letter","playwright_fill_submit"]`)
+				added := 0
+				calPolicy := subPolicy
+				if calPolicy == "" {
+					calPolicy = "auto_low_risk"
+				}
+				for _, nm := range candidates {
+					if enqueueIntent("prepare_application", workerKey, fmt.Sprintf("goal_pursuit_r%d:%s", round, nm.id), fmt.Sprintf("[Goal Loop R%d] Prepare & apply for %s @ %s (%.0f%%)", round, nm.title, nm.emp, nm.score), 70, nil, map[string]any{
+						"vacancy_id":        nm.id,
+						"candidate_id":      candID,
+						"submission_policy": calPolicy,
+						"adaptive_strategy": stratKey,
+					}) {
+						added++
+					}
+				}
+				recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, stratKey, fmt.Sprintf("Continuous Goal-Pursuit Batch #%d (>=%.0f%%)", round, relaxedMin), rationale, workerKey, added, spawnWorker)
+				if added > 0 {
+					return adaptivePivotResult{Pivoted: true, StrategyKey: stratKey, SpawnedWorkerKey: workerKey, IntentsAdded: added}
+				}
+			} else {
+				_, _ = store.Pool.Exec(ctx, `
+					INSERT INTO task_approaches (task_id, approach_num, strategy_key, title, rationale, status, completed_at)
+					VALUES ($1,$2,$3,$4,'No unapplied IT vacancies remaining at this threshold; advancing to discovery expansion.','exhausted',NOW())
+					ON CONFLICT (task_id, strategy_key) DO NOTHING
+				`, taskID, maxNum+1, stratKey, fmt.Sprintf("Continuous Goal-Pursuit Batch #%d", round))
+				maxNum++
+				break
+			}
+		}
+	}
+
+	// Strategy 4: Auto-create Semantic Keyword Synonym & Adjacent Title Scout targeting custom URLs or active portals
 	if !tried["keyword_synonym_expansion"] && (len(goal.CustomURLs) > 0 || len(goal.PermittedPortals) > 0) {
 		expanded := expandRoleSynonyms(goal.JobCategories)
 		workerKey := fmt.Sprintf("auto_synonym_scout_%s", short)
@@ -224,7 +290,7 @@ func AdaptiveStrategyPivot(
 				"keywords":     expanded,
 				"countries":    goal.Countries,
 				"candidate_id": candID,
-				"limit":        20,
+				"limit":        60,
 			}) {
 				added++
 			}
@@ -235,7 +301,7 @@ func AdaptiveStrategyPivot(
 				"keywords":     expanded,
 				"countries":    goal.Countries,
 				"candidate_id": candID,
-				"limit":        20,
+				"limit":        120,
 			}) {
 				added++
 			}
@@ -246,58 +312,29 @@ func AdaptiveStrategyPivot(
 		}
 	}
 
-	// Strategy 4: Auto-create External ATS Deep-Follow Specialist for failed/uncertain applications
-	if !tried["external_ats_deep_apply"] && candID != "" {
-		var retryApps []struct{ id, title, emp string }
-		if rows, err := store.Pool.Query(ctx, `
-			SELECT id, position_title, employer_name FROM applications
-			WHERE task_id=$1 AND status IN ('failed','submission_uncertain')
-			ORDER BY updated_at ASC LIMIT 6
-		`, taskID); err == nil {
-			for rows.Next() {
-				var r struct{ id, title, emp string }
-				if rows.Scan(&r.id, &r.title, &r.emp) == nil {
-					retryApps = append(retryApps, r)
-				}
-			}
-			rows.Close()
-		}
-		if len(retryApps) > 0 {
-			workerKey := fmt.Sprintf("auto_ats_specialist_%s", short)
-			rationale := fmt.Sprintf("Detected %d failed/uncertain submission(s); auto-created ATS specialist %s to re-attempt via external ATS link-following and alternate form selectors.", len(retryApps), workerKey)
-			registerAutoWorker(ctx, store, workerKey, "Adaptive External ATS Specialist Worker", rationale, "external_ats_deep_apply", taskID, `["playwright_analyze_form","playwright_fill_submit","verification_auditor"]`)
-			added := 0
-			for _, ra := range retryApps {
-				_, _ = store.Pool.Exec(ctx, `UPDATE applications SET status='ready_for_review', updated_at=NOW() WHERE id=$1`, ra.id)
-				if enqueueIntent("browser_apply", workerKey, "ats_retry:"+ra.id, fmt.Sprintf("[Adaptive ATS Specialist] Follow external ATS & apply for %s @ %s", ra.title, ra.emp), 66, nil, map[string]any{
-					"application_id":    ra.id,
-					"candidate_id":      candID,
-					"submission_policy": subPolicy,
-					"adaptive_strategy": "external_ats_deep_apply",
-				}) {
-					added++
-				}
-			}
-			recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, "external_ats_deep_apply", "External ATS Deep-Follow & Selector Retry", rationale, workerKey, added, spawnWorker)
-			if added > 0 {
-				return adaptivePivotResult{Pivoted: true, StrategyKey: "external_ats_deep_apply", SpawnedWorkerKey: workerKey, IntentsAdded: added}
-			}
-		}
-	}
-
-	// Strategy 5: Auto-create Broad Multi-Portal & Germany IT Category Expansion Scout when target_applications is still unmet
+	// Strategy 5: Region-Aware Broad Multi-Portal Expansion Scout (US vs Europe!)
 	if !tried["broad_portal_expansion"] {
 		workerKey := fmt.Sprintf("auto_portal_expander_%s", short)
-		extraPortals := []string{"arbeitnow", "remotive", "remoteok", "greenhouse", "lever", "smartrecruiters"}
-		extraURLs := []string{
-			"https://www.stellenanzeigen.de/suche/cybersecurity/",
-			"https://www.stellenanzeigen.de/suche/systemadministrator/",
-			"https://www.stellenanzeigen.de/suche/devops/",
-			"https://www.stellenanzeigen.de/suche/softwareentwickler/",
+		isUSGoal := false
+		for _, c := range goal.Countries {
+			lc := strings.ToLower(c)
+			if strings.Contains(lc, "united states") || lc == "us" || lc == "usa" || strings.Contains(lc, "america") {
+				isUSGoal = true
+				break
+			}
 		}
-		broadKeywords := []string{"IT", "Cybersecurity", "Cloud", "DevOps", "System Administrator", "Network Engineer", "Software Engineer", "IT Support", "Security Analyst", "Linux"}
-		rationale := fmt.Sprintf("Application target still unmet; auto-created portal expansion worker %s to discover IT roles across all 6 live adapters and 4 additional German IT category URLs.", workerKey)
-		registerAutoWorker(ctx, store, workerKey, "Adaptive Multi-Portal Expansion Scout", rationale, "broad_portal_expansion", taskID, `["discover_portal","discover_custom_url","vacancy_match_score"]`)
+		var extraPortals []string
+		var regionLabel string
+		if isUSGoal {
+			extraPortals = []string{"us_ashby", "us_greenhouse", "remotive", "remoteok", "smartrecruiters", "lever"}
+			regionLabel = "United States Direct ATS & Remote Tech Portals"
+		} else {
+			extraPortals = []string{"ashby", "workable", "platsbanken", "arbeitnow", "greenhouse", "smartrecruiters", "lever", "remotive", "remoteok"}
+			regionLabel = "Pan-European & Remote Tech Portals"
+		}
+		broadKeywords := []string{"IT", "Cybersecurity", "Cloud", "DevOps", "System Administrator", "Network Engineer", "Software Engineer", "IT Support", "Security Engineer", "Infrastructure", "Platform Engineer", "Data Engineer", "Site Reliability"}
+		rationale := fmt.Sprintf("Application target still unmet; auto-created region-aware expansion worker %s to discover fresh IT roles across %d live adapters (%s).", workerKey, len(extraPortals), regionLabel)
+		registerAutoWorker(ctx, store, workerKey, "Adaptive Multi-Portal Expansion Scout", rationale, "broad_portal_expansion", taskID, `["discover_portal","vacancy_match_score"]`)
 		added := 0
 		for _, pk := range extraPortals {
 			if enqueueIntent("discover_portal", workerKey, "expand_portal:"+pk, "[Adaptive Portal Expander] Broad IT search via "+pk, 70, nil, map[string]any{
@@ -305,29 +342,18 @@ func AdaptiveStrategyPivot(
 				"keywords":     broadKeywords,
 				"countries":    goal.Countries,
 				"candidate_id": candID,
-				"limit":        25,
+				"limit":        120,
 			}) {
 				added++
 			}
 		}
-		for _, u := range extraURLs {
-			if enqueueIntent("discover_custom_url", workerKey, "expand_url:"+u, "[Adaptive Portal Expander] Scan German IT board "+u, 70, nil, map[string]any{
-				"url":          u,
-				"keywords":     broadKeywords,
-				"countries":    goal.Countries,
-				"candidate_id": candID,
-				"limit":        20,
-			}) {
-				added++
-			}
-		}
-		recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, "broad_portal_expansion", "Broad Multi-Portal & German IT Category Expansion", rationale, workerKey, added, spawnWorker)
+		recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, "broad_portal_expansion", "Region-Aware Multi-Portal Expansion ("+regionLabel+")", rationale, workerKey, added, spawnWorker)
 		if added > 0 {
 			return adaptivePivotResult{Pivoted: true, StrategyKey: "broad_portal_expansion", SpawnedWorkerKey: workerKey, IntentsAdded: added}
 		}
 	}
 
-	// Strategy 6: Auto-create Failed/Blocked Recovery Specialist (recovers dead_letter intents into assisted review flows)
+	// Strategy 6: Auto-create Dead-Letter Recovery Specialist (recovers dead_letter intents cleanly)
 	if !tried["assisted_recovery_fallback"] {
 		var failedCount int
 		_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM task_intents WHERE task_id=$1 AND status='dead_letter'`, taskID).Scan(&failedCount)

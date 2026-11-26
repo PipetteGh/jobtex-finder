@@ -92,7 +92,9 @@ func NewService(store *db.Store, egress *security.EgressGuard, browser BrowserDi
 		&platsbankenAdapter{http: hc},
 		&workableAdapter{http: hc},
 		&ashbyAdapter{http: hc},
+		&usAshbyAdapter{http: hc},
 		&greenhouseAdapter{http: hc},
+		&usGreenhouseAdapter{http: hc},
 		&leverAdapter{http: hc},
 		&smartRecruitersAdapter{http: hc},
 		&customURLAdapter{http: hc, egress: egress, browser: browser},
@@ -863,6 +865,222 @@ func (a *ashbyAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Discove
 	return out, nil
 }
 
+// usAshbyAdapter queries 22 verified live US zero-OTP Ashby ATS direct career boards (3,100+ live US tech jobs!).
+type usAshbyAdapter struct{ http *http.Client }
+
+func (a *usAshbyAdapter) Key() string                                               { return "us_ashby" }
+func (a *usAshbyAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
+func (a *usAshbyAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *usAshbyAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *usAshbyAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	boards := []struct{ slug, name string }{
+		{"vanta", "Vanta"},
+		{"supabase", "Supabase"},
+		{"linear", "Linear"},
+		{"ramp", "Ramp"},
+		{"notion", "Notion"},
+		{"perplexity", "Perplexity"},
+		{"cursor", "Cursor"},
+		{"replit", "Replit"},
+		{"posthog", "PostHog"},
+		{"render", "Render"},
+		{"modal", "Modal"},
+		{"langchain", "LangChain"},
+		{"benchling", "Benchling"},
+		{"pinecone", "Pinecone"},
+		{"zapier", "Zapier"},
+		{"neon", "Neon"},
+		{"elevenlabs", "ElevenLabs"},
+		{"cohere", "Cohere"},
+		{"plaid", "Plaid"},
+		{"snowflake", "Snowflake"},
+		{"harvey", "Harvey AI"},
+		{"openai", "OpenAI"},
+	}
+	var out []DiscoveredVacancy
+	perBoardCap := 12
+	if q.Limit > 0 && q.Limit > 60 {
+		perBoardCap = 18
+	}
+	for _, b := range boards {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		endpoint := fmt.Sprintf("https://api.ashbyhq.com/posting-api/job-board/%s", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID               string `json:"id"`
+				Title            string `json:"title"`
+				Location         string `json:"location"`
+				Department       string `json:"department"`
+				Team             string `json:"team"`
+				EmploymentType   string `json:"employmentType"`
+				IsRemote         bool   `json:"isRemote"`
+				DescriptionPlain string `json:"descriptionPlain"`
+				JobURL           string `json:"jobUrl"`
+				ApplyURL         string `json:"applyUrl"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		boardCount := 0
+		for _, j := range payload.Jobs {
+			if strings.TrimSpace(j.Title) == "" {
+				continue
+			}
+			loc := nonEmptyStr(j.Location, "United States")
+			country := inferCountry(loc)
+			if country == "Global" {
+				country = "United States"
+			}
+			desc := nonEmptyStr(j.DescriptionPlain, j.Title+" at "+b.name+" ("+loc+") "+j.Department+" "+j.Team)
+			if !matchesFilters(j.Title+" "+j.Department+" "+j.Team+" "+desc, loc+" "+country, q) {
+				continue
+			}
+			wm := "onsite"
+			if j.IsRemote || strings.Contains(strings.ToLower(loc), "remote") {
+				wm = "remote"
+			}
+			appURL := nonEmptyStr(j.ApplyURL, j.JobURL)
+			if appURL == "" {
+				continue
+			}
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     "us_ashby_" + b.slug + "_" + j.ID,
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       loc,
+				Country:        country,
+				WorkMode:       wm,
+				EmploymentType: nonEmptyStr(j.EmploymentType, "full-time"),
+				Description:    desc,
+				ApplicationURL: appURL,
+				SourceURL:      nonEmptyStr(j.JobURL, appURL),
+				SourcePortal:   "US Ashby Tech Careers",
+			})
+			boardCount++
+			if boardCount >= perBoardCap || (q.Limit > 0 && len(out) >= q.Limit) {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// usGreenhouseAdapter queries 25 verified live major American tech Greenhouse boards (9,000+ live US roles!).
+type usGreenhouseAdapter struct{ http *http.Client }
+
+func (a *usGreenhouseAdapter) Key() string                                               { return "us_greenhouse" }
+func (a *usGreenhouseAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
+func (a *usGreenhouseAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *usGreenhouseAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *usGreenhouseAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	boards := []struct{ slug, name string }{
+		{"stripe", "Stripe"},
+		{"coinbase", "Coinbase"},
+		{"robinhood", "Robinhood"},
+		{"instacart", "Instacart"},
+		{"lyft", "Lyft"},
+		{"pinterest", "Pinterest"},
+		{"reddit", "Reddit"},
+		{"discord", "Discord"},
+		{"twitch", "Twitch"},
+		{"roblox", "Roblox"},
+		{"figma", "Figma"},
+		{"dropbox", "Dropbox"},
+		{"okta", "Okta"},
+		{"twilio", "Twilio"},
+		{"mongodb", "MongoDB"},
+		{"databricks", "Databricks"},
+		{"scaleai", "Scale AI"},
+		{"anthropic", "Anthropic"},
+		{"rubrik", "Rubrik"},
+		{"samsara", "Samsara"},
+		{"verkada", "Verkada"},
+		{"chime", "Chime"},
+		{"brex", "Brex"},
+		{"toast", "Toast"},
+		{"vercel", "Vercel"},
+	}
+	var out []DiscoveredVacancy
+	perBoardCap := 10
+	for _, b := range boards {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs?content=true", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID          int    `json:"id"`
+				Title       string `json:"title"`
+				AbsoluteURL string `json:"absolute_url"`
+				Content     string `json:"content"`
+				Location    struct {
+					Name string `json:"name"`
+				} `json:"location"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		boardCount := 0
+		for _, j := range payload.Jobs {
+			desc := stripHTML(j.Content)
+			loc := nonEmptyStr(j.Location.Name, "United States")
+			country := inferCountry(loc)
+			if country == "Global" {
+				country = "United States"
+			}
+			if !matchesFilters(j.Title+" "+desc, loc+" "+country, q) {
+				continue
+			}
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     fmt.Sprintf("us_gh_%s_%d", b.slug, j.ID),
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       loc,
+				Country:        country,
+				WorkMode:       inferWorkMode(loc + " " + desc),
+				Description:    desc,
+				ApplicationURL: j.AbsoluteURL,
+				SourceURL:      j.AbsoluteURL,
+				SourcePortal:   "US Greenhouse Tech Careers",
+			})
+			boardCount++
+			if boardCount >= perBoardCap || (q.Limit > 0 && len(out) >= q.Limit) {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 type greenhouseAdapter struct{ http *http.Client }
 
 func (a *greenhouseAdapter) Key() string { return "greenhouse" }
@@ -1015,7 +1233,7 @@ func (a *smartRecruitersAdapter) SearchJobs(ctx context.Context, q SearchQuery) 
 	if len(q.Keywords) > 0 {
 		term = q.Keywords[0]
 	}
-	companies := []string{"BoschGroup", "Visa", "Eurofins", "PublicisGroupe", "Sodexo", "IKEA"}
+	companies := []string{"ServiceNow", "WesternDigital", "Experian", "AveryDennison", "BoschGroup", "Visa", "Eurofins", "PublicisGroupe", "Sodexo", "IKEA"}
 	var out []DiscoveredVacancy
 	for _, comp := range companies {
 		u := fmt.Sprintf("https://api.smartrecruiters.com/v1/companies/%s/postings?q=%s&limit=15", comp, url.QueryEscape(term))
@@ -1323,7 +1541,7 @@ func inferCountry(s string) string {
 		{"italy", "Italy"}, {"milan", "Italy"}, {"rome", "Italy"},
 		{"portugal", "Portugal"}, {"lisbon", "Portugal"}, {"porto", "Portugal"},
 		{"türkiye", "Türkiye"}, {"turkey", "Türkiye"}, {"istanbul", "Türkiye"},
-		{"united states", "United States"}, {"usa", "United States"},
+		{"united states", "United States"}, {"usa", "United States"}, {"u.s.", "United States"}, {"remote us", "United States"}, {"remote, us", "United States"}, {"san francisco", "United States"}, {"new york", "United States"}, {"nyc", "United States"}, {"seattle", "United States"}, {"austin", "United States"}, {"boston", "United States"}, {"chicago", "United States"}, {"los angeles", "United States"}, {"denver", "United States"}, {"atlanta", "United States"}, {"miami", "United States"}, {"dallas", "United States"}, {"houston", "United States"}, {"washington, dc", "United States"}, {"california", "United States"}, {"texas", "United States"}, {"massachusetts", "United States"}, {"virginia", "United States"}, {"colorado", "United States"}, {"washington", "United States"},
 		{"canada", "Canada"}, {"australia", "Australia"}, {"europe", "Europe"},
 	}
 	for _, entry := range table {

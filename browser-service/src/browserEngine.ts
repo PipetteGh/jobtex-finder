@@ -291,14 +291,29 @@ export class BrowserEngine {
     try {
       await this.attachEgressFilter(page);
       await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
+      await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => { });
+      await page.waitForTimeout(800);
       const shot = await this.saveScreenshot(page, "analyze_form");
 
       const inspection = await page.evaluate(() => {
         const bodyText = (document.body?.innerText || "").toLowerCase();
         const fullText = (document.body?.textContent || "").toLowerCase();
+        const isVisibleChallenge = (el: Element | null): boolean => {
+          if (!el) return false;
+          const st = window.getComputedStyle(el);
+          if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+          const r = el.getBoundingClientRect();
+          return r.width >= 60 && r.height >= 40;
+        };
+        const challengeEls = Array.from(document.querySelectorAll(".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha/api2/bframe'], iframe[src*='recaptcha/api2/anchor'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']"));
+        const hasVisibleWidget = challengeEls.some((el) => {
+          const src = (el.getAttribute("src") || "").toLowerCase();
+          if (src.includes("size=invisible") || src.includes("badge=")) return false;
+          return isVisibleChallenge(el);
+        });
         const hasCaptcha =
-          Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']")) ||
-          /verify you are human|captcha|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter|two-factor|2fa|one-time passcode/i.test(bodyText);
+          hasVisibleWidget ||
+          /verify you are human|complete the captcha|i am not a robot|cloudflare turnstile|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter|two-factor|2fa|one-time passcode/i.test(bodyText);
         const requiresAuth =
           /sign in to apply|log in to continue|authwall/i.test(bodyText) &&
           Boolean(document.querySelector('input[type="password"]'));
@@ -310,20 +325,20 @@ export class BrowserEngine {
           /step\s*1|next step/i.test(bodyText)
         );
         const fields: Array<Record<string, unknown>> = [];
-        document.querySelectorAll("form input, form select, form textarea").forEach((el) => {
+        document.querySelectorAll("form input, form select, form textarea, [class*='ashby-application-form'] input, [class*='ashby-application-form'] select, [class*='ashby-application-form'] textarea").forEach((el) => {
           const inp = el as HTMLInputElement;
-          const label = inp.id ? document.querySelector(`label[for="${inp.id}"]`)?.textContent?.trim() : "";
+          const label = inp.id ? document.querySelector(`label[for="${CSS.escape(inp.id)}"]`)?.textContent?.trim() : "";
           fields.push({
             tag: el.tagName.toLowerCase(),
             type: inp.type || "text",
             name: inp.name || "",
             id: inp.id || "",
             label: label || inp.placeholder || inp.getAttribute("aria-label") || "",
-            required: inp.required,
+            required: inp.required || inp.getAttribute("aria-required") === "true",
           });
         });
         return {
-          form_found: document.querySelectorAll("form").length > 0 && fields.length > 0,
+          form_found: fields.length > 0,
           fields,
           has_captcha_or_mfa: hasCaptcha,
           requires_authentication: requiresAuth,
@@ -394,15 +409,29 @@ export class BrowserEngine {
         return fallback;
       };
 
-      // Check CAPTCHA / anti-bot across main page & frames — NEVER bypass!
+      // Check VISIBLE interactive CAPTCHA / anti-bot across main page & frames — NEVER bypass!
+      // Carefully ignore hidden 0px passive reCAPTCHA v3 scripts & privacy footers so clean Ashby/Greenhouse forms aren't false-flagged.
       const detectChallenge = async (): Promise<boolean> => {
         const checkTarget = async (t: Page | Frame) =>
           safeEval(t, () => {
             const txt = (document.body?.innerText || "").toLowerCase();
-            return (
-              Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']")) ||
-              /verify you are human|captcha|cloudflare turnstile|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter/i.test(txt)
-            );
+            const isVisibleChallenge = (el: Element | null): boolean => {
+              if (!el) return false;
+              const st = window.getComputedStyle(el);
+              if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+              const r = el.getBoundingClientRect();
+              return r.width >= 60 && r.height >= 40;
+            };
+            const els = Array.from(document.querySelectorAll(
+              ".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha/api2/bframe'], iframe[src*='recaptcha/api2/anchor'], iframe[src*='recaptcha/enterprise/bframe'], iframe[src*='recaptcha/enterprise/anchor'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']"
+            ));
+            const hasVisibleWidget = els.some((el) => {
+              const src = (el.getAttribute("src") || "").toLowerCase();
+              if (src.includes("size=invisible") || src.includes("badge=")) return false;
+              return isVisibleChallenge(el);
+            });
+            const hasExplicitChallengeText = /verify you are human|complete the captcha|solve the captcha|i am not a robot|i'm not a robot|cloudflare turnstile|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter|checking your browser before accessing/i.test(txt);
+            return hasVisibleWidget || hasExplicitChallengeText;
           }, false);
         if (await checkTarget(page)) return true;
         if (activeFrame !== page && (await checkTarget(activeFrame))) return true;
@@ -441,7 +470,7 @@ export class BrowserEngine {
         const frameHasForm = async (f: Page | Frame): Promise<boolean> =>
           safeEval(f, () => {
             const strong = document.querySelectorAll(
-              'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name*="fornamn" i], input[name*="efternamn" i], input[name*="namn" i], input[name*="prenom" i], input[name*="voornaam" i], input[name*="achternaam" i], input[name*="imie" i], input[name*="jmeno" i], input[name="full_name"], input[name="name"], input[id*="first_name" i], input[id*="vorname" i], input[type="file"], #next-step-btn, #submit-application-btn'
+              'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name*="fornamn" i], input[name*="efternamn" i], input[name*="namn" i], input[name*="prenom" i], input[name*="voornaam" i], input[name*="achternaam" i], input[name*="imie" i], input[name*="jmeno" i], input[name="full_name"], input[name="name"], input[id^="_systemfield_"], [class*="ashby-application-form"] input, input[id*="first_name" i], input[id*="vorname" i], input[type="file"], #next-step-btn, #submit-application-btn'
             );
             if (strong.length > 0) return true;
             // Secondary check: any non-newsletter/non-login form with an email input + another visible input/textarea + submit button
@@ -860,8 +889,9 @@ export class BrowserEngine {
             let selector = "";
             if (el.id) selector = `${tag}#${CSS.escape(el.id)}`;
             else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
+            else if (el.getAttribute("placeholder")) selector = `${tag}[placeholder="${el.getAttribute("placeholder")!.replace(/"/g, '\\"')}"]`;
             if (selector && label) {
-              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), tag, type, isCombobox, required: isVisuallyRequired });
+              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), tag, type, isCombobox: isCombobox || /start typing|search location|select\.\.\./i.test(el.getAttribute("placeholder") || ""), required: isVisuallyRequired });
             }
           }
           return out.slice(0, 45);
@@ -880,17 +910,19 @@ export class BrowserEngine {
               val = "Yes";
             } else if (/zip|postal|postleitzahl|postcode/i.test(cand.label)) {
               val = "00233";
-            } else if (/most recent employer|current employer|current company|recent company/i.test(cand.label)) {
-              val = f.current_employer || "IT Consultant";
+            } else if (/most recent employer|current employer|current company|recent company|company name/i.test(cand.label)) {
+              val = f.current_employer || "IT Security & Infrastructure Consultant";
+            } else if (/job title|current title|recent title|current role/i.test(cand.label)) {
+              val = f.current_title || "IT & Cybersecurity Engineer";
             } else if (/where have you learned|how did you hear|heard about|learn about/i.test(cand.label)) {
               val = f.source || "Job Board";
             } else if (/location|city|residence|stadt|ort/i.test(cand.label)) {
-              val = f.city || "Accra";
+              val = f.city ? `${f.city}, ${f.country || "Ghana"}` : "Accra, Ghana";
             } else if (/start|starta|available|tillgänglig|eintritt|beginn|verfügbar/i.test(cand.label)) {
               val = f.notice_period || "Immediately";
             } else if (/work permit|arbeitserlaubnis|visa|authorization|sponsorship/i.test(cand.label)) {
               val = f.work_authorization || "Require sponsorship / open to relocation";
-            } else if (/salutation|anrede|title/i.test(cand.label)) {
+            } else if (/\bsalutation\b|\banrede\b|\bprefix\b/i.test(cand.label)) {
               val = "Mr.";
             } else if (/salary|gehalt|lön|löneanspråk/i.test(cand.label)) {
               val = "Negotiable";
@@ -923,8 +955,10 @@ export class BrowserEngine {
           } catch { }
         }
 
-        // Universal Radio Group & Teamtailor Yes/No Boolean Handler (always runs for visually required or repair passes!)
-        await safeEval(activeFrame, () => {
+        // Universal Radio Group, US EEO Truthful Opt-Out & Ashby Yes/No Toggle Button Handler
+        await activeFrame.evaluate((candCountry: string) => {
+          const isUS = /united states|usa/i.test(candCountry || "");
+          // 1. Native radio button groups (Greenhouse, Ashby EEO, Teamtailor, Workable)
           const groups = new Map<string, HTMLInputElement[]>();
           document.querySelectorAll<HTMLInputElement>('form input[type="radio"], input[type="radio"]').forEach((r) => {
             if (!r.name) return;
@@ -934,22 +968,64 @@ export class BrowserEngine {
           });
           groups.forEach((radios) => {
             if (radios.some((r) => r.checked)) return;
-            const containerTxt = (radios[0].closest('fieldset, .field, .form-group, [class*="question"], div')?.textContent || "").toLowerCase();
-            // Skip unrelated marketing/newsletter radios
+            const containerTxt = (radios[0].closest('fieldset, .field, .form-group, [class*="field"], [class*="question"], div')?.textContent || "").toLowerCase();
             if (/newsletter|marketing|cookie/.test(containerTxt)) return;
-            const pick = radios.find((r) => {
-              const lbl = (r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "";
-              return /^(yes|ja|oui|mr\.?|herr|true|1)$/i.test(lbl.trim());
-            }) || radios[0];
-            try {
-              const lblEl = pick.id ? document.querySelector(`label[for="${CSS.escape(pick.id)}"]`) as HTMLElement | null : null;
-              if (lblEl) lblEl.click();
-              if (!pick.checked) pick.click();
-            } catch { }
-          });
-        }, undefined);
+            const getLbl = (r: HTMLInputElement) =>
+              ((r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "").trim();
 
-        // 4. Universal File Upload Handler (works inside iframes and on hidden <input type="file">!)
+            let pick: HTMLInputElement | undefined;
+            // Voluntary US EEO / demographics / veteran / disability -> truthfully select Decline / Prefer not to say
+            if (/gender|race|ethnicity|veteran|disability|self-identif|equal employment|eeo|hispanic|latino/i.test(containerTxt)) {
+              pick = radios.find((r) => /decline|prefer not|do not wish|don't wish|not a protected veteran|rather not/i.test(getLbl(r)));
+            } else if (/text message|sms|promotional/i.test(containerTxt)) {
+              pick = radios.find((r) => /\bno\b|do not consent/i.test(getLbl(r)));
+            } else if (/visa|sponsor/i.test(containerTxt)) {
+              pick = radios.find((r) => /^(yes|ja|oui|true|1)$/i.test(getLbl(r)));
+            } else if (/legally authorized|work authorization|previously worked|former employee|citizen|based in.*(us|united states|eu|europe)/i.test(containerTxt)) {
+              pick = radios.find((r) => (isUS && /us|united states/i.test(containerTxt) ? /^(yes|true|1)$/i : /^(no|nein|nej|non|false|0)$/i).test(getLbl(r)));
+            }
+            if (!pick) {
+              pick = radios.find((r) => /^(yes|ja|oui|mr\.?|herr|true|1)$/i.test(getLbl(r))) || radios[0];
+            }
+            if (pick) {
+              try {
+                const lblEl = pick.id ? document.querySelector(`label[for="${CSS.escape(pick.id)}"]`) as HTMLElement | null : null;
+                if (lblEl) lblEl.click();
+                if (!pick.checked) pick.click();
+              } catch { }
+            }
+          });
+
+          // 2. Ashby / React Yes/No <button type="button"> toggle pairs (e.g. "Are you legally authorized...* [Yes] [No]")
+          const containers = Array.from(document.querySelectorAll('[class*="yesno" i], [class*="fieldEntry" i], [class*="field-entry" i], fieldset, [class*="question" i]'));
+          for (const wrap of containers) {
+            const btns = Array.from(wrap.querySelectorAll<HTMLButtonElement>('button[type="button"], button:not([type="submit"])')).filter((b) => {
+              const t = (b.textContent || "").trim().toLowerCase();
+              return t === "yes" || t === "no";
+            });
+            if (btns.length !== 2) continue;
+            // Skip if one button is already selected
+            const alreadySelected = btns.some((b) => b.getAttribute("aria-pressed") === "true" || b.getAttribute("aria-checked") === "true" || /active|selected|checked|primary/i.test(b.className || ""));
+            if (alreadySelected) continue;
+            const qText = (wrap.querySelector("label")?.textContent || wrap.textContent || "").toLowerCase();
+            let wantYes = true;
+            if (/previously worked|former employee|worked at|employed by|referred/i.test(qText)) {
+              wantYes = false;
+            } else if (/visa|sponsor/i.test(qText)) {
+              wantYes = true;
+            } else if (/legally authorized|authorized to work|work authorization|based in.*(us|united states|eu|europe|uk|canada)/i.test(qText)) {
+              wantYes = isUS;
+            } else if (/willing to relocate|open to relocat|travel|acknowledge|consent|policy|agree|comfortable/i.test(qText)) {
+              wantYes = true;
+            }
+            const targetBtn = btns.find((b) => ((b.textContent || "").trim().toLowerCase() === (wantYes ? "yes" : "no")));
+            if (targetBtn) {
+              try { targetBtn.click(); } catch { }
+            }
+          }
+        }, f.country || "Ghana").catch(() => undefined);
+
+        // 4. Universal File Upload Handler (works inside iframes, skips Ashby "Autofill from resume" top box, fills required Resume* input!)
         const fileInputs = activeFrame.locator('input[type="file"]');
         const fileCount = await fileInputs.count().catch(() => 0);
         if (fileCount > 0) {
@@ -960,9 +1036,11 @@ export class BrowserEngine {
             const meta = await inp.evaluate((el) => {
               const id = el.id || "";
               const lbl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent || "" : "";
-              const containerTxt = (el.closest("div, section, li, label")?.textContent || "").slice(0, 120);
+              const containerTxt = (el.closest("div, section, li, label")?.textContent || "").slice(0, 140);
               return `${el.getAttribute("name") || ""} ${id} ${lbl} ${containerTxt}`.toLowerCase();
             }).catch(() => "");
+            // Skip optional "Autofill from resume" dropzone when a dedicated Resume* field exists later in the form!
+            if (fileCount > 1 && /autofill/i.test(meta)) continue;
             if (!clDone && req.cover_letter_path && fs.existsSync(req.cover_letter_path) && /cover|anschreiben|letter|motivation|personligt/.test(meta)) {
               await inp.setInputFiles(req.cover_letter_path).catch(() => { });
               filledFields.push("cover_letter_upload");

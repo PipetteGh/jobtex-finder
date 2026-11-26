@@ -311,7 +311,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 			"keywords":     goal.JobCategories,
 			"countries":    goal.Countries,
 			"candidate_id": candID,
-			"limit":        20,
+			"limit":        120,
 		})
 	}
 	todos = append(todos, TodoItem{Key: "discovery", Title: "Discover vacancies across configured portals & URLs", Status: "in_progress"})
@@ -320,7 +320,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 	if rows, err := store.Pool.Query(ctx, `
 		SELECT id, title, employer_name FROM vacancies
 		WHERE task_id=$1 AND status='discovered'
-		ORDER BY discovered_at ASC LIMIT 80
+		ORDER BY discovered_at ASC LIMIT 120
 	`, taskID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -354,7 +354,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		if minScore <= 0 {
 			minScore = 60
 		}
-		remaining := 30
+		remaining := 40
 		if !unlimited && goal.ApplicationTarget > 0 {
 			rem := goal.ApplicationTarget - submittedCount - inFlightApps
 			if rem < remaining {
@@ -398,7 +398,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 	if rows, err := store.Pool.Query(ctx, `
 		SELECT id, position_title, employer_name, application_url FROM applications
 		WHERE task_id=$1 AND status='ready_for_review'
-		ORDER BY created_at ASC LIMIT 30
+		ORDER BY created_at ASC LIMIT 40
 	`, taskID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -447,13 +447,19 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		ON CONFLICT (task_id) DO UPDATE SET items=EXCLUDED.items, version=task_todolists.version+1, updated_at=NOW()
 	`, taskID, todos)
 
+	var approachesCount, failedApps int
+	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM task_approaches WHERE task_id=$1`, taskID).Scan(&approachesCount)
+	_ = store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE task_id=$1 AND status IN ('failed','submission_uncertain')`, taskID).Scan(&failedApps)
+
 	progress := map[string]any{
-		"vacancies_discovered": totalVac,
-		"vacancies_analyzed":   analyzedVac,
-		"applications_total":   appCount,
+		"vacancies_discovered":   totalVac,
+		"vacancies_analyzed":     analyzedVac,
+		"applications_total":     appCount,
 		"applications_submitted": submittedCount,
-		"pending_approvals":    waitingApprovals,
-		"active_intents":       activeIntents,
+		"applications_failed":    failedApps,
+		"pending_approvals":      waitingApprovals,
+		"active_intents":         activeIntents,
+		"adaptive_approaches":    approachesCount,
 	}
 	_, _ = store.Pool.Exec(ctx, `UPDATE tasks SET progress_summary=$2, updated_at=NOW() WHERE id=$1`, taskID, progress)
 
@@ -466,11 +472,11 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 	}
 
 	// ARTEX Hard-Floor Adaptive Loop: if the target goal is NOT yet met and no active intents or pending approvals remain,
-	// automatically spawn a new specialist worker and pivot to the next strategy approach instead of giving up early!
+	// automatically spawn a new specialist worker and pivot to the next self-learning / goal-pursuit approach instead of giving up early!
 	if dispatched == 0 && activeIntents == 0 && waitingApprovals == 0 && !targetReached {
 		pivot := AdaptiveStrategyPivot(ctx, store, graphs, hub, taskID, goalNodeID, candID, subPolicy, goal, enqueueIntent, spawnWorker)
 		if pivot.Pivoted && pivot.IntentsAdded > 0 {
-			return dispatched, false, nil
+			return pivot.IntentsAdded, false, nil
 		}
 	}
 

@@ -40,7 +40,7 @@ func NewRouter(store *db.Store, vault *security.Vault, egress *security.EgressGu
 		vault:      vault,
 		egress:     egress,
 		httpClient: hc,
-		localSem:   make(chan struct{}, 2),
+		localSem:   make(chan struct{}, 1),
 	}
 }
 
@@ -389,9 +389,10 @@ func (r *Router) Complete(ctx context.Context, req ChatRequest) (*ChatResponse, 
 		if callReq.Model == "" && modelOverride != "" {
 			callReq.Model = modelOverride
 		}
-		// Serialize concurrent calls to local/LAN Ollama GPU (max 2 in-flight) to prevent Windows/WARP WSAEACCES socket bursts!
+		// Serialize concurrent calls to local/LAN Ollama GPU (1 in-flight over Keep-Alive) to prevent Windows/WARP WSAEACCES socket bursts & i/o timeouts!
 		var releaseLocal func()
-		if p.IsLocal && r.localSem != nil {
+		isPrivateHost := p.IsLocal || strings.Contains(p.BaseURL, "192.168.") || strings.Contains(p.BaseURL, "127.0.0.1") || strings.Contains(p.BaseURL, "localhost") || strings.Contains(p.BaseURL, ":11434")
+		if isPrivateHost && r.localSem != nil {
 			select {
 			case r.localSem <- struct{}{}:
 				releaseLocal = func() { <-r.localSem }
@@ -402,16 +403,16 @@ func (r *Router) Complete(ctx context.Context, req ChatRequest) (*ChatResponse, 
 		}
 
 		var resp *ChatResponse
-		for attempt := 0; attempt < 2; attempt++ {
-			tctx, cancel := context.WithTimeout(ctx, time.Duration(maxInt(p.TimeoutSeconds, 30))*time.Second)
+		for attempt := 0; attempt < 3; attempt++ {
+			tctx, cancel := context.WithTimeout(ctx, time.Duration(maxInt(p.TimeoutSeconds, 45))*time.Second)
 			resp, err = cl.Complete(tctx, p, callReq)
 			cancel()
 			if err == nil {
 				break
 			}
 			lowErr := strings.ToLower(err.Error())
-			if attempt == 0 && (strings.Contains(lowErr, "connectex") || strings.Contains(lowErr, "access a socket") || strings.Contains(lowErr, "aborted") || strings.Contains(lowErr, "connection reset") || strings.Contains(lowErr, "eof")) {
-				time.Sleep(450 * time.Millisecond)
+			if attempt < 2 && (strings.Contains(lowErr, "connectex") || strings.Contains(lowErr, "i/o timeout") || strings.Contains(lowErr, "deadline exceeded") || strings.Contains(lowErr, "access a socket") || strings.Contains(lowErr, "aborted") || strings.Contains(lowErr, "connection reset") || strings.Contains(lowErr, "eof")) {
+				time.Sleep(time.Duration(600*(attempt+1)) * time.Millisecond)
 				continue
 			}
 			break
