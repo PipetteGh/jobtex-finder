@@ -37,6 +37,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import ToastCenter from "@/components/ToastCenter";
 import { apiFetch, setStoredToken } from "@/lib/api";
 
 interface NavItem {
@@ -335,6 +336,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       )}
+      <ToastCenter />
     </div>
   );
 }

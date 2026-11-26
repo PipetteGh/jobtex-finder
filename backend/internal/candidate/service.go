@@ -80,6 +80,7 @@ type ExperienceRecord struct {
 	StartDate        string   `json:"start_date"`
 	EndDate          string   `json:"end_date"`
 	IsCurrent        bool     `json:"is_current"`
+	DisplayOrder     int      `json:"display_order"`
 	Description      string   `json:"description"`
 	Responsibilities []string `json:"responsibilities"`
 	Achievements     []string `json:"achievements"`
@@ -104,14 +105,15 @@ type EducationRecord struct {
 }
 
 type CertRecord struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Issuer     string `json:"issuer"`
-	IssueDate  string `json:"issue_date"`
-	ExpiryDate string `json:"expiry_date"`
-	SourceType string `json:"source_type"`
-	Verified   bool   `json:"verified"`
-	Approved   bool   `json:"approved"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Issuer       string `json:"issuer"`
+	IssueDate    string `json:"issue_date"`
+	ExpiryDate   string `json:"expiry_date"`
+	DisplayOrder int    `json:"display_order"`
+	SourceType   string `json:"source_type"`
+	Verified     bool   `json:"verified"`
+	Approved     bool   `json:"approved"`
 }
 
 type LanguageRecord struct {
@@ -310,12 +312,12 @@ func (s *Service) GetFullProfileByID(ctx context.Context, cid string) (*FullProf
 			}
 		}
 	}
-	// Experience
-	if rows, err := s.store.Pool.Query(ctx, `SELECT id, employer, job_title, location, start_date, end_date, is_current, description, responsibilities, achievements, technologies, source_type, source_ref, verified, approved FROM candidate_experience WHERE candidate_id=$1 ORDER BY is_current DESC, start_date DESC`, cid); err == nil {
+	// Experience (ordered by user's drag-and-drop display_order first)
+	if rows, err := s.store.Pool.Query(ctx, `SELECT id, employer, job_title, location, start_date, end_date, is_current, display_order, description, responsibilities, achievements, technologies, source_type, source_ref, verified, approved FROM candidate_experience WHERE candidate_id=$1 ORDER BY display_order ASC, is_current DESC, start_date DESC, id ASC`, cid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var r ExperienceRecord
-			if rows.Scan(&r.ID, &r.Employer, &r.JobTitle, &r.Location, &r.StartDate, &r.EndDate, &r.IsCurrent, &r.Description, &r.Responsibilities, &r.Achievements, &r.Technologies, &r.SourceType, &r.SourceRef, &r.Verified, &r.Approved) == nil {
+			if rows.Scan(&r.ID, &r.Employer, &r.JobTitle, &r.Location, &r.StartDate, &r.EndDate, &r.IsCurrent, &r.DisplayOrder, &r.Description, &r.Responsibilities, &r.Achievements, &r.Technologies, &r.SourceType, &r.SourceRef, &r.Verified, &r.Approved) == nil {
 				p.Experience = append(p.Experience, r)
 			}
 		}
@@ -330,12 +332,12 @@ func (s *Service) GetFullProfileByID(ctx context.Context, cid string) (*FullProf
 			}
 		}
 	}
-	// Certifications
-	if rows, err := s.store.Pool.Query(ctx, `SELECT id, name, issuer, issue_date, expiry_date, source_type, verified, approved FROM candidate_certifications WHERE candidate_id=$1 ORDER BY name`, cid); err == nil {
+	// Certifications (ordered by user's drag-and-drop display_order first)
+	if rows, err := s.store.Pool.Query(ctx, `SELECT id, name, issuer, issue_date, expiry_date, display_order, source_type, verified, approved FROM candidate_certifications WHERE candidate_id=$1 ORDER BY display_order ASC, name ASC, id ASC`, cid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var r CertRecord
-			if rows.Scan(&r.ID, &r.Name, &r.Issuer, &r.IssueDate, &r.ExpiryDate, &r.SourceType, &r.Verified, &r.Approved) == nil {
+			if rows.Scan(&r.ID, &r.Name, &r.Issuer, &r.IssueDate, &r.ExpiryDate, &r.DisplayOrder, &r.SourceType, &r.Verified, &r.Approved) == nil {
 				p.Certifications = append(p.Certifications, r)
 			}
 		}
@@ -483,7 +485,7 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, upd map[stri
 	}
 	if rawExp, ok := upd["experience"].([]any); ok {
 		_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_experience WHERE candidate_id=$1`, cid)
-		for _, item := range rawExp {
+		for idx, item := range rawExp {
 			if m, ok := item.(map[string]any); ok {
 				emp, _ := m["employer"].(string)
 				jt, _ := m["job_title"].(string)
@@ -501,25 +503,25 @@ func (s *Service) UpdateProfile(ctx context.Context, userID string, upd map[stri
 				}
 				if strings.TrimSpace(emp) != "" || strings.TrimSpace(jt) != "" {
 					_, _ = s.store.Pool.Exec(ctx, `
-						INSERT INTO candidate_experience (candidate_id, employer, job_title, location, start_date, end_date, is_current, responsibilities, source_type, verified, approved)
-						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'user_input',TRUE,TRUE)
-					`, cid, strings.TrimSpace(emp), strings.TrimSpace(jt), strings.TrimSpace(loc), strings.TrimSpace(sd), strings.TrimSpace(ed), isCur, nonNilSlice(resps))
+						INSERT INTO candidate_experience (candidate_id, employer, job_title, location, start_date, end_date, is_current, display_order, responsibilities, source_type, verified, approved)
+						VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'user_input',TRUE,TRUE)
+					`, cid, strings.TrimSpace(emp), strings.TrimSpace(jt), strings.TrimSpace(loc), strings.TrimSpace(sd), strings.TrimSpace(ed), isCur, idx, nonNilSlice(resps))
 				}
 			}
 		}
 	}
 	if rawCerts, ok := upd["certifications"].([]any); ok {
 		_, _ = s.store.Pool.Exec(ctx, `DELETE FROM candidate_certifications WHERE candidate_id=$1`, cid)
-		for _, item := range rawCerts {
+		for idx, item := range rawCerts {
 			if m, ok := item.(map[string]any); ok {
 				nm, _ := m["name"].(string)
 				iss, _ := m["issuer"].(string)
 				dt, _ := m["issue_date"].(string)
 				if strings.TrimSpace(nm) != "" {
 					_, _ = s.store.Pool.Exec(ctx, `
-						INSERT INTO candidate_certifications (candidate_id, name, issuer, issue_date, source_type, verified, approved)
-						VALUES ($1,$2,$3,$4,'user_input',TRUE,TRUE)
-					`, cid, strings.TrimSpace(nm), strings.TrimSpace(iss), strings.TrimSpace(dt))
+						INSERT INTO candidate_certifications (candidate_id, name, issuer, issue_date, display_order, source_type, verified, approved)
+						VALUES ($1,$2,$3,$4,$5,'user_input',TRUE,TRUE)
+					`, cid, strings.TrimSpace(nm), strings.TrimSpace(iss), strings.TrimSpace(dt), idx)
 				}
 			}
 		}

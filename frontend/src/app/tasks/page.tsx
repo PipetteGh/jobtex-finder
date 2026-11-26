@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Message, MessageContent } from "@/components/ui/message";
+import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 
 export default function TasksPage() {
@@ -92,9 +93,11 @@ export default function TasksPage() {
         }),
       });
       setMsg(`Spawned specialist worker "${res.agent_key}" (live_attached=${res.live_attached}).`);
+      emitToast({ title: "Specialist Worker Spawned", message: `Added ${res.agent_key} to active worker pool.`, variant: "success" });
       await inspectTask(taskId);
     } catch (err: any) {
       setMsg(`Spawn error: ${err.message}`);
+      emitToast({ title: "Worker Spawn Failed", message: err.message, variant: "error" });
     }
   };
 
@@ -178,10 +181,12 @@ export default function TasksPage() {
       setShowWizard(false);
       setName("");
       setMsg(`Task ${res.id.slice(0, 8)} created successfully.`);
+      emitToast({ title: "Autonomous Task Created", message: `Task ${res.id.slice(0, 8)} launched with Planner + workers.`, variant: "success" });
       await loadTasks();
       await inspectTask(res.id);
     } catch (err: any) {
       setMsg(`Error: ${err.message}`);
+      emitToast({ title: "Task Creation Failed", message: err.message, variant: "error" });
     }
   };
 
@@ -195,8 +200,10 @@ export default function TasksPage() {
       }
       await loadTasks();
       if (selected?.task?.id === id && action !== "delete") await inspectTask(id);
+      emitToast({ title: `Task ${action.charAt(0).toUpperCase() + action.slice(1)}`, message: `Action "${action}" applied cleanly.`, variant: action === "cancel" || action === "delete" ? "warning" : "success" });
     } catch (err: any) {
       setMsg(`Action error: ${err.message}`);
+      emitToast({ title: "Task Action Failed", message: err.message, variant: "error" });
     }
   };
 

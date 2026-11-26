@@ -31,13 +31,41 @@ type CustomSectionGroup struct {
 	Items   []CustomSectionEntry `json:"items"`
 }
 
-// CustomSections holds all optional toggleable CV sections.
+// CustomSections holds all optional toggleable CV sections and the user's custom CV section arrangement order.
 type CustomSections struct {
+	SectionOrder []string           `json:"section_order,omitempty"`
 	Projects     CustomSectionGroup `json:"projects"`
 	Leadership   CustomSectionGroup `json:"leadership"`
 	Volunteering CustomSectionGroup `json:"volunteering"`
 	Publications CustomSectionGroup `json:"publications"`
 	Awards       CustomSectionGroup `json:"awards"`
+}
+
+// DefaultCVSectionOrder returns the canonical CV section rendering order.
+func DefaultCVSectionOrder() []string {
+	return []string{"summary", "skills", "experience", "education", "certifications", "projects", "leadership", "volunteering", "publications", "awards", "languages"}
+}
+
+func resolveSectionOrder(order []string) []string {
+	defaults := DefaultCVSectionOrder()
+	if len(order) == 0 {
+		return defaults
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range order {
+		k := strings.ToLower(strings.TrimSpace(s))
+		if k != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	for _, d := range defaults {
+		if !seen[d] {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // CVDocumentData holds verified candidate data ready to render into PDF and DOCX.
@@ -177,89 +205,6 @@ func RenderCVPDF(data CVDocumentData, outPath string) error {
 		pdfDoc.SetFont("Helvetica", "", 9.3)
 	}
 
-	if data.ProfessionalSummary != "" {
-		addHeading(labels["summary"])
-		pdfDoc.MultiCell(0, 4.7, tr(SanitizeLetterBody(data.ProfessionalSummary)), "", "L", false)
-		pdfDoc.Ln(3)
-	}
-
-	if len(data.Skills) > 0 {
-		addHeading(labels["skills"])
-		pdfDoc.MultiCell(0, 4.6, tr(strings.Join(data.Skills, "  •  ")), "", "L", false)
-		pdfDoc.Ln(3)
-	}
-
-	if len(data.Experience) > 0 {
-		addHeading(labels["experience"])
-		for _, exp := range data.Experience {
-			ensureSpace(22)
-			pdfDoc.SetFont("Helvetica", "B", 9.8)
-			pdfDoc.SetTextColor(20, 25, 33)
-			pdfDoc.MultiCell(0, 5.0, tr(nonEmpty(exp.JobTitle, "Specialist")), "", "L", false)
-
-			metaLeft := compactStrings(exp.Employer, exp.Location)
-			dates := formatDateSpan(exp.StartDate, exp.EndDate, exp.IsCurrent)
-			if len(metaLeft) > 0 || dates != "" {
-				pdfDoc.SetFont("Helvetica", "I", 9.0)
-				pdfDoc.SetTextColor(80, 90, 102)
-				pdfDoc.CellFormat(130, 4.8, tr(strings.Join(metaLeft, " — ")), "", 0, "L", false, 0, "")
-				pdfDoc.CellFormat(48, 4.8, tr(dates), "", 1, "R", false, 0, "")
-			}
-			pdfDoc.SetTextColor(30, 35, 42)
-			pdfDoc.SetFont("Helvetica", "", 9.1)
-			if exp.Description != "" {
-				pdfDoc.MultiCell(0, 4.5, tr(exp.Description), "", "L", false)
-			}
-			for _, b := range exp.Responsibilities {
-				pdfDoc.MultiCell(0, 4.4, tr("• "+strings.TrimSpace(b)), "", "L", false)
-			}
-			for _, a := range exp.Achievements {
-				if !containsString(exp.Responsibilities, a) {
-					pdfDoc.MultiCell(0, 4.4, tr("• "+strings.TrimSpace(a)), "", "L", false)
-				}
-			}
-			pdfDoc.Ln(2.5)
-		}
-	}
-
-	if len(data.Education) > 0 {
-		addHeading(labels["education"])
-		for _, e := range data.Education {
-			ensureSpace(14)
-			dates := formatDateSpan(e.StartDate, e.EndDate, false)
-			pdfDoc.SetFont("Helvetica", "B", 9.6)
-			pdfDoc.SetTextColor(20, 25, 33)
-			pdfDoc.CellFormat(136, 4.8, tr(nonEmpty(e.Institution, "University")), "", 0, "L", false, 0, "")
-			pdfDoc.SetFont("Helvetica", "I", 8.9)
-			pdfDoc.SetTextColor(80, 90, 102)
-			pdfDoc.CellFormat(42, 4.8, tr(dates), "", 1, "R", false, 0, "")
-
-			prog := strings.Join(compactStrings(e.Degree, e.FieldOfStudy), " — ")
-			if prog != "" {
-				pdfDoc.SetFont("Helvetica", "", 9.1)
-				pdfDoc.SetTextColor(40, 45, 55)
-				pdfDoc.MultiCell(0, 4.5, tr(prog), "", "L", false)
-			}
-			pdfDoc.Ln(1.5)
-		}
-		pdfDoc.Ln(1.5)
-	}
-
-	if len(data.Certifications) > 0 {
-		addHeading(labels["certifications"])
-		for _, c := range data.Certifications {
-			line := strings.TrimSpace(c.Name)
-			if strings.TrimSpace(c.Issuer) != "" {
-				line += " — " + strings.TrimSpace(c.Issuer)
-			}
-			if strings.TrimSpace(c.IssueDate) != "" {
-				line += " (" + strings.TrimSpace(c.IssueDate) + ")"
-			}
-			pdfDoc.MultiCell(0, 4.5, tr("• "+line), "", "L", false)
-		}
-		pdfDoc.Ln(2)
-	}
-
 	renderCustomPDF := func(heading string, grp CustomSectionGroup) {
 		if !grp.Enabled || len(grp.Items) == 0 {
 			return
@@ -295,23 +240,117 @@ func RenderCVPDF(data CVDocumentData, outPath string) error {
 		}
 		pdfDoc.Ln(1.2)
 	}
-	renderCustomPDF(customSectionLabel(data.Language, "projects"), data.CustomSections.Projects)
-	renderCustomPDF(customSectionLabel(data.Language, "leadership"), data.CustomSections.Leadership)
-	renderCustomPDF(customSectionLabel(data.Language, "volunteering"), data.CustomSections.Volunteering)
-	renderCustomPDF(customSectionLabel(data.Language, "publications"), data.CustomSections.Publications)
-	renderCustomPDF(customSectionLabel(data.Language, "awards"), data.CustomSections.Awards)
 
-	if len(data.Languages) > 0 {
-		addHeading(labels["languages"])
-		var langs []string
-		for _, l := range data.Languages {
-			if strings.TrimSpace(l.Proficiency) != "" {
-				langs = append(langs, fmt.Sprintf("%s (%s)", l.Language, l.Proficiency))
-			} else {
-				langs = append(langs, l.Language)
+	for _, secKey := range resolveSectionOrder(data.CustomSections.SectionOrder) {
+		switch secKey {
+		case "summary":
+			if data.ProfessionalSummary != "" {
+				addHeading(labels["summary"])
+				pdfDoc.MultiCell(0, 4.7, tr(SanitizeLetterBody(data.ProfessionalSummary)), "", "L", false)
+				pdfDoc.Ln(3)
+			}
+		case "skills":
+			if len(data.Skills) > 0 {
+				addHeading(labels["skills"])
+				pdfDoc.MultiCell(0, 4.6, tr(strings.Join(data.Skills, "  •  ")), "", "L", false)
+				pdfDoc.Ln(3)
+			}
+		case "experience":
+			if len(data.Experience) > 0 {
+				addHeading(labels["experience"])
+				for _, exp := range data.Experience {
+					ensureSpace(22)
+					pdfDoc.SetFont("Helvetica", "B", 9.8)
+					pdfDoc.SetTextColor(20, 25, 33)
+					pdfDoc.MultiCell(0, 5.0, tr(nonEmpty(exp.JobTitle, "Specialist")), "", "L", false)
+
+					metaLeft := compactStrings(exp.Employer, exp.Location)
+					dates := formatDateSpan(exp.StartDate, exp.EndDate, exp.IsCurrent)
+					if len(metaLeft) > 0 || dates != "" {
+						pdfDoc.SetFont("Helvetica", "I", 9.0)
+						pdfDoc.SetTextColor(80, 90, 102)
+						pdfDoc.CellFormat(130, 4.8, tr(strings.Join(metaLeft, " — ")), "", 0, "L", false, 0, "")
+						pdfDoc.CellFormat(48, 4.8, tr(dates), "", 1, "R", false, 0, "")
+					}
+					pdfDoc.SetTextColor(30, 35, 42)
+					pdfDoc.SetFont("Helvetica", "", 9.1)
+					if exp.Description != "" {
+						pdfDoc.MultiCell(0, 4.5, tr(exp.Description), "", "L", false)
+					}
+					for _, b := range exp.Responsibilities {
+						pdfDoc.MultiCell(0, 4.4, tr("• "+strings.TrimSpace(b)), "", "L", false)
+					}
+					for _, a := range exp.Achievements {
+						if !containsString(exp.Responsibilities, a) {
+							pdfDoc.MultiCell(0, 4.4, tr("• "+strings.TrimSpace(a)), "", "L", false)
+						}
+					}
+					pdfDoc.Ln(2.5)
+				}
+			}
+		case "education":
+			if len(data.Education) > 0 {
+				addHeading(labels["education"])
+				for _, e := range data.Education {
+					ensureSpace(14)
+					dates := formatDateSpan(e.StartDate, e.EndDate, false)
+					pdfDoc.SetFont("Helvetica", "B", 9.6)
+					pdfDoc.SetTextColor(20, 25, 33)
+					pdfDoc.CellFormat(136, 4.8, tr(nonEmpty(e.Institution, "University")), "", 0, "L", false, 0, "")
+					pdfDoc.SetFont("Helvetica", "I", 8.9)
+					pdfDoc.SetTextColor(80, 90, 102)
+					pdfDoc.CellFormat(42, 4.8, tr(dates), "", 1, "R", false, 0, "")
+
+					prog := strings.Join(compactStrings(e.Degree, e.FieldOfStudy), " — ")
+					if prog != "" {
+						pdfDoc.SetFont("Helvetica", "", 9.1)
+						pdfDoc.SetTextColor(40, 45, 55)
+						pdfDoc.MultiCell(0, 4.5, tr(prog), "", "L", false)
+					}
+					pdfDoc.Ln(1.5)
+				}
+				pdfDoc.Ln(1.5)
+			}
+		case "certifications":
+			if len(data.Certifications) > 0 {
+				addHeading(labels["certifications"])
+				for _, c := range data.Certifications {
+					line := strings.TrimSpace(c.Name)
+					if strings.TrimSpace(c.Issuer) != "" {
+						line += " — " + strings.TrimSpace(c.Issuer)
+					}
+					if strings.TrimSpace(c.IssueDate) != "" {
+						line += " (" + strings.TrimSpace(c.IssueDate) + ")"
+					}
+					pdfDoc.MultiCell(0, 4.5, tr("• "+line), "", "L", false)
+				}
+				pdfDoc.Ln(2)
+			}
+		case "projects":
+			renderCustomPDF(customSectionLabel(data.Language, "projects"), data.CustomSections.Projects)
+		case "leadership":
+			renderCustomPDF(customSectionLabel(data.Language, "leadership"), data.CustomSections.Leadership)
+		case "volunteering":
+			renderCustomPDF(customSectionLabel(data.Language, "volunteering"), data.CustomSections.Volunteering)
+		case "publications":
+			renderCustomPDF(customSectionLabel(data.Language, "publications"), data.CustomSections.Publications)
+		case "awards":
+			renderCustomPDF(customSectionLabel(data.Language, "awards"), data.CustomSections.Awards)
+		case "languages":
+			if len(data.Languages) > 0 {
+				addHeading(labels["languages"])
+				var langs []string
+				for _, l := range data.Languages {
+					if strings.TrimSpace(l.Proficiency) != "" {
+						langs = append(langs, fmt.Sprintf("%s (%s)", l.Language, l.Proficiency))
+					} else {
+						langs = append(langs, l.Language)
+					}
+				}
+				pdfDoc.MultiCell(0, 4.5, tr(strings.Join(langs, "  •  ")), "", "L", false)
+				pdfDoc.Ln(2)
 			}
 		}
-		pdfDoc.MultiCell(0, 4.5, tr(strings.Join(langs, "  •  ")), "", "L", false)
 	}
 
 	return pdfDoc.OutputFileAndClose(outPath)
@@ -328,60 +367,6 @@ func RenderCVDOCX(data CVDocumentData, outPath string) error {
 	contact := compactStrings(data.Email, data.Telephone, data.Location, data.LinkedInURL, data.GitHubURL, data.PortfolioURL)
 	if len(contact) > 0 {
 		paras = append(paras, docxParagraph{Text: strings.Join(contact, "  |  "), SizeHalfPts: 18, ColorHex: "5A626E", BottomBorder: true, SpaceAfter: 120})
-	}
-	if data.ProfessionalSummary != "" {
-		paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["summary"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
-		paras = append(paras, docxParagraph{Text: SanitizeLetterBody(data.ProfessionalSummary), SizeHalfPts: 20, SpaceAfter: 80})
-	}
-	if len(data.Skills) > 0 {
-		paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["skills"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
-		paras = append(paras, docxParagraph{Text: strings.Join(data.Skills, "  •  "), SizeHalfPts: 20, SpaceAfter: 80})
-	}
-	if len(data.Experience) > 0 {
-		paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["experience"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
-		for _, exp := range data.Experience {
-			dates := formatDateSpan(exp.StartDate, exp.EndDate, exp.IsCurrent)
-			paras = append(paras, docxParagraph{Text: nonEmpty(exp.JobTitle, "Specialist"), Bold: true, SizeHalfPts: 20, SpaceBefore: 80, SpaceAfter: 20})
-			meta := strings.Join(compactStrings(exp.Employer, exp.Location, dates), "  |  ")
-			if meta != "" {
-				paras = append(paras, docxParagraph{Text: meta, Italic: true, SizeHalfPts: 18, ColorHex: "505A66", SpaceAfter: 40})
-			}
-			if exp.Description != "" {
-				paras = append(paras, docxParagraph{Text: exp.Description, SizeHalfPts: 19, SpaceAfter: 30})
-			}
-			for _, r := range exp.Responsibilities {
-				paras = append(paras, docxParagraph{Text: "• " + strings.TrimSpace(r), SizeHalfPts: 19, LeftIndent: 280, SpaceAfter: 25})
-			}
-			for _, a := range exp.Achievements {
-				if !containsString(exp.Responsibilities, a) {
-					paras = append(paras, docxParagraph{Text: "• " + strings.TrimSpace(a), SizeHalfPts: 19, LeftIndent: 280, SpaceAfter: 25})
-				}
-			}
-		}
-	}
-	if len(data.Education) > 0 {
-		paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["education"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
-		for _, e := range data.Education {
-			dates := formatDateSpan(e.StartDate, e.EndDate, false)
-			instLine := strings.Join(compactStrings(e.Institution, dates), "  |  ")
-			paras = append(paras, docxParagraph{Text: instLine, Bold: true, SizeHalfPts: 20, SpaceBefore: 60, SpaceAfter: 20})
-			if prog := strings.Join(compactStrings(e.Degree, e.FieldOfStudy), " — "); prog != "" {
-				paras = append(paras, docxParagraph{Text: prog, SizeHalfPts: 19, LeftIndent: 200, SpaceAfter: 40})
-			}
-		}
-	}
-	if len(data.Certifications) > 0 {
-		paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["certifications"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
-		for _, c := range data.Certifications {
-			line := strings.TrimSpace(c.Name)
-			if strings.TrimSpace(c.Issuer) != "" {
-				line += " — " + strings.TrimSpace(c.Issuer)
-			}
-			if strings.TrimSpace(c.IssueDate) != "" {
-				line += " (" + strings.TrimSpace(c.IssueDate) + ")"
-			}
-			paras = append(paras, docxParagraph{Text: "• " + line, SizeHalfPts: 19, LeftIndent: 240, SpaceAfter: 25})
-		}
 	}
 	renderCustomDOCX := func(heading string, grp CustomSectionGroup) {
 		if !grp.Enabled || len(grp.Items) == 0 {
@@ -405,23 +390,92 @@ func RenderCVDOCX(data CVDocumentData, outPath string) error {
 			}
 		}
 	}
-	renderCustomDOCX(customSectionLabel(data.Language, "projects"), data.CustomSections.Projects)
-	renderCustomDOCX(customSectionLabel(data.Language, "leadership"), data.CustomSections.Leadership)
-	renderCustomDOCX(customSectionLabel(data.Language, "volunteering"), data.CustomSections.Volunteering)
-	renderCustomDOCX(customSectionLabel(data.Language, "publications"), data.CustomSections.Publications)
-	renderCustomDOCX(customSectionLabel(data.Language, "awards"), data.CustomSections.Awards)
 
-	if len(data.Languages) > 0 {
-		paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["languages"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
-		var ls []string
-		for _, l := range data.Languages {
-			if strings.TrimSpace(l.Proficiency) != "" {
-				ls = append(ls, fmt.Sprintf("%s (%s)", l.Language, l.Proficiency))
-			} else {
-				ls = append(ls, l.Language)
+	for _, secKey := range resolveSectionOrder(data.CustomSections.SectionOrder) {
+		switch secKey {
+		case "summary":
+			if data.ProfessionalSummary != "" {
+				paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["summary"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
+				paras = append(paras, docxParagraph{Text: SanitizeLetterBody(data.ProfessionalSummary), SizeHalfPts: 20, SpaceAfter: 80})
+			}
+		case "skills":
+			if len(data.Skills) > 0 {
+				paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["skills"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
+				paras = append(paras, docxParagraph{Text: strings.Join(data.Skills, "  •  "), SizeHalfPts: 20, SpaceAfter: 80})
+			}
+		case "experience":
+			if len(data.Experience) > 0 {
+				paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["experience"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
+				for _, exp := range data.Experience {
+					dates := formatDateSpan(exp.StartDate, exp.EndDate, exp.IsCurrent)
+					paras = append(paras, docxParagraph{Text: nonEmpty(exp.JobTitle, "Specialist"), Bold: true, SizeHalfPts: 20, SpaceBefore: 80, SpaceAfter: 20})
+					meta := strings.Join(compactStrings(exp.Employer, exp.Location, dates), "  |  ")
+					if meta != "" {
+						paras = append(paras, docxParagraph{Text: meta, Italic: true, SizeHalfPts: 18, ColorHex: "505A66", SpaceAfter: 40})
+					}
+					if exp.Description != "" {
+						paras = append(paras, docxParagraph{Text: exp.Description, SizeHalfPts: 19, SpaceAfter: 30})
+					}
+					for _, r := range exp.Responsibilities {
+						paras = append(paras, docxParagraph{Text: "• " + strings.TrimSpace(r), SizeHalfPts: 19, LeftIndent: 280, SpaceAfter: 25})
+					}
+					for _, a := range exp.Achievements {
+						if !containsString(exp.Responsibilities, a) {
+							paras = append(paras, docxParagraph{Text: "• " + strings.TrimSpace(a), SizeHalfPts: 19, LeftIndent: 280, SpaceAfter: 25})
+						}
+					}
+				}
+			}
+		case "education":
+			if len(data.Education) > 0 {
+				paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["education"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
+				for _, e := range data.Education {
+					dates := formatDateSpan(e.StartDate, e.EndDate, false)
+					instLine := strings.Join(compactStrings(e.Institution, dates), "  |  ")
+					paras = append(paras, docxParagraph{Text: instLine, Bold: true, SizeHalfPts: 20, SpaceBefore: 60, SpaceAfter: 20})
+					if prog := strings.Join(compactStrings(e.Degree, e.FieldOfStudy), " — "); prog != "" {
+						paras = append(paras, docxParagraph{Text: prog, SizeHalfPts: 19, LeftIndent: 200, SpaceAfter: 40})
+					}
+				}
+			}
+		case "certifications":
+			if len(data.Certifications) > 0 {
+				paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["certifications"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
+				for _, c := range data.Certifications {
+					line := strings.TrimSpace(c.Name)
+					if strings.TrimSpace(c.Issuer) != "" {
+						line += " — " + strings.TrimSpace(c.Issuer)
+					}
+					if strings.TrimSpace(c.IssueDate) != "" {
+						line += " (" + strings.TrimSpace(c.IssueDate) + ")"
+					}
+					paras = append(paras, docxParagraph{Text: "• " + line, SizeHalfPts: 19, LeftIndent: 240, SpaceAfter: 25})
+				}
+			}
+		case "projects":
+			renderCustomDOCX(customSectionLabel(data.Language, "projects"), data.CustomSections.Projects)
+		case "leadership":
+			renderCustomDOCX(customSectionLabel(data.Language, "leadership"), data.CustomSections.Leadership)
+		case "volunteering":
+			renderCustomDOCX(customSectionLabel(data.Language, "volunteering"), data.CustomSections.Volunteering)
+		case "publications":
+			renderCustomDOCX(customSectionLabel(data.Language, "publications"), data.CustomSections.Publications)
+		case "awards":
+			renderCustomDOCX(customSectionLabel(data.Language, "awards"), data.CustomSections.Awards)
+		case "languages":
+			if len(data.Languages) > 0 {
+				paras = append(paras, docxParagraph{Text: strings.ToUpper(labels["languages"]), Bold: true, SizeHalfPts: 21, ColorHex: "0F4C81", BottomBorder: true, SpaceBefore: 120, SpaceAfter: 60})
+				var ls []string
+				for _, l := range data.Languages {
+					if strings.TrimSpace(l.Proficiency) != "" {
+						ls = append(ls, fmt.Sprintf("%s (%s)", l.Language, l.Proficiency))
+					} else {
+						ls = append(ls, l.Language)
+					}
+				}
+				paras = append(paras, docxParagraph{Text: strings.Join(ls, "  •  "), SizeHalfPts: 19, SpaceAfter: 60})
 			}
 		}
-		paras = append(paras, docxParagraph{Text: strings.Join(ls, "  •  "), SizeHalfPts: 19, SpaceAfter: 60})
 	}
 	return writeDOCX(outPath, paras)
 }

@@ -2,7 +2,36 @@
 
 import React, { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, CheckCircle, Download, FileUp, GripVertical, Linkedin, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2, Unlink } from "lucide-react";
+import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, downloadDocumentURL, formatDateTime, statusColor } from "@/lib/api";
+
+const DEFAULT_SECTION_ORDER = [
+  "summary",
+  "skills",
+  "experience",
+  "education",
+  "certifications",
+  "projects",
+  "leadership",
+  "volunteering",
+  "publications",
+  "awards",
+  "languages",
+];
+
+const SECTION_LABELS: Record<string, string> = {
+  summary: "Professional Summary",
+  skills: "Technical Skills",
+  experience: "Work Experience",
+  education: "Education",
+  certifications: "Certifications",
+  projects: "Projects & Works",
+  leadership: "Leadership Experience",
+  volunteering: "Volunteering & Community",
+  publications: "Publications & Research",
+  awards: "Awards & Honors",
+  languages: "Languages",
+};
 
 type CustomSectionItem = {
   title: string;
@@ -58,7 +87,16 @@ export default function CandidatePage() {
   const [dragEduIdx, setDragEduIdx] = useState<number | null>(null);
   const [dragOverEduIdx, setDragOverEduIdx] = useState<number | null>(null);
   const [experience, setExperience] = useState<any[]>([]);
+  const [dragExpIdx, setDragExpIdx] = useState<number | null>(null);
+  const [dragOverExpIdx, setDragOverExpIdx] = useState<number | null>(null);
   const [certifications, setCertifications] = useState<any[]>([]);
+  const [dragCertIdx, setDragCertIdx] = useState<number | null>(null);
+  const [dragOverCertIdx, setDragOverCertIdx] = useState<number | null>(null);
+  const [sectionOrder, setSectionOrder] = useState<string[]>(DEFAULT_SECTION_ORDER);
+  const [dragSecIdx, setDragSecIdx] = useState<number | null>(null);
+  const [dragOverSecIdx, setDragOverSecIdx] = useState<number | null>(null);
+  const [dragCustom, setDragCustom] = useState<{ key: keyof CustomSectionsState; idx: number } | null>(null);
+  const [dragOverCustom, setDragOverCustom] = useState<{ key: keyof CustomSectionsState; idx: number } | null>(null);
   const [skillsText, setSkillsText] = useState("");
   const [customSections, setCustomSections] = useState<CustomSectionsState>(EMPTY_CUSTOM_SECTIONS);
   const [notice, setNotice] = useState("");
@@ -104,6 +142,15 @@ export default function CandidatePage() {
         publications: mapGroup(p.custom_sections?.publications),
         awards: mapGroup(p.custom_sections?.awards),
       });
+      if (Array.isArray(p.custom_sections?.section_order) && p.custom_sections.section_order.length > 0) {
+        const merged = [
+          ...p.custom_sections.section_order.filter((k: string) => DEFAULT_SECTION_ORDER.includes(k)),
+          ...DEFAULT_SECTION_ORDER.filter((k) => !p.custom_sections.section_order.includes(k)),
+        ];
+        setSectionOrder(merged);
+      } else {
+        setSectionOrder(DEFAULT_SECTION_ORDER);
+      }
     }
   };
 
@@ -172,32 +219,38 @@ export default function CandidatePage() {
             .map((s) => s.trim())
             .filter(Boolean)
             .map((name) => ({ name, category: "technical", proficiency: "advanced" })),
-          custom_sections: Object.fromEntries(
-            (Object.keys(customSections) as (keyof CustomSectionsState)[]).map((k) => [
-              k,
-              {
-                enabled: customSections[k].enabled,
-                items: customSections[k].items.map((it) => ({
-                  title: it.title || "",
-                  role: it.role || "",
-                  organization: it.organization || "",
-                  location: it.location || "",
-                  period: it.period || "",
-                  url: it.url || "",
-                  highlights: String(it.highlightsText || "")
-                    .split("\n")
-                    .map((s) => s.trim())
-                    .filter(Boolean),
-                })),
-              },
-            ]),
-          ),
+          custom_sections: {
+            section_order: sectionOrder,
+            ...Object.fromEntries(
+              (Object.keys(customSections) as (keyof CustomSectionsState)[]).map((k) => [
+                k,
+                {
+                  enabled: customSections[k].enabled,
+                  items: customSections[k].items.map((it) => ({
+                    title: it.title || "",
+                    role: it.role || "",
+                    organization: it.organization || "",
+                    location: it.location || "",
+                    period: it.period || "",
+                    url: it.url || "",
+                    highlights: String(it.highlightsText || "")
+                      .split("\n")
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  })),
+                },
+              ]),
+            ),
+          },
         }),
       });
-      setNotice(approve ? "Candidate profile verified & approved for autonomous agents." : "Candidate profile saved.");
+      const msgText = approve ? "Candidate profile verified & approved for autonomous agents." : "Candidate profile & CV arrangement saved.";
+      setNotice(msgText);
+      emitToast({ title: approve ? "Profile Approved" : "Profile Saved", message: msgText, variant: "success" });
       await load();
     } catch (err: any) {
       setNotice(`Save error: ${err.message}`);
+      emitToast({ title: "Save Failed", message: err.message, variant: "error" });
     } finally {
       setBusy(false);
     }
@@ -208,21 +261,35 @@ export default function CandidatePage() {
     setNotice("");
     try {
       const res = await apiFetch<{ report: { summary: string } }>("/api/candidate/deduplicate", { method: "POST" });
-      setNotice(res.report?.summary || "Duplicate check complete.");
+      const sum = res.report?.summary || "Duplicate check complete.";
+      setNotice(sum);
+      emitToast({ title: "Duplicate Scan Complete", message: sum, variant: "success" });
       await load();
     } catch (err: any) {
       setNotice(`Deduplication error: ${err.message}`);
+      emitToast({ title: "Deduplication Error", message: err.message, variant: "error" });
     } finally {
       setBusy(false);
     }
   };
 
-  const moveEducation = (fromIdx: number, toIdx: number) => {
-    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= education.length || toIdx >= education.length) return;
-    const next = [...education];
+  const reorderList = <T,>(arr: T[], fromIdx: number, toIdx: number): T[] => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= arr.length || toIdx >= arr.length) return arr;
+    const next = [...arr];
     const [moved] = next.splice(fromIdx, 1);
     next.splice(toIdx, 0, moved);
-    setEducation(next);
+    return next;
+  };
+
+  const moveEducation = (fromIdx: number, toIdx: number) => setEducation((prev) => reorderList(prev, fromIdx, toIdx));
+  const moveExperience = (fromIdx: number, toIdx: number) => setExperience((prev) => reorderList(prev, fromIdx, toIdx));
+  const moveCert = (fromIdx: number, toIdx: number) => setCertifications((prev) => reorderList(prev, fromIdx, toIdx));
+  const moveSection = (fromIdx: number, toIdx: number) => setSectionOrder((prev) => reorderList(prev, fromIdx, toIdx));
+  const moveCustomItem = (key: keyof CustomSectionsState, fromIdx: number, toIdx: number) => {
+    setCustomSections((prev) => ({
+      ...prev,
+      [key]: { ...prev[key], items: reorderList(prev[key].items, fromIdx, toIdx) },
+    }));
   };
 
   const connectLinkedIn = async () => {
@@ -432,6 +499,64 @@ export default function CandidatePage() {
           <h2 className="font-semibold text-base">Canonical Candidate Details</h2>
           <button onClick={() => saveProfile(false)} disabled={busy} className="btn-secondary text-xs">Save Draft</button>
         </div>
+
+        {/* Full CV Section Arrangement (Drag & Drop ANY Section) */}
+        <div className="rounded-lg border border-teal-500/30 bg-teal-500/5 p-3 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-semibold text-xs uppercase tracking-wide text-teal-700 dark:text-teal-300">
+                CV Section Arrangement (Drag &amp; Drop Any Section)
+              </h3>
+              <p className="text-[11px] text-[var(--fg-muted)]">
+                Drag and drop any section pill below to control the exact top-to-bottom order on your generated PDF &amp; DOCX CVs.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSectionOrder(DEFAULT_SECTION_ORDER)}
+              className="btn-secondary !px-2 !py-1 text-[11px]"
+            >
+              Reset Default Order
+            </button>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {sectionOrder.map((secKey, idx) => (
+              <div
+                key={secKey}
+                draggable
+                onDragStart={() => setDragSecIdx(idx)}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverSecIdx(idx);
+                }}
+                onDragLeave={() => setDragOverSecIdx(null)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragSecIdx !== null) moveSection(dragSecIdx, idx);
+                  setDragSecIdx(null);
+                  setDragOverSecIdx(null);
+                }}
+                onDragEnd={() => {
+                  setDragSecIdx(null);
+                  setDragOverSecIdx(null);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs bg-[var(--surface)] cursor-grab active:cursor-grabbing select-none transition ${
+                  dragOverSecIdx === idx ? "ring-2 ring-teal-500 border-teal-500" : "border-[var(--border)]"
+                } ${dragSecIdx === idx ? "opacity-50" : ""}`}
+              >
+                <GripVertical className="w-3.5 h-3.5 text-[var(--fg-muted)]" />
+                <span className="font-mono text-[10px] text-[var(--fg-muted)]">{idx + 1}.</span>
+                <span className="font-medium">{SECTION_LABELS[secKey] || secKey}</span>
+                <button type="button" onClick={() => moveSection(idx, idx - 1)} disabled={idx === 0} className="text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-25" title="Move Earlier">
+                  <ArrowUp className="w-3 h-3" />
+                </button>
+                <button type="button" onClick={() => moveSection(idx, idx + 1)} disabled={idx === sectionOrder.length - 1} className="text-[var(--fg-muted)] hover:text-[var(--fg)] disabled:opacity-25" title="Move Later">
+                  <ArrowDown className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <div><label className="block mb-1 font-medium">Full Name</label><input className="input-field" value={fullName} onChange={(e) => setFullName(e.target.value)} /></div>
           <div><label className="block mb-1 font-medium">Headline / Target Role</label><input className="input-field" value={headline} onChange={(e) => setHeadline(e.target.value)} /></div>
@@ -509,10 +634,13 @@ export default function CandidatePage() {
           ))}
         </div>
 
-        {/* Editable Work Experience Section */}
+        {/* Editable Work Experience Section with Drag & Drop */}
         <div className="space-y-2 pt-2 border-t border-[var(--border)]">
           <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-xs uppercase tracking-wide text-[var(--fg-muted)]">Work Experience ({experience.length})</h3>
+            <div>
+              <h3 className="font-semibold text-xs uppercase tracking-wide text-[var(--fg-muted)]">Work Experience ({experience.length})</h3>
+              <p className="text-[11px] text-[var(--fg-muted)]">Drag and drop roles to arrange order on your generated CV.</p>
+            </div>
             <button
               type="button"
               onClick={() => setExperience([...experience, { job_title: "", employer: "", location: "", start_date: "", end_date: "", responsibilitiesText: "" }])}
@@ -522,9 +650,30 @@ export default function CandidatePage() {
             </button>
           </div>
           {experience.map((ex, idx) => (
-            <div key={idx} className="space-y-2 p-3 rounded bg-[var(--surface-muted)] text-xs">
+            <div
+              key={ex.id || idx}
+              draggable
+              onDragStart={() => setDragExpIdx(idx)}
+              onDragOver={(e) => { e.preventDefault(); setDragOverExpIdx(idx); }}
+              onDragLeave={() => setDragOverExpIdx(null)}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragExpIdx !== null) moveExperience(dragExpIdx, idx);
+                setDragExpIdx(null);
+                setDragOverExpIdx(null);
+              }}
+              onDragEnd={() => { setDragExpIdx(null); setDragOverExpIdx(null); }}
+              className={`space-y-2 p-3 rounded bg-[var(--surface-muted)] text-xs cursor-grab active:cursor-grabbing transition-all ${
+                dragOverExpIdx === idx ? "ring-2 ring-teal-500 bg-teal-500/10" : ""
+              } ${dragExpIdx === idx ? "opacity-60" : ""}`}
+            >
               <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
-                <input className="input-field md:col-span-4" placeholder="Job Title" value={ex.job_title || ""} onChange={(e) => { const n = [...experience]; n[idx] = { ...ex, job_title: e.target.value }; setExperience(n); }} />
+                <div className="md:col-span-1 flex items-center gap-1 text-[var(--fg-muted)]">
+                  <GripVertical className="w-4 h-4 shrink-0" />
+                  <button type="button" onClick={() => moveExperience(idx, idx - 1)} disabled={idx === 0} className="hover:text-[var(--fg)] disabled:opacity-30" title="Move Up"><ArrowUp className="w-3 h-3" /></button>
+                  <button type="button" onClick={() => moveExperience(idx, idx + 1)} disabled={idx === experience.length - 1} className="hover:text-[var(--fg)] disabled:opacity-30" title="Move Down"><ArrowDown className="w-3 h-3" /></button>
+                </div>
+                <input className="input-field md:col-span-3" placeholder="Job Title" value={ex.job_title || ""} onChange={(e) => { const n = [...experience]; n[idx] = { ...ex, job_title: e.target.value }; setExperience(n); }} />
                 <input className="input-field md:col-span-3" placeholder="Employer" value={ex.employer || ""} onChange={(e) => { const n = [...experience]; n[idx] = { ...ex, employer: e.target.value }; setExperience(n); }} />
                 <input className="input-field md:col-span-2" placeholder="Location" value={ex.location || ""} onChange={(e) => { const n = [...experience]; n[idx] = { ...ex, location: e.target.value }; setExperience(n); }} />
                 <input className="input-field md:col-span-1" placeholder="Start" value={ex.start_date || ""} onChange={(e) => { const n = [...experience]; n[idx] = { ...ex, start_date: e.target.value }; setExperience(n); }} />
@@ -538,10 +687,13 @@ export default function CandidatePage() {
           ))}
         </div>
 
-        {/* Editable Certifications Section */}
+        {/* Editable Certifications Section with Drag & Drop */}
         <div className="space-y-2 pt-2 border-t border-[var(--border)]">
           <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-xs uppercase tracking-wide text-[var(--fg-muted)]">Certifications ({certifications.length})</h3>
+            <div>
+              <h3 className="font-semibold text-xs uppercase tracking-wide text-[var(--fg-muted)]">Certifications ({certifications.length})</h3>
+              <p className="text-[11px] text-[var(--fg-muted)]">Drag and drop certificates to prioritize your strongest credentials first.</p>
+            </div>
             <button
               type="button"
               onClick={() => setCertifications([...certifications, { name: "", issuer: "", issue_date: "" }])}
@@ -551,8 +703,29 @@ export default function CandidatePage() {
             </button>
           </div>
           {certifications.map((c, idx) => (
-            <div key={idx} className="grid grid-cols-1 md:grid-cols-12 gap-2 p-2 rounded bg-[var(--surface-muted)] text-xs items-center">
-              <input className="input-field md:col-span-6" placeholder="Certificate Name" value={c.name || ""} onChange={(e) => { const n = [...certifications]; n[idx] = { ...c, name: e.target.value }; setCertifications(n); }} />
+            <div
+              key={c.id || idx}
+              draggable
+              onDragStart={() => setDragCertIdx(idx)}
+              onDragOver={(e) => { e.preventDefault(); setDragOverCertIdx(idx); }}
+              onDragLeave={() => setDragOverCertIdx(null)}
+              onDrop={(e) => {
+                e.preventDefault();
+                if (dragCertIdx !== null) moveCert(dragCertIdx, idx);
+                setDragCertIdx(null);
+                setDragOverCertIdx(null);
+              }}
+              onDragEnd={() => { setDragCertIdx(null); setDragOverCertIdx(null); }}
+              className={`grid grid-cols-1 md:grid-cols-12 gap-2 p-2 rounded bg-[var(--surface-muted)] text-xs items-center cursor-grab active:cursor-grabbing transition-all ${
+                dragOverCertIdx === idx ? "ring-2 ring-teal-500 bg-teal-500/10" : ""
+              } ${dragCertIdx === idx ? "opacity-60" : ""}`}
+            >
+              <div className="md:col-span-1 flex items-center gap-1 text-[var(--fg-muted)]">
+                <GripVertical className="w-4 h-4 shrink-0" />
+                <button type="button" onClick={() => moveCert(idx, idx - 1)} disabled={idx === 0} className="hover:text-[var(--fg)] disabled:opacity-30" title="Move Up"><ArrowUp className="w-3 h-3" /></button>
+                <button type="button" onClick={() => moveCert(idx, idx + 1)} disabled={idx === certifications.length - 1} className="hover:text-[var(--fg)] disabled:opacity-30" title="Move Down"><ArrowDown className="w-3 h-3" /></button>
+              </div>
+              <input className="input-field md:col-span-5" placeholder="Certificate Name" value={c.name || ""} onChange={(e) => { const n = [...certifications]; n[idx] = { ...c, name: e.target.value }; setCertifications(n); }} />
               <input className="input-field md:col-span-3" placeholder="Issuer" value={c.issuer || ""} onChange={(e) => { const n = [...certifications]; n[idx] = { ...c, issuer: e.target.value }; setCertifications(n); }} />
               <input className="input-field md:col-span-2" placeholder="Year" value={c.issue_date || ""} onChange={(e) => { const n = [...certifications]; n[idx] = { ...c, issue_date: e.target.value }; setCertifications(n); }} />
               <button type="button" onClick={() => setCertifications(certifications.filter((_, i) => i !== idx))} className="text-rose-500 flex justify-center" title="Remove">
@@ -610,8 +783,29 @@ export default function CandidatePage() {
                 {grp.items.length > 0 && (
                   <div className="space-y-2">
                     {grp.items.map((it, idx) => (
-                      <div key={idx} className="space-y-2 p-2.5 rounded bg-[var(--surface-muted)] text-xs">
+                      <div
+                        key={idx}
+                        draggable
+                        onDragStart={() => setDragCustom({ key: sec.key, idx })}
+                        onDragOver={(e) => { e.preventDefault(); setDragOverCustom({ key: sec.key, idx }); }}
+                        onDragLeave={() => setDragOverCustom(null)}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (dragCustom && dragCustom.key === sec.key) moveCustomItem(sec.key, dragCustom.idx, idx);
+                          setDragCustom(null);
+                          setDragOverCustom(null);
+                        }}
+                        onDragEnd={() => { setDragCustom(null); setDragOverCustom(null); }}
+                        className={`space-y-2 p-2.5 rounded bg-[var(--surface-muted)] text-xs cursor-grab active:cursor-grabbing transition-all ${
+                          dragOverCustom?.key === sec.key && dragOverCustom?.idx === idx ? "ring-2 ring-teal-500 bg-teal-500/10" : ""
+                        } ${dragCustom?.key === sec.key && dragCustom?.idx === idx ? "opacity-60" : ""}`}
+                      >
                         <div className="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                          <div className="md:col-span-1 flex items-center gap-1 text-[var(--fg-muted)]">
+                            <GripVertical className="w-4 h-4 shrink-0" />
+                            <button type="button" onClick={() => moveCustomItem(sec.key, idx, idx - 1)} disabled={idx === 0} className="hover:text-[var(--fg)] disabled:opacity-30" title="Move Up"><ArrowUp className="w-3 h-3" /></button>
+                            <button type="button" onClick={() => moveCustomItem(sec.key, idx, idx + 1)} disabled={idx === grp.items.length - 1} className="hover:text-[var(--fg)] disabled:opacity-30" title="Move Down"><ArrowDown className="w-3 h-3" /></button>
+                          </div>
                           <input
                             className="input-field md:col-span-3"
                             placeholder={sec.titlePh}
@@ -633,7 +827,7 @@ export default function CandidatePage() {
                             }}
                           />
                           <input
-                            className="input-field md:col-span-3"
+                            className="input-field md:col-span-2"
                             placeholder={sec.orgPh}
                             value={it.organization || ""}
                             onChange={(e) => {
