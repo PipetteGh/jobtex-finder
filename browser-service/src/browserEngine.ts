@@ -625,13 +625,18 @@ export class BrowserEngine {
       }
 
       if (!foundFrame) {
-        // Check if employer accepts email applications (mailto:) so ARTEX planner can pivot cleanly!
+        // Check if employer accepts email applications (mailto:), strictly ignoring job-board footer emails!
         const mailtoAddr = await safeEval(page, () => {
+          const isPortalFooter = (addr: string) => /@(jobs\.ch|jobup\.ch|jobscout24\.ch|softgarden\.de|karriere\.at|stepstone\.|indeed\.|jooble\.|arbeitnow\.|jobted\.|profesia\.|jobs\.cz|cvbankas\.|jobfind\.|kariera\.|eures\.|europa\.eu)/i.test(addr) || /^(info|support|privacy|datenschutz|noreply|no-reply|impressum|help|contact|legal|abuse|press|marketing)@/i.test(addr);
           const a = document.querySelector('a[href^="mailto:"]') as HTMLAnchorElement | null;
-          if (a?.href) return a.href.replace(/^mailto:/i, "").split("?")[0].trim();
+          if (a?.href) {
+            const candidate = a.href.replace(/^mailto:/i, "").split("?")[0].trim();
+            if (candidate && !isPortalFooter(candidate)) return candidate;
+          }
           const txt = document.body?.innerText || "";
-          const m = txt.match(/\b(jobs|careers|career|hr|recruiting|recruitment|bewerbung|karriere|talent|apply|info)@[a-z0-9.-]+\.[a-z]{2,}\b/i);
-          return m ? m[0] : "";
+          const m = txt.match(/\b(jobs|careers|career|hr|recruiting|recruitment|bewerbung|karriere|talent|apply)@[a-z0-9.-]+\.[a-z]{2,}\b/i);
+          if (m && !isPortalFooter(m[0])) return m[0];
+          return "";
         }, "");
         const shot = await this.saveScreenshot(page, "no_app_form");
         return {
@@ -754,7 +759,19 @@ export class BrowserEngine {
       };
 
       const formHost = (() => { try { return new URL(activeFrame.url() || page.url()).hostname; } catch { return ""; } })();
-      const f: Record<string, string> = { ...(req.fields || {}), source: (req.fields || {}).source || "Job Board" };
+      const normalizeE164Phone = (raw?: string): string => {
+        if (!raw) return "";
+        const trimmed = raw.trim();
+        if (trimmed.startsWith("+")) return trimmed.replace(/[^\d+]/g, "");
+        const digits = trimmed.replace(/\D/g, "");
+        if (digits.length >= 10) return "+" + digits;
+        return trimmed;
+      };
+      const f: Record<string, string> = {
+        ...(req.fields || {}),
+        phone: normalizeE164Phone((req.fields || {}).phone),
+        source: (req.fields || {}).source || "Job Board",
+      };
 
       const fillCurrentStep = async (aggressiveRepair = false) => {
         // 1. Apply any previously self-learned selectors for this domain FIRST
@@ -831,11 +848,13 @@ export class BrowserEngine {
             if (!label) {
               label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || "";
             }
+            const wrapText = (el.closest('fieldset, .field, .form-group, [class*="question"], [class*="field"], div')?.textContent || "").slice(0, 220);
+            const isVisuallyRequired = el.hasAttribute("required") || el.getAttribute("aria-required") === "true" || /\*|obligatoriskt|required|erforderlich|pflichtfeld/i.test(label + " " + wrapText);
             let selector = "";
             if (el.id) selector = `${tag}#${CSS.escape(el.id)}`;
             else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
             if (selector && label) {
-              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), tag, type, isCombobox, required: el.hasAttribute("required") || el.getAttribute("aria-required") === "true" });
+              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), tag, type, isCombobox, required: isVisuallyRequired });
             }
           }
           return out.slice(0, 45);
@@ -844,21 +863,25 @@ export class BrowserEngine {
         for (const cand of dynamicCandidates) {
           const key = inferFieldKeyFromLabel(cand.label);
           let val = key ? resolveTruthfulScreeningAnswer(key, cand.label, f) : "";
-          // ARTEX Aggressive Field Repair: handle required selects/dates/numbers/textareas that weren't matched by keyword
-          if (!val && aggressiveRepair && cand.required) {
+          // ARTEX Aggressive Field Repair: handle visually required selects/dates/numbers/textareas/text fields (EN/DE/SV/FR/NL!)
+          if (!val && (aggressiveRepair || cand.required)) {
             if (cand.tag === "select") val = "Other";
             else if (cand.type === "number") val = String(Math.max(1, Math.round(Number(f.years_of_experience || "3"))));
             else if (cand.type === "date") {
               const d = new Date(Date.now() + 14 * 86400000);
               val = d.toISOString().slice(0, 10);
-            } else if (cand.tag === "textarea") {
-              val = (f.cover_letter || "Please see my attached CV and cover letter.").slice(0, 1200);
+            } else if (/start|starta|available|tillgänglig|eintritt|beginn|verfügbar/i.test(cand.label)) {
+              val = f.notice_period || "Immediately";
+            } else if (/work permit|arbeitserlaubnis|visa|authorization|sponsorship/i.test(cand.label)) {
+              val = f.work_authorization || "Require sponsorship / open to relocation";
             } else if (/salutation|anrede|title|gender/i.test(cand.label)) {
               val = "Mr.";
-            } else if (/salary|gehalt|lön/i.test(cand.label)) {
+            } else if (/salary|gehalt|lön|löneanspråk/i.test(cand.label)) {
               val = "Negotiable";
-            } else if (/start|available|eintritt/i.test(cand.label)) {
-              val = f.notice_period || "Immediately";
+            } else if (cand.tag === "textarea" && cand.required) {
+              val = (f.cover_letter || "Please see my attached CV and cover letter.").slice(0, 1200);
+            } else if (aggressiveRepair && cand.required && cand.type === "text") {
+              val = f.notice_period || "Yes / Available immediately";
             }
           }
           if (!val || !val.trim()) continue;
@@ -875,28 +898,31 @@ export class BrowserEngine {
           } catch { }
         }
 
-        // ARTEX Aggressive Radio Group Repair: satisfy required radio groups (Yes/No, salutation, eligibility)
-        if (aggressiveRepair) {
-          await safeEval(activeFrame, () => {
-            const groups = new Map<string, HTMLInputElement[]>();
-            document.querySelectorAll<HTMLInputElement>('input[type="radio"]').forEach((r) => {
-              if (!r.name) return;
-              const arr = groups.get(r.name) || [];
-              arr.push(r);
-              groups.set(r.name, arr);
-            });
-            groups.forEach((radios) => {
-              if (radios.some((r) => r.checked)) return;
-              const reqGroup = radios.some((r) => r.required || r.getAttribute("aria-required") === "true");
-              if (!reqGroup) return;
-              const pick = radios.find((r) => {
-                const lbl = (r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "";
-                return /^(yes|ja|oui|mr\.?|herr|true|1)$/i.test(lbl.trim());
-              }) || radios[0];
-              try { pick.click(); } catch { }
-            });
-          }, undefined);
-        }
+        // Universal Radio Group & Teamtailor Yes/No Boolean Handler (always runs for visually required or repair passes!)
+        await safeEval(activeFrame, () => {
+          const groups = new Map<string, HTMLInputElement[]>();
+          document.querySelectorAll<HTMLInputElement>('form input[type="radio"], input[type="radio"]').forEach((r) => {
+            if (!r.name) return;
+            const arr = groups.get(r.name) || [];
+            arr.push(r);
+            groups.set(r.name, arr);
+          });
+          groups.forEach((radios) => {
+            if (radios.some((r) => r.checked)) return;
+            const containerTxt = (radios[0].closest('fieldset, .field, .form-group, [class*="question"], div')?.textContent || "").toLowerCase();
+            // Skip unrelated marketing/newsletter radios
+            if (/newsletter|marketing|cookie/.test(containerTxt)) return;
+            const pick = radios.find((r) => {
+              const lbl = (r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "";
+              return /^(yes|ja|oui|mr\.?|herr|true|1)$/i.test(lbl.trim());
+            }) || radios[0];
+            try {
+              const lblEl = pick.id ? document.querySelector(`label[for="${CSS.escape(pick.id)}"]`) as HTMLElement | null : null;
+              if (lblEl) lblEl.click();
+              if (!pick.checked) pick.click();
+            } catch { }
+          });
+        }, undefined);
 
         // 4. Universal File Upload Handler (works inside iframes and on hidden <input type="file">!)
         const fileInputs = activeFrame.locator('input[type="file"]');
