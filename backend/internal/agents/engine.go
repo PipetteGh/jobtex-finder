@@ -972,7 +972,10 @@ func (e *Engine) AuthorizeApplication(ctx context.Context, appID, userID, note s
 	`, appID, userID, note)
 
 	// Mark any paused waiting_approval intent for this app as completed and queue explicit authorized submission
-	if taskID != "" {
+	e.mu.Lock()
+	_, taskRunning := e.runners[taskID]
+	e.mu.Unlock()
+	if taskID != "" && taskRunning {
 		_, _ = e.store.Pool.Exec(ctx, `UPDATE task_intents SET status='completed', updated_at=NOW() WHERE task_id=$1 AND dedup_key=$2 AND status='waiting_approval'`, taskID, "apply:"+appID)
 		_, _ = e.store.Pool.Exec(ctx, `
 			INSERT INTO task_intents (task_id, intent_type, worker_role, dedup_key, title, payload, priority, status)
@@ -983,7 +986,10 @@ func (e *Engine) AuthorizeApplication(ctx context.Context, appID, userID, note s
 		return map[string]any{"application_id": appID, "status": "queued_for_submission", "task_id": taskID}, nil
 	}
 
-	// Standalone direct submission when not attached to a background task
+	// Direct authorized submission when standalone or parent task is not actively running
+	if taskID != "" {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE task_intents SET status='completed', updated_at=NOW() WHERE task_id=$1 AND dedup_key=$2 AND status='waiting_approval'`, taskID, "apply:"+appID)
+	}
 	ci := &claimedIntent{ID: appID, TaskID: taskID, IntentType: "submit_approved_application", WorkerRole: "browser_automation"}
 	res, _, err := e.executeBrowserApply(ctx, "direct-authorized-worker", ci, appID, candID, "auto_low_risk", true)
 	return res, err
