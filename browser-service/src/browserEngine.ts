@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Browser, BrowserContext, chromium, Page } from "playwright-core";
 import { validateBrowserURL } from "./egressGuard.js";
+import { inferFieldKeyFromLabel, LearnedFormSkill } from "./learnedFormSkill.js";
 
 export interface BrowserEngineConfig {
   dataDir: string;
@@ -22,12 +23,14 @@ export class BrowserEngine {
   private sessions = new Map<string, ActiveSession>();
   private screenshotsDir: string;
   private profilesDir: string;
+  private learnedSkill: LearnedFormSkill;
 
   constructor(private cfg: BrowserEngineConfig) {
     this.screenshotsDir = path.join(cfg.dataDir, "browser-screenshots");
     this.profilesDir = path.join(cfg.dataDir, "browser-profiles");
     fs.mkdirSync(this.screenshotsDir, { recursive: true });
     fs.mkdirSync(this.profilesDir, { recursive: true });
+    this.learnedSkill = new LearnedFormSkill(cfg.dataDir);
   }
 
   private resolveExecutablePath(): string | undefined {
@@ -307,58 +310,104 @@ export class BrowserEngine {
         };
       }
 
-      // Low-noise pre-flight: check if page actually has an application form; if not, follow 1 external Apply link hop (e.g. Arbeitnow -> employer ATS or stellenanzeigen.de -> Jetzt bewerben)
+      // Low-noise pre-flight: check if page actually has an application form; if not, follow up to 2 ATS Apply link/button hops
+      // (e.g. Remote OK -> ATS, SmartRecruiters "I'm interested", Lever /apply, Greenhouse "Apply for this job", Stellenanzeigen "Jetzt bewerben")
       await page.waitForTimeout(450 + Math.floor(Math.random() * 450));
       const checkHasAppForm = async () =>
         page.evaluate(() => {
           const appInputs = document.querySelectorAll(
-            'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name="full_name"], input[type="file"], #next-step-btn, #submit-application-btn'
+            'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name="full_name"], input[name="name"], input[type="file"], #next-step-btn, #submit-application-btn'
           );
           return appInputs.length > 0;
         });
 
       let hasAppForm = await checkHasAppForm();
-      if (!hasAppForm) {
-        const externalApplyURL = await page.evaluate(() => {
-          const curHost = window.location.hostname;
+      for (let hop = 0; hop < 2 && !hasAppForm; hop++) {
+        const curHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
+        // Fast-path for Lever job description URLs -> /apply
+        if (curHost.includes("lever.co") && !page.url().includes("/apply")) {
+          const leverApply = page.url().replace(/\/?$/, "/apply");
+          try {
+            await validateBrowserURL(leverApply);
+            await page.goto(leverApply, { waitUntil: "domcontentloaded", timeout: 25000 });
+            this.learnedSkill.recordApplyTrigger(curHost, "lever:/apply");
+            await page.waitForTimeout(700);
+            if (await detectChallenge()) {
+              const shot = await this.saveScreenshot(page, "challenge");
+              this.learnedSkill.recordOutcome(curHost, false, ["CAPTCHA/challenge after /apply"]);
+              return { ok: true, submitted: false, confirmed: false, challenge_detected: true, screenshot_path: shot, filled_fields: [], missing_fields: [], validation_errors: [], steps_completed: 0 };
+            }
+            hasAppForm = await checkHasAppForm();
+            continue;
+          } catch { }
+        }
+
+        const applyTrigger = await page.evaluate(() => {
+          const curH = window.location.hostname;
+          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|zur bewerbung|online bewerben|company portal|apply for this|apply for job|apply now|apply on|easy apply|^apply$|^bewerben$/i;
           const anchors = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
           for (const a of anchors) {
-            const txt = (a.textContent || "").trim();
+            const txt = (a.textContent || "").replace(/\s+/g, " ").trim();
             const href = a.href || "";
             if (!href.startsWith("http")) continue;
-            if (/jetzt bewerben|zur bewerbung|online bewerben|company portal|apply now|apply for this|apply on/i.test(txt)) {
+            if (reApply.test(txt) || a.matches('[data-test="apply-button"], a.postings-btn, a[href*="/apply"]')) {
               try {
-                if (new URL(href).hostname !== curHost || /bewerben|apply/i.test(href)) {
-                  return href;
+                if (new URL(href).hostname !== curH || /bewerb|apply|interested|oneclick/i.test(href) || /apply|interested|bewerben/i.test(txt)) {
+                  return { kind: "link", href, text: txt || "apply-link" };
                 }
               } catch { }
             }
           }
-          return "";
-        }).catch(() => "");
-
-        if (externalApplyURL) {
-          try {
-            await validateBrowserURL(externalApplyURL);
-            await page.goto(externalApplyURL, { waitUntil: "domcontentloaded", timeout: 25000 });
-            await page.waitForTimeout(800);
-            if (await detectChallenge()) {
-              const shot = await this.saveScreenshot(page, "challenge");
-              return {
-                ok: true,
-                submitted: false,
-                confirmed: false,
-                challenge_detected: true,
-                screenshot_path: shot,
-                filled_fields: [],
-                missing_fields: [],
-                validation_errors: [],
-                steps_completed: 0,
-              };
+          const buttons = Array.from(document.querySelectorAll('button, [role="button"]')) as HTMLElement[];
+          for (const b of buttons) {
+            const txt = (b.textContent || "").replace(/\s+/g, " ").trim();
+            if (reApply.test(txt) || b.matches('[data-test="apply-button"], #apply_button')) {
+              return { kind: "button", href: "", text: txt };
             }
-            hasAppForm = await checkHasAppForm();
-          } catch { }
+          }
+          return null;
+        }).catch(() => null);
+
+        if (!applyTrigger) break;
+
+        if (applyTrigger.kind === "link" && applyTrigger.href) {
+          try {
+            await validateBrowserURL(applyTrigger.href);
+            await page.goto(applyTrigger.href, { waitUntil: "domcontentloaded", timeout: 25000 });
+            this.learnedSkill.recordApplyTrigger(curHost, applyTrigger.text);
+            await page.waitForTimeout(900);
+          } catch { break; }
+        } else if (applyTrigger.kind === "button" && applyTrigger.text) {
+          try {
+            const btn = page.locator(`button:has-text("${applyTrigger.text.replace(/"/g, '\\"')}"), [data-test="apply-button"], #apply_button`).first();
+            if ((await btn.count()) > 0 && (await btn.isVisible())) {
+              await Promise.all([
+                page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => { }),
+                btn.click({ timeout: 4000 }).catch(() => { }),
+              ]);
+              this.learnedSkill.recordApplyTrigger(curHost, applyTrigger.text);
+              await page.waitForTimeout(900);
+            } else { break; }
+          } catch { break; }
         }
+
+        if (await detectChallenge()) {
+          const shot = await this.saveScreenshot(page, "challenge");
+          const h2 = (() => { try { return new URL(page.url()).hostname; } catch { return curHost; } })();
+          this.learnedSkill.recordOutcome(h2, false, ["CAPTCHA/anti-bot challenge detected"]);
+          return {
+            ok: true,
+            submitted: false,
+            confirmed: false,
+            challenge_detected: true,
+            screenshot_path: shot,
+            filled_fields: [],
+            missing_fields: [],
+            validation_errors: [],
+            steps_completed: 0,
+          };
+        }
+        hasAppForm = await checkHasAppForm();
       }
 
       if (!hasAppForm) {
@@ -404,56 +453,144 @@ export class BrowserEngine {
         }
       };
 
-      const f = req.fields || {};
-      await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]', 'input[id*="vorname" i]', 'input[placeholder*="vorname" i]'], f.first_name, "first_name");
-      await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]', 'input[id*="nachname" i]', 'input[placeholder*="nachname" i]'], f.last_name, "last_name");
-      await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[placeholder*="ihr name" i]'], f.full_name, "full_name");
-      await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[placeholder*="e-mail" i]'], f.email, "email");
-      await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
-      await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]'], f.country, "country");
-      await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name*="ort" i]'], f.city, "city");
-      await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
-      await tryFill(['input[name*="github" i]'], f.github, "github");
-      await tryFill(['input[name*="notice" i]', 'input[name*="eintritt" i]', 'input[name*="kuendigung" i]'], f.notice_period, "notice_period");
-      await tryFill(['input[name*="company" i]', 'input[name*="employer" i]', 'input[name*="unternehmen" i]'], f.current_employer, "current_employer");
-      await tryFill([
-        'textarea[name*="cover" i]',
-        'textarea[id*="cover" i]',
-        'textarea[name*="letter" i]',
-        'textarea[name*="anschreiben" i]',
-        'textarea[name*="motivation" i]',
-        'textarea[name*="message" i]',
-        'textarea[name*="nachricht" i]',
-        'textarea[placeholder*="cover" i]',
-        'textarea[placeholder*="anschreiben" i]',
-        'textarea[placeholder*="message" i]',
-        'form:not([action*="subscribe"]) textarea',
-      ], f.cover_letter, "cover_letter_text");
+      const formHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
+      const f: Record<string, string> = { ...(req.fields || {}), source: (req.fields || {}).source || "Job Board" };
 
-      // Upload real CV & Cover Letter files when file inputs exist (English + German DACH selectors)
-      if (req.cv_file_path && fs.existsSync(req.cv_file_path)) {
-        const cvInput = page.locator('input[type="file"][name*="cv" i], input[type="file"][name*="resume" i], input[type="file"][name*="lebenslauf" i], input[type="file"][id*="lebenslauf" i], input[type="file"]').first();
-        if ((await cvInput.count()) > 0) {
-          await cvInput.setInputFiles(req.cv_file_path);
-          filledFields.push("cv_upload");
+      const fillCurrentStep = async () => {
+        // 1. Apply any previously self-learned selectors for this domain FIRST!
+        const learnedDomain = this.learnedSkill.getDomain(formHost);
+        if (learnedDomain && learnedDomain.field_rules.length > 0) {
+          for (const rule of learnedDomain.field_rules) {
+            const val = f[rule.field_key];
+            if (val && val.trim() && !filledFields.includes(rule.field_key)) {
+              await tryFill([rule.selector], val, rule.field_key);
+            }
+          }
         }
-      }
-      if (req.cover_letter_path && fs.existsSync(req.cover_letter_path)) {
-        const clInput = page.locator('input[type="file"][name*="cover" i], input[type="file"][name*="letter" i], input[type="file"][name*="anschreiben" i], input[type="file"][id*="anschreiben" i]').first();
-        if ((await clInput.count()) > 0) {
-          await clInput.setInputFiles(req.cover_letter_path);
-          filledFields.push("cover_letter_upload");
+
+        // 2. Standard multilingual EN/DE selectors
+        await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]', 'input[id*="vorname" i]', 'input[placeholder*="vorname" i]'], f.first_name, "first_name");
+        await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]', 'input[id*="nachname" i]', 'input[placeholder*="nachname" i]'], f.last_name, "last_name");
+        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[placeholder*="ihr name" i]'], f.full_name, "full_name");
+        await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[placeholder*="e-mail" i]'], f.email, "email");
+        await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
+        await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]'], f.country, "country");
+        await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name*="ort" i]'], f.city, "city");
+        await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
+        await tryFill(['input[name*="github" i]'], f.github, "github");
+        await tryFill(['input[name*="notice" i]', 'input[name*="eintritt" i]', 'input[name*="kuendigung" i]'], f.notice_period, "notice_period");
+        await tryFill(['input[name*="company" i]', 'input[name*="employer" i]', 'input[name*="unternehmen" i]'], f.current_employer, "current_employer");
+        await tryFill([
+          'textarea[name*="cover" i]',
+          'textarea[id*="cover" i]',
+          'textarea[name*="letter" i]',
+          'textarea[name*="anschreiben" i]',
+          'textarea[name*="motivation" i]',
+          'textarea[name*="message" i]',
+          'textarea[name*="nachricht" i]',
+          'textarea[placeholder*="cover" i]',
+          'textarea[placeholder*="anschreiben" i]',
+          'textarea[placeholder*="message" i]',
+          'form:not([action*="subscribe"]) textarea',
+        ], f.cover_letter, "cover_letter_text");
+
+        // 3. Self-Learning Universal Label Scanner: dynamically maps ANY custom ATS field (e.g. Greenhouse question_12345)
+        // by inspecting its visible <label>, aria-label, placeholder, and nearby text, and persists newly learned mappings!
+        const dynamicCandidates = await page.evaluate(() => {
+          const out: Array<{ selector: string; label: string; tag: string; type: string }> = [];
+          const els = Array.from(document.querySelectorAll("input, textarea, select")) as Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>;
+          for (const el of els) {
+            const tag = el.tagName.toLowerCase();
+            const type = (el.getAttribute("type") || "text").toLowerCase();
+            if (["hidden", "submit", "button", "checkbox", "radio", "file", "password"].includes(type)) continue;
+            if ((el as HTMLInputElement).value && (el as HTMLInputElement).value.trim().length > 0) continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) continue;
+            let label = "";
+            if (el.id) {
+              const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+              if (lbl) label = (lbl.textContent || "").trim();
+            }
+            if (!label) {
+              const parentLabel = el.closest("label");
+              if (parentLabel) label = (parentLabel.textContent || "").trim();
+            }
+            if (!label) {
+              label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || "";
+            }
+            let selector = "";
+            if (el.id) selector = `${tag}#${CSS.escape(el.id)}`;
+            else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
+            if (selector && label) {
+              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 120), tag, type });
+            }
+          }
+          return out.slice(0, 35);
+        }).catch(() => []);
+
+        for (const cand of dynamicCandidates) {
+          const key = inferFieldKeyFromLabel(cand.label);
+          if (!key) continue;
+          const val = f[key];
+          if (!val || !val.trim()) continue;
+          try {
+            const loc = page.locator(cand.selector).first();
+            if ((await loc.count()) > 0 && (await loc.isVisible())) {
+              if (cand.tag === "select") {
+                await loc.selectOption({ label: val }, { timeout: 1200 }).catch(async () => {
+                  await loc.selectOption({ index: 1 }, { timeout: 800 }).catch(() => { });
+                });
+              } else {
+                await loc.fill(val, { timeout: 2000 }).catch(() => { });
+              }
+              filledFields.push(`learned:${key}`);
+              this.learnedSkill.recordFieldMapping(formHost, cand.selector, cand.label, key);
+            }
+          } catch { }
         }
-      }
+
+        // 4. Universal File Upload Handler (works even on hidden <input type="file"> behind custom ATS Attach buttons!)
+        const fileInputs = page.locator('input[type="file"]');
+        const fileCount = await fileInputs.count();
+        if (fileCount > 0) {
+          let cvDone = filledFields.includes("cv_upload");
+          let clDone = filledFields.includes("cover_letter_upload");
+          for (let i = 0; i < fileCount; i++) {
+            const inp = fileInputs.nth(i);
+            const meta = await inp.evaluate((el) => {
+              const id = el.id || "";
+              const lbl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent || "" : "";
+              const containerTxt = (el.closest("div, section, li, label")?.textContent || "").slice(0, 120);
+              return `${el.getAttribute("name") || ""} ${id} ${lbl} ${containerTxt}`.toLowerCase();
+            }).catch(() => "");
+            if (!clDone && req.cover_letter_path && fs.existsSync(req.cover_letter_path) && /cover|anschreiben|letter|motivation/.test(meta)) {
+              await inp.setInputFiles(req.cover_letter_path).catch(() => { });
+              filledFields.push("cover_letter_upload");
+              clDone = true;
+            } else if (!cvDone && req.cv_file_path && fs.existsSync(req.cv_file_path)) {
+              await inp.setInputFiles(req.cv_file_path).catch(() => { });
+              filledFields.push("cv_upload");
+              cvDone = true;
+            }
+          }
+        }
+      };
+
+      await fillCurrentStep();
 
       let stepsCompleted = 1;
 
-      // Advance multi-step wizard if Next / German "Weiter" button is present
-      const nextBtn = page.locator('#next-step-btn, button:has-text("Next Step"), button:has-text("Continue"), button:has-text("Weiter"), button:has-text("Nächster Schritt"), button:has-text("Fortfahren")').first();
-      if ((await nextBtn.count()) > 0 && (await nextBtn.isVisible())) {
-        await nextBtn.click();
-        await page.waitForTimeout(400);
-        stepsCompleted = 2;
+      // Advance multi-step wizard (up to 3 Next/Continue/Weiter steps) and re-run universal filler on each step!
+      for (let s = 0; s < 3; s++) {
+        const nextBtn = page.locator('#next-step-btn:visible, button:has-text("Next Step"):visible, button:has-text("Continue"):visible, button:has-text("Weiter"):visible, button:has-text("Nächster Schritt"):visible, button:has-text("Fortfahren"):visible').first();
+        if ((await nextBtn.count()) > 0 && (await nextBtn.isVisible())) {
+          await nextBtn.click({ timeout: 3000 }).catch(() => { });
+          await page.waitForTimeout(500);
+          stepsCompleted += 1;
+          await fillCurrentStep();
+        } else {
+          break;
+        }
       }
 
       // Check for legal/work-auth/GDPR checkboxes on final step
@@ -515,13 +652,28 @@ export class BrowserEngine {
         }
         const confirmed = /successfully submitted|thank you for applying|thank you for your application|application received|application confirmed|we have received your application|application has been sent|eingangsbestätigung|vielen dank für ihre bewerbung|bewerbung.*erfolgreich/i.test(text);
         const duplicate = /duplicate application|already applied|already received/i.test(text);
-        return { text: text.slice(0, 1500), ref, confirmed, duplicate };
+        const missing: string[] = [];
+        const errors: string[] = [];
+        if (!confirmed) {
+          document.querySelectorAll("input:invalid, select:invalid, textarea:invalid, [aria-invalid='true']").forEach((el) => {
+            const id = el.id || "";
+            const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || el.getAttribute("aria-label") || el.getAttribute("name") || "";
+            const clean = lbl.replace(/\s+/g, " ").trim().slice(0, 60);
+            if (clean && !missing.includes(clean)) missing.push(clean);
+          });
+          document.querySelectorAll('[role="alert"], .error, .field-error, .invalid-feedback, .frc-captcha').forEach((el) => {
+            const t = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
+            if (t.length >= 4 && !errors.includes(t)) errors.push(t);
+          });
+        }
+        return { text: text.slice(0, 1500), ref, confirmed, duplicate, missing: missing.slice(0, 10), errors: errors.slice(0, 6) };
       });
 
       const hasRealFormFill = filledFields.some((k) =>
-        ["first_name", "last_name", "full_name", "cv_upload", "cover_letter_upload"].includes(k)
+        ["first_name", "last_name", "full_name", "cv_upload", "cover_letter_upload", "learned:first_name", "learned:full_name", "learned:email"].includes(k)
       );
       if (!hasRealFormFill && !verify.confirmed) {
+        this.learnedSkill.recordOutcome(formHost, false, ["No employer application form detected"]);
         return {
           ok: false,
           submitted: false,
@@ -530,7 +682,7 @@ export class BrowserEngine {
           confirmation_text: verify.text,
           screenshot_path: postShot,
           filled_fields: filledFields,
-          missing_fields: [],
+          missing_fields: verify.missing,
           validation_errors: ["No employer application form present on page (external redirect or non-application button)"],
           challenge_detected: false,
           legal_consent_required: false,
@@ -538,6 +690,9 @@ export class BrowserEngine {
           error: "No employer application form present on page (external redirect or non-application button)",
         };
       }
+
+      const finalBlockers = [...verify.errors, ...verify.missing.map((m) => `Missing required field: ${m}`)];
+      this.learnedSkill.recordOutcome(formHost, verify.confirmed && !verify.duplicate, finalBlockers);
 
       return {
         ok: !verify.duplicate,
@@ -547,8 +702,8 @@ export class BrowserEngine {
         confirmation_text: verify.text,
         screenshot_path: postShot,
         filled_fields: filledFields,
-        missing_fields: [],
-        validation_errors: verify.duplicate ? ["Employer reported duplicate application"] : [],
+        missing_fields: verify.missing,
+        validation_errors: verify.duplicate ? ["Employer reported duplicate application"] : verify.errors,
         challenge_detected: false,
         legal_consent_required: false,
         steps_completed: stepsCompleted,
