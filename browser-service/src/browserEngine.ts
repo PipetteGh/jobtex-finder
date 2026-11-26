@@ -18,9 +18,20 @@ interface ActiveSession {
   createdAt: number;
 }
 
+interface PendingOtpSession {
+  id: string;
+  page: Page;
+  cleanup: () => Promise<void>;
+  url: string;
+  domain: string;
+  createdAt: number;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 export class BrowserEngine {
   private browser: Browser | null = null;
   private sessions = new Map<string, ActiveSession>();
+  private otpSessions = new Map<string, PendingOtpSession>();
   private screenshotsDir: string;
   private profilesDir: string;
   private learnedSkill: LearnedFormSkill;
@@ -281,6 +292,7 @@ export class BrowserEngine {
   }) {
     await validateBrowserURL(req.url);
     const { page, cleanup } = await this.newPage(req.session_id);
+    let keepAliveForOtp = false;
     try {
       await this.attachEgressFilter(page);
       await page.goto(req.url, { waitUntil: "domcontentloaded", timeout: 25000 });
@@ -804,9 +816,13 @@ export class BrowserEngine {
           }
           const confirmed = /successfully submitted|thank you for applying|thank you for your application|application received|application confirmed|we have received your application|application has been sent|we've received your application|eingangsbestätigung|vielen dank für ihre bewerbung|bewerbung.*erfolgreich/i.test(text);
           const duplicate = /duplicate application|already applied|already received/i.test(text);
+          const otpMatch = text.match(/(?:a verification code was sent[^\n.]{0,180}\.?|enter the \d+-character code[^\n.]{0,140}\.?|verification code[^\n.]{0,120})/i);
+          const hasOtpInputs = document.querySelectorAll('input[maxlength="1"], input[id*="security-input" i], input[name*="security_code" i], input[autocomplete="one-time-code"]').length > 0;
+          const otpRequired = !confirmed && !duplicate && (hasOtpInputs || Boolean(otpMatch));
+          const otpPrompt = otpMatch ? otpMatch[0].trim() : (hasOtpInputs ? "Email verification security code required — enter the code sent to your email." : "");
           const missing: string[] = [];
           const errors: string[] = [];
-          if (!confirmed) {
+          if (!confirmed && !otpRequired) {
             document.querySelectorAll("input:invalid, select:invalid, textarea:invalid, [aria-invalid='true']").forEach((el) => {
               const id = el.id || "";
               const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || el.getAttribute("aria-label") || el.getAttribute("name") || "";
@@ -818,7 +834,7 @@ export class BrowserEngine {
               if (t.length >= 4 && !errors.includes(t)) errors.push(t);
             });
           }
-          return { text: text.slice(0, 1500), ref, confirmed, duplicate, missing: missing.slice(0, 10), errors: errors.slice(0, 6) };
+          return { text: text.slice(0, 1500), ref, confirmed, duplicate, otpRequired, otpPrompt, missing: missing.slice(0, 10), errors: errors.slice(0, 6) };
         });
 
       await Promise.all([
@@ -831,7 +847,7 @@ export class BrowserEngine {
 
       // SELF-LEARNING REPAIR PASS: if submission wasn't confirmed and validation errors / missing fields remain,
       // re-run the adaptive combobox/checkbox/field filler to repair missed fields and retry Submit once!
-      if (!verify.confirmed && !verify.duplicate && (verify.missing.length > 0 || verify.errors.length > 0)) {
+      if (!verify.confirmed && !verify.duplicate && !verify.otpRequired && (verify.missing.length > 0 || verify.errors.length > 0)) {
         if (!(await detectChallenge())) {
           await fillCurrentStep();
           await checkAuthorizedConsents();
@@ -847,7 +863,48 @@ export class BrowserEngine {
         }
       }
 
-      const postShot = await this.saveScreenshot(page, "confirmation");
+      const postShot = await this.saveScreenshot(page, verify.otpRequired ? "otp_required" : "confirmation");
+
+      // If the employer sent an email OTP / verification code (e.g. Greenhouse 8-char security code),
+      // keep this live Playwright page open for up to 15 minutes so the user can enter their email code via Jobtex UI!
+      if (verify.otpRequired) {
+        const otpSessionId = `otp_${crypto.randomBytes(6).toString("hex")}`;
+        keepAliveForOtp = true;
+        const timer = setTimeout(async () => {
+          const s = this.otpSessions.get(otpSessionId);
+          if (s) {
+            this.otpSessions.delete(otpSessionId);
+            await s.cleanup().catch(() => { });
+          }
+        }, 15 * 60 * 1000);
+        this.otpSessions.set(otpSessionId, {
+          id: otpSessionId,
+          page,
+          cleanup,
+          url: page.url(),
+          domain: formHost,
+          createdAt: Date.now(),
+          timer,
+        });
+        this.learnedSkill.recordOutcome(formHost, false, ["Email OTP verification code required"]);
+        return {
+          ok: true,
+          submitted: false,
+          confirmed: false,
+          otp_required: true,
+          otp_session_id: otpSessionId,
+          otp_prompt: verify.otpPrompt,
+          reference_number: "",
+          confirmation_text: verify.text,
+          screenshot_path: postShot,
+          filled_fields: filledFields,
+          missing_fields: [],
+          validation_errors: [],
+          challenge_detected: false,
+          legal_consent_required: false,
+          steps_completed: stepsCompleted,
+        };
+      }
 
       const hasRealFormFill = filledFields.some((k) =>
         ["first_name", "last_name", "full_name", "cv_upload", "cover_letter_upload", "learned:first_name", "learned:full_name", "learned:email"].includes(k)
@@ -889,7 +946,128 @@ export class BrowserEngine {
         steps_completed: stepsCompleted,
       };
     } finally {
-      await cleanup();
+      if (!keepAliveForOtp) {
+        await cleanup();
+      }
+    }
+  }
+
+  /**
+   * Enters a user-provided email OTP / verification security code into a kept-alive Playwright application page
+   * (such as Greenhouse's 8-character security code prompt), clicks Submit, and verifies confirmation proof.
+   */
+  async submitOtpCode(otpSessionId: string, rawCode: string) {
+    const sess = this.otpSessions.get(otpSessionId);
+    if (!sess) {
+      throw new Error("OTP browser session expired or not found — click Retry Uncertain on the application to request a fresh code.");
+    }
+    const code = rawCode.replace(/\s+/g, "").trim();
+    if (!code) {
+      throw new Error("Verification code cannot be empty.");
+    }
+
+    const { page, cleanup, domain } = sess;
+    try {
+      // Case 1: Multi-box single-character OTP inputs (e.g. Greenhouse 8 boxes: input[id*="security-input"] or input[maxlength="1"])
+      const multiBoxes = page.locator('input[id*="security-input" i]:visible, input[data-testid*="security" i]:visible, input[maxlength="1"]:visible');
+      const boxCount = await multiBoxes.count().catch(() => 0);
+      if (boxCount >= 4) {
+        const chars = code.split("");
+        for (let i = 0; i < Math.min(boxCount, chars.length); i++) {
+          const box = multiBoxes.nth(i);
+          await box.click({ force: true, timeout: 1500 }).catch(() => { });
+          await box.fill(chars[i], { timeout: 1500 }).catch(async () => {
+            await page.keyboard.type(chars[i]).catch(() => { });
+          });
+        }
+      } else {
+        // Case 2: Single OTP input field
+        const singleOtp = page.locator('input[name*="security_code" i]:visible, input[autocomplete="one-time-code"]:visible, input[name*="otp" i]:visible, input[name*="code" i]:visible, input[placeholder*="code" i]:visible').first();
+        if ((await singleOtp.count()) > 0) {
+          await singleOtp.fill(code, { timeout: 2500 });
+        } else {
+          throw new Error("Could not locate OTP input field on the live browser page.");
+        }
+      }
+
+      await page.waitForTimeout(300);
+
+      // Click Submit button
+      const submitSelectors = [
+        '#submit-application-btn:visible',
+        'form button[type="submit"]:visible',
+        'form input[type="submit"]:visible',
+        'button:has-text("Submit application"):visible',
+        'button:has-text("Submit Application"):visible',
+        'button:has-text("Verify"):visible',
+        'button:has-text("Confirm"):visible',
+        'button:has-text("Bewerbung absenden"):visible',
+        'button[type="submit"]:visible',
+      ];
+      let clicked = false;
+      for (const sel of submitSelectors) {
+        const loc = page.locator(sel).last();
+        if ((await loc.count()) > 0 && (await loc.isVisible())) {
+          await Promise.all([
+            page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { }),
+            loc.click({ timeout: 5000 }).catch(() => { }),
+          ]);
+          clicked = true;
+          break;
+        }
+      }
+      if (!clicked) {
+        await page.keyboard.press("Enter").catch(() => { });
+      }
+      await page.waitForTimeout(2500);
+
+      const postShot = await this.saveScreenshot(page, "otp_confirmation");
+      const verify = await page.evaluate(() => {
+        const text = (document.body?.innerText || "").trim();
+        let ref = "";
+        const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
+        if (m) ref = m[0];
+        const confirmed = /successfully submitted|thank you for applying|thank you for your application|application received|application confirmed|we have received your application|application has been sent|we've received your application|your application has been submitted|eingangsbestätigung|vielen dank für ihre bewerbung/i.test(text);
+        const invalidCode = /invalid.*code|incorrect.*code|expired.*code|try again/i.test(text);
+        return { text: text.slice(0, 1500), ref, confirmed, invalidCode };
+      });
+
+      if (verify.invalidCode && !verify.confirmed) {
+        // Keep session open so user can re-enter the right code!
+        return {
+          ok: false,
+          submitted: false,
+          confirmed: false,
+          otp_required: true,
+          otp_session_id: otpSessionId,
+          screenshot_path: postShot,
+          confirmation_text: verify.text,
+          validation_errors: ["Employer rejected the verification code as invalid or expired — please re-check your email and try again."],
+          error: "Invalid verification code",
+        };
+      }
+
+      clearTimeout(sess.timer);
+      this.otpSessions.delete(otpSessionId);
+      await cleanup().catch(() => { });
+      this.learnedSkill.recordOutcome(domain, verify.confirmed, verify.confirmed ? [] : ["Post-OTP confirmation text not detected"]);
+
+      return {
+        ok: true,
+        submitted: true,
+        confirmed: verify.confirmed,
+        reference_number: verify.ref,
+        confirmation_text: verify.text,
+        screenshot_path: postShot,
+        filled_fields: ["email_otp_code"],
+        missing_fields: [],
+        validation_errors: verify.confirmed ? [] : ["OTP submitted, but confirmation text was not clearly detected."],
+        challenge_detected: false,
+        legal_consent_required: false,
+        steps_completed: 2,
+      };
+    } catch (err) {
+      throw err;
     }
   }
 

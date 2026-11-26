@@ -49,6 +49,7 @@ export default function TaskWorkspace({ taskId, onBack, onTaskAction }: TaskWork
   const [events, setEvents] = useState<any[]>([]);
   const [applications, setApplications] = useState<any[]>([]);
   const [approvals, setApprovals] = useState<any[]>([]);
+  const [otpCodes, setOtpCodes] = useState<Record<string, string>>({});
   const [sideQuestions, setSideQuestions] = useState<any[]>([]);
   const [llmStats, setLlmStats] = useState<any>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("sessions");
@@ -829,10 +830,36 @@ export default function TaskWorkspace({ taskId, onBack, onTaskAction }: TaskWork
                     </div>
                     <div className="text-[11px] text-[var(--fg-muted)]">{ap.description}</div>
                   </div>
-                  <div className="flex gap-2">
-                    <Button size="sm" className="h-7 text-xs" onClick={() => decideApproval(ap.id, "approved")}>
-                      <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve &amp; Apply
-                    </Button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ap.request_type === "email_otp" || ap.payload?.otp_session_id ? (
+                      <>
+                        <input
+                          className="input-field !w-40 !py-1 text-xs font-mono tracking-widest uppercase"
+                          placeholder="Email OTP code"
+                          value={otpCodes[ap.id] || ""}
+                          onChange={(e) => setOtpCodes((prev) => ({ ...prev, [ap.id]: e.target.value }))}
+                        />
+                        <Button
+                          size="sm"
+                          className="h-7 text-xs"
+                          onClick={async () => {
+                            const code = (otpCodes[ap.id] || "").trim();
+                            if (!code) return;
+                            await apiFetch(`/api/applications/${ap.application_id}/submit-otp`, {
+                              method: "POST",
+                              body: JSON.stringify({ code, otp_session_id: ap.payload?.otp_session_id || "" }),
+                            });
+                            await loadAll();
+                          }}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Verify &amp; Submit OTP
+                        </Button>
+                      </>
+                    ) : (
+                      <Button size="sm" className="h-7 text-xs" onClick={() => decideApproval(ap.id, "approved")}>
+                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve &amp; Apply
+                      </Button>
+                    )}
                     <Button variant="outline" size="sm" className="h-7 text-xs text-rose-500" onClick={() => decideApproval(ap.id, "rejected")}>
                       <XCircle className="w-3.5 h-3.5 mr-1" /> Reject
                     </Button>

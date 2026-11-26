@@ -73,6 +73,17 @@ app.post("/api/browser/apply", async (req, res) => {
   }
 });
 
+app.post("/api/browser/submit-otp", async (req, res) => {
+  try {
+    const { otp_session_id, code } = req.body || {};
+    if (!otp_session_id || !code) return res.status(400).json({ ok: false, error: "otp_session_id and code are required" });
+    const out = await engine.submitOtpCode(String(otp_session_id), String(code));
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 app.post("/api/browser/sessions/start", async (req, res) => {
   try {
     const { session_id, portal_name = "Portal", url } = req.body || {};

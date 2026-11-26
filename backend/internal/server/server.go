@@ -203,6 +203,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/applications/{id}/prepare", s.requireAuth(s.handlePrepareApplication))
 	s.mux.HandleFunc("POST /api/applications/{id}/approve", s.requireAuth(s.handleApproveApplication))
 	s.mux.HandleFunc("POST /api/applications/{id}/submit", s.requireAuth(s.handleApproveApplication))
+	s.mux.HandleFunc("POST /api/applications/{id}/submit-otp", s.requireAuth(s.handleSubmitApplicationOTP))
+	s.mux.HandleFunc("POST /api/tools/web-search", s.requireAuth(s.handleWebSearch))
 	s.mux.HandleFunc("POST /api/applications/{id}/interview-prep", s.requireAuth(s.handleGenerateInterviewPrep))
 	s.mux.HandleFunc("GET /api/applications/{id}/interview-prep", s.requireAuth(s.handleGetInterviewPrep))
 	s.mux.HandleFunc("GET /api/approvals", s.requireAuth(s.handleListApprovals))

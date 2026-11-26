@@ -119,6 +119,9 @@ type ApplyResponse struct {
 	OK                   bool     `json:"ok"`
 	Submitted            bool     `json:"submitted"`
 	Confirmed            bool     `json:"confirmed"`
+	OTPRequired          bool     `json:"otp_required"`
+	OTPSessionID         string   `json:"otp_session_id"`
+	OTPPrompt            string   `json:"otp_prompt"`
 	ReferenceNumber      string   `json:"reference_number"`
 	ConfirmationText     string   `json:"confirmation_text"`
 	ScreenshotPath       string   `json:"screenshot_path"`
@@ -129,6 +132,22 @@ type ApplyResponse struct {
 	LegalConsentRequired bool     `json:"legal_consent_required"`
 	StepsCompleted       int      `json:"steps_completed"`
 	Error                string   `json:"error"`
+}
+
+// SubmitOTP enters a user-provided email verification code into a kept-alive Playwright application session and finishes submission.
+func (c *Client) SubmitOTP(ctx context.Context, appID *string, workerID, otpSessionID, code string) (*ApplyResponse, error) {
+	var out ApplyResponse
+	err := c.postJSON(ctx, "/api/browser/submit-otp", map[string]any{
+		"otp_session_id": otpSessionID,
+		"code":           code,
+	}, &out)
+	c.recordAction(ctx, nil, appID, nil, workerID, "otp-session", otpSessionID, "submit_email_otp", resultLabel(err), out.ScreenshotPath, errString(err), map[string]any{
+		"submitted": out.Submitted, "confirmed": out.Confirmed, "reference": out.ReferenceNumber,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // FillOrSubmitApplication drives real multi-step form filling, CV/CL upload, validation, and optional authorized submission.

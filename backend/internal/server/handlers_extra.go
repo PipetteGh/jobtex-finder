@@ -3,9 +3,13 @@ package server
 import (
 	"context"
 	"fmt"
+	"html"
+	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -268,6 +272,93 @@ func (s *Server) handleApproveApplication(w http.ResponseWriter, r *http.Request
 	}
 	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "application.approve_submit", "application", appID, clientIP(r), "success", res)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleSubmitApplicationOTP(w http.ResponseWriter, r *http.Request) {
+	appID := r.PathValue("id")
+	var body struct {
+		Code         string `json:"code"`
+		OTPSessionID string `json:"otp_session_id"`
+	}
+	if err := decodeJSON(r, &body); err != nil || strings.TrimSpace(body.Code) == "" {
+		writeErr(w, http.StatusBadRequest, "verification code is required")
+		return
+	}
+	u := currentUser(r)
+	res, err := s.Engine.SubmitApplicationOTP(r.Context(), appID, u.ID, body.OTPSessionID, body.Code)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "application.submit_otp", "application", appID, clientIP(r), "success", res)
+	writeJSON(w, http.StatusOK, res)
+}
+
+// handleWebSearch provides an in-house SSRF-safe live web search tool (skill: web-search-intelligence)
+// for employer career page discovery, salary/visa research, and company intelligence.
+func (s *Server) handleWebSearch(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Query string `json:"query"`
+		Limit int    `json:"limit"`
+	}
+	if err := decodeJSON(r, &body); err != nil || strings.TrimSpace(body.Query) == "" {
+		writeErr(w, http.StatusBadRequest, "query is required")
+		return
+	}
+	if body.Limit <= 0 || body.Limit > 15 {
+		body.Limit = 8
+	}
+	_, _ = s.Skills.InvokeSkill(r.Context(), "web-search-intelligence", "research", nil, nil, body.Query)
+
+	searchURL := "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(strings.TrimSpace(body.Query))
+	hc := s.Egress.NewHTTPClient(12 * time.Second)
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, searchURL, nil)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+	resp, err := hc.Do(req)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, "web search request failed: "+err.Error())
+		return
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	pageHTML := string(raw)
+
+	reLink := regexp.MustCompile(`(?is)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>`)
+	reSnip := regexp.MustCompile(`(?is)<a[^>]*class="result__snippet"[^>]*>(.*?)</a>|<div[^>]*class="result__snippet"[^>]*>(.*?)</div>`)
+	reTags := regexp.MustCompile(`<[^>]+>`)
+	links := reLink.FindAllStringSubmatch(pageHTML, body.Limit)
+	snips := reSnip.FindAllStringSubmatch(pageHTML, body.Limit)
+
+	results := make([]map[string]any, 0, len(links))
+	for i, m := range links {
+		rawHref := html.UnescapeString(m[1])
+		cleanURL := rawHref
+		if uParsed, pErr := url.Parse(rawHref); pErr == nil {
+			if uddg := uParsed.Query().Get("uddg"); uddg != "" {
+				cleanURL = uddg
+			}
+		}
+		if strings.HasPrefix(cleanURL, "//") {
+			cleanURL = "https:" + cleanURL
+		}
+		title := strings.TrimSpace(html.UnescapeString(reTags.ReplaceAllString(m[2], "")))
+		snippet := ""
+		if i < len(snips) {
+			sRaw := snips[i][1]
+			if sRaw == "" {
+				sRaw = snips[i][2]
+			}
+			snippet = strings.TrimSpace(html.UnescapeString(reTags.ReplaceAllString(sRaw, "")))
+		}
+		if title != "" && strings.HasPrefix(cleanURL, "http") {
+			results = append(results, map[string]any{"title": title, "url": cleanURL, "snippet": snippet})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"query": body.Query, "count": len(results), "results": results})
 }
 
 func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http.Request) {

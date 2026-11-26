@@ -984,6 +984,26 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		return nil, nil, err
 	}
 
+	if resp.OTPRequired && resp.OTPSessionID != "" {
+		prompt := nonEmpty(resp.OTPPrompt, "An email verification code was sent to your inbox. Enter the code below to complete submission.")
+		_, _ = e.store.Pool.Exec(ctx, `
+			UPDATE applications SET status='pending_approval', notes=$2, form_snapshot=$3, updated_at=NOW() WHERE id=$1
+		`, appID, prompt, map[string]any{"otp_required": true, "otp_session_id": resp.OTPSessionID, "otp_prompt": prompt, "filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath})
+		e.recordAppEvent(ctx, appID, "submitting", "pending_approval", workerID, "Email verification OTP sent by employer — waiting for user to enter code.")
+		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "email_otp", fmt.Sprintf("Enter Email OTP Code: %s @ %s", pos, emp), prompt, map[string]any{
+			"url": appURL, "otp_session_id": resp.OTPSessionID, "otp_prompt": prompt, "screenshot": resp.ScreenshotPath, "filled_fields": resp.FilledFields,
+		})
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "otp_required", Severity: "warning",
+			Message: fmt.Sprintf("Employer sent email OTP verification code for %s at %s — enter your code in Approvals to finish submission.", pos, emp),
+			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "otp_session_id": resp.OTPSessionID},
+		})
+		if e.notifier != nil {
+			e.notifier.Notify(ctx, &prof.UserID, "otp_required", "warning", "Email OTP Verification Needed", fmt.Sprintf("%s at %s sent a verification code to your email. Enter it in Approvals to submit.", pos, emp), map[string]any{"application_id": appID, "otp_session_id": resp.OTPSessionID})
+		}
+		return map[string]any{"summary": prompt, "status": "pending_approval", "otp_required": true, "otp_session_id": resp.OTPSessionID, "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
+	}
+
 	if resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !operatorApproved) {
 		_, _ = e.store.Pool.Exec(ctx, `
 			UPDATE applications SET status='pending_approval', form_snapshot=$2, updated_at=NOW() WHERE id=$1
@@ -1061,6 +1081,71 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		e.notifier.Notify(ctx, &prof.UserID, evType, sev, fmt.Sprintf("Application %s: %s", finalAppStatus, pos), fmt.Sprintf("%s at %s — %s", pos, emp, verdictNote), map[string]any{"application_id": appID, "reference": resp.ReferenceNumber})
 	}
 	return map[string]any{"summary": verdictNote, "status": finalAppStatus, "reference": resp.ReferenceNumber}, map[string]any{"screenshot": resp.ScreenshotPath, "reference": resp.ReferenceNumber}, nil
+}
+
+// SubmitApplicationOTP enters the operator-provided email verification code into the kept-alive Playwright session
+// and verifies the resulting submission receipt via the Auditor.
+func (e *Engine) SubmitApplicationOTP(ctx context.Context, appID, userID, otpSessionID, code string) (map[string]any, error) {
+	if e.browser == nil {
+		return nil, errors.New("browser service unavailable")
+	}
+	var taskID, pos, emp string
+	var snap map[string]any
+	err := e.store.Pool.QueryRow(ctx, `
+		SELECT COALESCE(task_id::text,''), position_title, employer_name, COALESCE(form_snapshot, '{}'::jsonb)
+		FROM applications WHERE id=$1
+	`, appID).Scan(&taskID, &pos, &emp, &snap)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(otpSessionID) == "" && snap != nil {
+		if s, ok := snap["otp_session_id"].(string); ok {
+			otpSessionID = s
+		}
+	}
+	if strings.TrimSpace(otpSessionID) == "" {
+		return nil, errors.New("no active OTP session found for this application — retry the application to request a fresh code")
+	}
+	resp, err := e.browser.SubmitOTP(ctx, &appID, "otp-operator", otpSessionID, code)
+	if err != nil {
+		return nil, err
+	}
+	if resp.OTPRequired && !resp.Confirmed {
+		return map[string]any{
+			"ok": false, "status": "pending_approval", "otp_required": true,
+			"otp_session_id": resp.OTPSessionID, "error": nonEmpty(resp.Error, "Invalid verification code — please try again."),
+		}, nil
+	}
+
+	verified, verdictNote := e.verifyAndAuditSubmission(ctx, appID, resp)
+	finalStatus := "submission_uncertain"
+	if verified {
+		finalStatus = "submitted"
+	}
+	_, _ = e.store.Pool.Exec(ctx, `
+		UPDATE applications SET
+			status=$2, application_reference=$3, auditor_verdict=$4, auditor_notes=$5, notes=$5,
+			submitted_at = CASE WHEN $2='submitted' THEN NOW() ELSE submitted_at END,
+			updated_at=NOW()
+		WHERE id=$1
+	`, appID, finalStatus, resp.ReferenceNumber, boolVerdict(verified), verdictNote)
+	_, _ = e.store.Pool.Exec(ctx, `
+		UPDATE approval_requests SET status='approved', decided_by=$2, decision_source='human', decision_note='Email OTP code verified & submitted', decided_at=NOW()
+		WHERE application_id=$1 AND status='pending'
+	`, appID, userID)
+	e.recordAppEvent(ctx, appID, "pending_approval", finalStatus, "auditor", verdictNote)
+	if verified {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE vacancies SET status='applied', updated_at=NOW() WHERE id=(SELECT vacancy_id FROM applications WHERE id=$1)`, appID)
+	}
+	e.hub.Publish(ctx, ActivityEvent{
+		TaskID: taskID, WorkerID: "auditor", AgentRole: "auditor", EventType: "application_" + finalStatus, Severity: map[bool]string{true: "success", false: "warning"}[verified],
+		Message: fmt.Sprintf("Email OTP submitted for %s at %s: %s (%s)", pos, emp, finalStatus, verdictNote),
+		Data:    map[string]any{"application_id": appID, "reference": resp.ReferenceNumber},
+	})
+	return map[string]any{
+		"ok": true, "status": finalStatus, "confirmed": verified, "reference": resp.ReferenceNumber,
+		"summary": verdictNote, "screenshot_path": resp.ScreenshotPath,
+	}, nil
 }
 
 // AuthorizeApplication approves a pending application and triggers immediate submission via the Engine.
@@ -1190,18 +1275,23 @@ func (e *Engine) verifyAndAuditSubmission(ctx context.Context, appID string, res
 
 func (e *Engine) createApprovalRequest(ctx context.Context, taskID, intentID, appID, reqType, title, desc string, payload map[string]any) {
 	if appID != "" {
-		// Never re-create an approval if this application already has a pending or rejected approval,
-		// already had this exact approval type approved, or was already withdrawn/rejected by the operator.
-		var skip bool
-		_ = e.store.Pool.QueryRow(ctx, `
-			SELECT (
-				EXISTS(SELECT 1 FROM approval_requests WHERE application_id=$1 AND status IN ('pending','rejected'))
-				OR EXISTS(SELECT 1 FROM approval_requests WHERE application_id=$1 AND request_type=$2 AND status='approved')
-				OR EXISTS(SELECT 1 FROM applications WHERE id=$1 AND status IN ('withdrawn','submitted'))
-			)
-		`, appID, reqType).Scan(&skip)
-		if skip {
-			return
+		if reqType == "email_otp" {
+			// Replace any older pending OTP approval for this application so the fresh otp_session_id is always active
+			_, _ = e.store.Pool.Exec(ctx, `UPDATE approval_requests SET status='approved', decision_note='Superseded by fresh OTP session', decided_at=NOW() WHERE application_id=$1 AND request_type='email_otp' AND status='pending'`, appID)
+		} else {
+			// Never re-create an approval if this application already has a pending or rejected approval,
+			// already had this exact approval type approved, or was already withdrawn/submitted by the operator.
+			var skip bool
+			_ = e.store.Pool.QueryRow(ctx, `
+				SELECT (
+					EXISTS(SELECT 1 FROM approval_requests WHERE application_id=$1 AND status IN ('pending','rejected'))
+					OR EXISTS(SELECT 1 FROM approval_requests WHERE application_id=$1 AND request_type=$2 AND status='approved')
+					OR EXISTS(SELECT 1 FROM applications WHERE id=$1 AND status IN ('withdrawn','submitted'))
+				)
+			`, appID, reqType).Scan(&skip)
+			if skip {
+				return
+			}
 		}
 	}
 	_, _ = e.store.Pool.Exec(ctx, `

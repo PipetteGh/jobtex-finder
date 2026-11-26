@@ -12,6 +12,7 @@ import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 export default function ApprovalsPage() {
   const [approvals, setApprovals] = useState<any[]>([]);
   const [statusFilter, setStatusFilter] = useState("pending");
+  const [otpCodes, setOtpCodes] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -89,6 +90,37 @@ export default function ApprovalsPage() {
     }
   };
 
+  const submitOtp = async (ap: any) => {
+    const code = (otpCodes[ap.id] || "").trim();
+    if (!code) {
+      emitToast({ title: "Enter Verification Code", message: "Please paste the OTP code sent to your email first.", variant: "warning" });
+      return;
+    }
+    setMsg("");
+    setBusy(true);
+    try {
+      const res = await apiFetch<any>(`/api/applications/${ap.application_id}/submit-otp`, {
+        method: "POST",
+        body: JSON.stringify({ code, otp_session_id: ap.payload?.otp_session_id || "" }),
+      });
+      if (res.confirmed || res.status === "submitted") {
+        const text = `Verified OTP & submitted application!${res.reference ? ` Ref: ${res.reference}` : ""}`;
+        setMsg(text);
+        emitToast({ title: "OTP Verified — Submitted!", message: text, variant: "success" });
+      } else {
+        const text = res.error || res.summary || "OTP submitted — check application status.";
+        setMsg(text);
+        emitToast({ title: "OTP Result", message: text, variant: res.ok ? "info" : "warning" });
+      }
+      await load(statusFilter);
+    } catch (err: any) {
+      setMsg(`OTP error: ${err.message}`);
+      emitToast({ title: "OTP Submission Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const pendingCount = approvals.filter((a) => a.status === "pending").length;
 
   return (
@@ -161,7 +193,22 @@ export default function ApprovalsPage() {
                       </Button>
                     </a>
                   )}
-                  {ap.status === "pending" && (
+                  {ap.status === "pending" && (ap.request_type === "email_otp" || ap.payload?.otp_session_id) ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        className="input-field !w-44 text-xs font-mono tracking-widest uppercase"
+                        placeholder="Enter email OTP code"
+                        value={otpCodes[ap.id] || ""}
+                        onChange={(e) => setOtpCodes((prev) => ({ ...prev, [ap.id]: e.target.value }))}
+                      />
+                      <Button size="sm" disabled={busy} onClick={() => submitOtp(ap)}>
+                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Verify &amp; Submit OTP
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={busy} className="text-destructive" onClick={() => decide(ap.id, "rejected", ap.title)}>
+                        <XCircle className="w-3.5 h-3.5 mr-1" /> Reject
+                      </Button>
+                    </div>
+                  ) : ap.status === "pending" && (
                     <>
                       <Button size="sm" disabled={busy} onClick={() => decide(ap.id, "approved", ap.title)}>
                         <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve &amp; Apply
