@@ -674,7 +674,7 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 			Data:    map[string]any{"intent_id": ci.ID, "adapter": adapterKey},
 		})
 		vacs, err := e.portalSvc.SearchAcrossAdapter(ctx, adapterKey, &ci.TaskID, cid, portals.SearchQuery{
-			Keywords: kws, Countries: countries, Limit: 60,
+			Keywords: kws, Countries: countries, Limit: 120,
 		})
 		if err != nil {
 			return nil, nil, err

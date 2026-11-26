@@ -769,7 +769,13 @@ func (a *ashbyAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]Disco
 func (a *ashbyAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	boards := []struct{ slug, name, defCountry string }{
 		{"mollie", "Mollie", "Netherlands"},
+		{"miro", "Miro", "Netherlands"},
 		{"kindred", "Kindred Group", "Malta"},
+		{"deepjudge", "DeepJudge", "Switzerland"},
+		{"snyk", "Snyk", "Switzerland"},
+		{"deepl", "DeepL", "Germany"},
+		{"parloa", "Parloa", "Germany"},
+		{"langdock", "Langdock", "Germany"},
 		{"pleo", "Pleo", "Denmark"},
 		{"lunar", "Lunar", "Denmark"},
 		{"corti", "Corti", "Denmark"},
