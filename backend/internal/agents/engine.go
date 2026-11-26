@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -995,6 +996,17 @@ func (e *Engine) auditPreparedDocuments(ctx context.Context, cid string, cv *can
 	}
 	if cv == nil || cv.PDFPath == "" || strings.TrimSpace(coverLetterText) == "" {
 		return false, "missing generated CV or cover letter"
+	}
+	// If candidate chose their original uploaded PDF CV directly, verify the PDF exists on disk without requiring a generated .docx
+	if cv.TemplateName == "uploaded" {
+		st, statErr := os.Stat(cv.PDFPath)
+		if statErr != nil || st.Size() < 800 {
+			return false, "original uploaded CV PDF is missing or invalid"
+		}
+		if len(strings.TrimSpace(coverLetterText)) < 80 {
+			return false, "generated cover letter is too short"
+		}
+		return true, "Original uploaded CV PDF & cover letter verified cleanly."
 	}
 	var edus []candidate.ExtractedEducation
 	for _, ed := range prof.Education {
