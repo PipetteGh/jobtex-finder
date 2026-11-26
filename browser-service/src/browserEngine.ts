@@ -373,7 +373,11 @@ export class BrowserEngine {
             const tag = await loc.evaluate((el) => el.tagName.toLowerCase());
             if (tag === "select") {
               await loc.selectOption({ label: value }, { timeout: 1500 }).catch(async () => {
-                await loc.selectOption({ value }, { timeout: 1500 }).catch(() => {});
+                await loc.selectOption({ value }, { timeout: 1500 }).catch(async () => {
+                  await loc.selectOption({ label: "Other / International" }, { timeout: 800 }).catch(async () => {
+                    await loc.selectOption({ label: "Other" }, { timeout: 800 }).catch(() => {});
+                  });
+                });
               });
             } else {
               await loc.fill(value, { timeout: 3000 }).catch(() => {});

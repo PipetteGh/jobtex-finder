@@ -233,6 +233,8 @@ export function createMockEmployerRouter(baseURLProvider: () => string): Router 
         <option value="Switzerland">Switzerland</option>
         <option value="Netherlands">Netherlands</option>
         <option value="United Kingdom">United Kingdom</option>
+        <option value="Ghana">Ghana</option>
+        <option value="Other / International">Other / International</option>
       </select>
 
       <label for="linkedin">LinkedIn Profile URL</label>
