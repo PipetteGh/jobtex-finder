@@ -732,6 +732,12 @@ export class BrowserEngine {
             await cb.click({ force: true, timeout: 1500 }).catch(() => { });
           });
         }
+        // Also handle ARIA [role="checkbox"] custom components (e.g. Greenhouse Acknowledge/Confirm)
+        const ariaCbs = page.locator('[role="checkbox"][aria-checked="false"]:visible');
+        const ariaCnt = await ariaCbs.count().catch(() => 0);
+        for (let i = 0; i < Math.min(ariaCnt, 6); i++) {
+          await ariaCbs.nth(i).click({ force: true, timeout: 1500 }).catch(() => { });
+        }
         // Trigger DOM click directly on unchecked required/privacy checkboxes (fires React synthetic onChange cleanly even behind SVG overlays!)
         await page.evaluate(() => {
           document.querySelectorAll<HTMLInputElement>('form input[type="checkbox"], input[type="checkbox"]').forEach((cb) => {
@@ -747,8 +753,35 @@ export class BrowserEngine {
 
       await checkAuthorizedConsents();
 
-      const submitBtn = page.locator('#submit-application-btn:visible, button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Submit application"):visible, button:has-text("Apply"):visible, button:has-text("Bewerbung absenden"):visible, button:has-text("Jetzt bewerben"):visible, button:has-text("Absenden"):visible, button:has-text("Abschicken"):visible, button:has-text("Bewerben"):visible').first();
-      if ((await submitBtn.count()) === 0) {
+      // Priority-ordered submit button lookup (NEVER match a top-of-page "Apply" anchor button before a real bottom-of-form Submit button!)
+      const submitSelectors = [
+        '#submit-application-btn:visible',
+        'form button[type="submit"]:visible',
+        'form input[type="submit"]:visible',
+        'button:has-text("Submit application"):visible',
+        'button:has-text("Submit Application"):visible',
+        'button:has-text("Bewerbung absenden"):visible',
+        'button:has-text("Jetzt bewerben"):visible',
+        'button:has-text("Absenden"):visible',
+        'button:has-text("Abschicken"):visible',
+        'button[type="submit"]:visible',
+        'input[type="submit"]:visible',
+        'button:has-text("Submit"):visible',
+        'button:has-text("Bewerben"):visible',
+        'button:has-text("Apply"):visible',
+      ];
+      const findSubmitBtn = async () => {
+        for (const sel of submitSelectors) {
+          const loc = page.locator(sel).last();
+          if ((await loc.count()) > 0 && (await loc.isVisible())) {
+            return loc;
+          }
+        }
+        return null;
+      };
+
+      const submitBtn = await findSubmitBtn();
+      if (!submitBtn) {
         const shot = await this.saveScreenshot(page, "no_submit_btn");
         return {
           ok: false,
@@ -802,13 +835,13 @@ export class BrowserEngine {
         if (!(await detectChallenge())) {
           await fillCurrentStep();
           await checkAuthorizedConsents();
-          const retrySubmit = page.locator('#submit-application-btn:visible, button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Submit application"):visible, button:has-text("Bewerbung absenden"):visible').first();
-          if ((await retrySubmit.count()) > 0) {
+          const retrySubmit = await findSubmitBtn();
+          if (retrySubmit) {
             await Promise.all([
               page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => { }),
               retrySubmit.click({ timeout: 5000 }).catch(() => { }),
             ]);
-            await page.waitForTimeout(2000);
+            await page.waitForTimeout(2500);
             verify = await inspectPostSubmit();
           }
         }
