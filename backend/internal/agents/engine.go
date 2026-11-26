@@ -794,15 +794,15 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 }
 
 func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *claimedIntent, appID, cid, subPolicy string, operatorApproved bool) (map[string]any, map[string]any, error) {
-	var appURL, emp, pos, cvPDF, clPDF string
+	var appURL, emp, pos, cvPDF, clPDF, clText string
 	err := e.store.Pool.QueryRow(ctx, `
 		SELECT a.application_url, a.employer_name, a.position_title,
-		       COALESCE(cv.pdf_path,''), COALESCE(cl.pdf_path,'')
+		       COALESCE(cv.pdf_path,''), COALESCE(cl.pdf_path,''), COALESCE(cl.content_text,'')
 		FROM applications a
 		LEFT JOIN cv_versions cv ON cv.id = a.cv_version_id
 		LEFT JOIN application_documents cl ON cl.id = a.cover_letter_doc_id
 		WHERE a.id=$1
-	`, appID).Scan(&appURL, &emp, &pos, &cvPDF, &clPDF)
+	`, appID).Scan(&appURL, &emp, &pos, &cvPDF, &clPDF, &clText)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -864,6 +864,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		"current_role":       prof.CurrentRole,
 		"notice_period":      prof.NoticePeriod,
 		"work_authorization": prof.WorkAuthorization,
+		"cover_letter":       clText,
 	}
 	if len(prof.Experience) > 0 {
 		fields["current_employer"] = prof.Experience[0].Employer

@@ -399,6 +399,20 @@ export class BrowserEngine {
       await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
       await tryFill(['input[name*="github" i]'], f.github, "github");
       await tryFill(['input[name*="notice" i]', 'input[name*="eintritt" i]', 'input[name*="kuendigung" i]'], f.notice_period, "notice_period");
+      await tryFill(['input[name*="company" i]', 'input[name*="employer" i]', 'input[name*="unternehmen" i]'], f.current_employer, "current_employer");
+      await tryFill([
+        'textarea[name*="cover" i]',
+        'textarea[id*="cover" i]',
+        'textarea[name*="letter" i]',
+        'textarea[name*="anschreiben" i]',
+        'textarea[name*="motivation" i]',
+        'textarea[name*="message" i]',
+        'textarea[name*="nachricht" i]',
+        'textarea[placeholder*="cover" i]',
+        'textarea[placeholder*="anschreiben" i]',
+        'textarea[placeholder*="message" i]',
+        'form:not([action*="subscribe"]) textarea',
+      ], f.cover_letter, "cover_letter_text");
 
       // Upload real CV & Cover Letter files when file inputs exist (English + German DACH selectors)
       if (req.cv_file_path && fs.existsSync(req.cv_file_path)) {
