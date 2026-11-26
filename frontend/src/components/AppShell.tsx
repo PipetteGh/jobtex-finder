@@ -45,7 +45,7 @@ interface NavItem {
   href: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  badgeKey?: "approvals";
+  badgeKey?: "approvals" | "tasksToday" | "jobs" | "submitted" | "notifications" | "portals";
 }
 
 interface NavGroup {
@@ -59,16 +59,16 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: "/", label: "Dashboard", icon: LayoutDashboard },
       { href: "/chat", label: "Chat", icon: MessageSquare },
-      { href: "/tasks", label: "Tasks", icon: Target },
-      { href: "/jobs", label: "Job Opportunities", icon: Briefcase },
-      { href: "/applications", label: "Applications", icon: Send },
+      { href: "/tasks", label: "Tasks", icon: Target, badgeKey: "tasksToday" },
+      { href: "/jobs", label: "Job Opportunities", icon: Briefcase, badgeKey: "jobs" },
+      { href: "/applications", label: "Applications", icon: Send, badgeKey: "submitted" },
       { href: "/candidate", label: "Candidate & LinkedIn", icon: UserCheck },
       { href: "/documents", label: "Documents", icon: FileText },
       { href: "/executions", label: "Tool Execution", icon: Terminal },
       { href: "/llm-records", label: "LLM Recording", icon: Radio },
       { href: "/graph", label: "Graph Explorer", icon: Network },
       { href: "/activity", label: "Live Activity", icon: Activity },
-      { href: "/portals", label: "Job Portals", icon: Globe },
+      { href: "/portals", label: "Job Portals", icon: Globe, badgeKey: "portals" },
       { href: "/browser", label: "Browser Sessions", icon: MonitorPlay },
       { href: "/workspace", label: "Workspace", icon: FolderOpen },
     ],
@@ -81,7 +81,7 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/mcp", label: "MCP", icon: Plug },
       { href: "/skills", label: "Skill", icon: Sparkles },
       { href: "/tools", label: "Tools", icon: Wrench },
-      { href: "/notifications", label: "Notifications", icon: BellRing },
+      { href: "/notifications", label: "Notifications", icon: BellRing, badgeKey: "notifications" },
       { href: "/guardrails", label: "Guardrail Rules", icon: ShieldAlert },
       { href: "/approvals", label: "Approval Records", icon: ClipboardList, badgeKey: "approvals" },
       { href: "/logs", label: "Logs", icon: ScrollText },
@@ -98,6 +98,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [dark, setDark] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState(0);
+  const [navCounts, setNavCounts] = useState<{
+    tasksToday: number;
+    jobs: number;
+    submitted: number;
+    notifications: number;
+    portals: number;
+  }>({ tasksToday: 0, jobs: 0, submitted: 0, notifications: 0, portals: 0 });
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
 
@@ -143,8 +150,30 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           setUser(me.user);
           setAuthChecked(true);
         }
-        const ap = await apiFetch<{ approvals: any[] }>("/api/approvals?status=pending").catch(() => ({ approvals: [] }));
-        if (mounted) setPendingApprovals((ap.approvals || []).length);
+        const refreshCounts = async () => {
+          const [ap, ov, tasksRes, notifRes, portalsRes] = await Promise.all([
+            apiFetch<{ approvals: any[] }>("/api/approvals?status=pending").catch(() => ({ approvals: [] })),
+            apiFetch<any>("/api/overview").catch(() => null),
+            apiFetch<{ tasks: any[] }>("/api/tasks?limit=100").catch(() => ({ tasks: [] })),
+            apiFetch<{ notifications: any[] }>("/api/notifications").catch(() => ({ notifications: [] })),
+            apiFetch<{ portals: any[] }>("/api/portals").catch(() => ({ portals: [] })),
+          ]);
+          if (!mounted) return;
+          setPendingApprovals((ap.approvals || []).length);
+          const todayKey = new Date().toISOString().slice(0, 10);
+          const tasksToday = (tasksRes.tasks || []).filter((t: any) => String(t.created_at || "").slice(0, 10) === todayKey).length;
+          const unreadNotifs = (notifRes.notifications || []).filter((n: any) => !n.is_read).length;
+          setNavCounts({
+            tasksToday,
+            jobs: Number(ov?.kpis?.total_jobs_discovered || 0),
+            submitted: Number(ov?.kpis?.applications_submitted || 0),
+            notifications: unreadNotifs,
+            portals: (portalsRes.portals || []).length,
+          });
+        };
+        await refreshCounts();
+        const timer = setInterval(refreshCounts, 12000);
+        return () => clearInterval(timer);
       } catch {
         router.replace("/login");
       }
@@ -226,6 +255,37 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                     {!collapsed && badgeKey === "approvals" && pendingApprovals > 0 && (
                       <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-amber-500 text-white text-[10px] font-bold">
                         {pendingApprovals}
+                      </span>
+                    )}
+                    {!collapsed && badgeKey === "notifications" && navCounts.notifications > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-4 h-4 px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                        {navCounts.notifications > 99 ? "99+" : navCounts.notifications}
+                      </span>
+                    )}
+                    {!collapsed && badgeKey === "tasksToday" && navCounts.tasksToday > 0 && (
+                      <span
+                        title={`${navCounts.tasksToday} task(s) today`}
+                        className="inline-flex items-center justify-center min-w-4 h-4 px-1.5 rounded-full bg-teal-500/15 text-teal-600 dark:text-teal-400 text-[10px] font-semibold"
+                      >
+                        {navCounts.tasksToday}
+                      </span>
+                    )}
+                    {!collapsed && badgeKey === "submitted" && navCounts.submitted > 0 && (
+                      <span
+                        title={`${navCounts.submitted} verified submitted`}
+                        className="inline-flex items-center justify-center min-w-4 h-4 px-1.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold"
+                      >
+                        {navCounts.submitted}
+                      </span>
+                    )}
+                    {!collapsed && badgeKey === "jobs" && navCounts.jobs > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-4 h-4 px-1.5 rounded-full bg-muted text-muted-foreground text-[10px] font-medium">
+                        {navCounts.jobs > 999 ? `${(navCounts.jobs / 1000).toFixed(1)}k` : navCounts.jobs}
+                      </span>
+                    )}
+                    {!collapsed && badgeKey === "portals" && navCounts.portals > 0 && (
+                      <span className="inline-flex items-center justify-center min-w-4 h-4 px-1.5 rounded-full bg-muted text-muted-foreground text-[10px] font-medium">
+                        {navCounts.portals}
                       </span>
                     )}
                   </Link>

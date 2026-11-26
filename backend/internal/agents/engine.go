@@ -984,9 +984,10 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			strings.Contains(le, "cloudflare") || strings.Contains(le, "datadog") ||
 			strings.Contains(le, "adyen") || strings.Contains(le, "proton") ||
 			strings.Contains(le, "betsson") || strings.Contains(le, "soft2bet") ||
-			strings.Contains(le, "trustpilot") || strings.Contains(le, "gitlab") ||
-			strings.Contains(le, "snyk") || strings.Contains(le, "elastic") ||
-			strings.Contains(le, "celonis")
+			strings.Contains(le, "collibra") || strings.Contains(le, "algolia") ||
+			strings.Contains(le, "mirakl") || strings.Contains(le, "trustpilot") ||
+			strings.Contains(le, "gitlab") || strings.Contains(le, "snyk") ||
+			strings.Contains(le, "elastic") || strings.Contains(le, "celonis")
 	}
 
 	if shouldSubmit {

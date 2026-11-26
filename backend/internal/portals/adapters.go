@@ -773,6 +773,12 @@ func (a *ashbyAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Discove
 		{"pleo", "Pleo", "Denmark"},
 		{"lunar", "Lunar", "Denmark"},
 		{"corti", "Corti", "Denmark"},
+		{"apify", "Apify", "Czech Republic"},
+		{"qonto", "Qonto", "France"},
+		{"alan", "Alan", "France"},
+		{"backmarket", "Back Market", "France"},
+		{"crisp", "Crisp", "France"},
+		{"pennylane", "Pennylane", "France"},
 		{"clerk", "Clerk", "Europe"},
 	}
 	var out []DiscoveredVacancy
@@ -867,6 +873,9 @@ func (a *greenhouseAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Di
 		{"proton", "Proton"},
 		{"betsson", "Betsson Group"},
 		{"soft2bet", "Soft2Bet"},
+		{"collibra", "Collibra"},
+		{"algolia", "Algolia"},
+		{"mirakl", "Mirakl"},
 		{"trustpilot", "Trustpilot"},
 		{"cloudflare", "Cloudflare"},
 		{"datadog", "Datadog"},
