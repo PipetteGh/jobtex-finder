@@ -32,6 +32,10 @@ export default function TasksPage() {
   const [tasks, setTasks] = useState<any[]>([]);
   const [taskTab, setTaskTab] = useState<"current" | "archived">("current");
   const [templates, setTemplates] = useState<any[]>([]);
+  const [savedPortals, setSavedPortals] = useState<any[]>([]);
+  const [portalCountryFilter, setPortalCountryFilter] = useState("All");
+  const [portalSearch, setPortalSearch] = useState("");
+  const [selectedPortalURLs, setSelectedPortalURLs] = useState<string[]>([]);
   const [selected, setSelected] = useState<any>(null);
   const [workspaceTaskId, setWorkspaceTaskId] = useState<string | null>(null);
   const [approaches, setApproaches] = useState<any[]>([]);
@@ -67,13 +71,38 @@ export default function TasksPage() {
   const [autoStart, setAutoStart] = useState(true);
 
   const loadTasks = async () => {
-    const [res, tpl] = await Promise.all([
+    const [res, tpl, port] = await Promise.all([
       apiFetch<{ tasks: any[] }>("/api/tasks").catch(() => ({ tasks: [] })),
       apiFetch<{ templates: any[] }>("/api/task-templates").catch(() => ({ templates: [] })),
+      apiFetch<{ portals: any[] }>("/api/portals").catch(() => ({ portals: [] })),
     ]);
     setTasks(res.tasks || []);
     setTemplates(tpl.templates || []);
+    setSavedPortals((port.portals || []).filter((p: any) => p.is_enabled !== false && p.base_url));
     setTasksLoading(false);
+  };
+
+  const togglePortalURL = (url: string) => {
+    setSelectedPortalURLs((prev) => {
+      const next = prev.includes(url) ? prev.filter((u) => u !== url) : [...prev, url];
+      setCustomURLs(next.join(", "));
+      return next;
+    });
+  };
+
+  const selectPortalBatch = (urls: string[]) => {
+    setSelectedPortalURLs((prev) => {
+      const set = new Set(prev);
+      urls.forEach((u) => set.add(u));
+      const next = Array.from(set);
+      setCustomURLs(next.join(", "));
+      return next;
+    });
+  };
+
+  const clearSelectedPortals = () => {
+    setSelectedPortalURLs([]);
+    setCustomURLs("");
   };
 
   const inspectTask = async (id: string) => {
@@ -363,10 +392,112 @@ export default function TasksPage() {
               <input className="input-field font-mono text-xs" value={portalsSel} onChange={(e) => setPortalsSel(e.target.value)} />
             </div>
             <div className="md:col-span-2">
-              <label className="text-xs font-medium block mb-1">Custom Target URLs (e.g., https://www.stellenanzeigen.de/ or local mock employer)</label>
-              <input className="input-field font-mono text-xs" value={customURLs} onChange={(e) => setCustomURLs(e.target.value)} placeholder="https://www.stellenanzeigen.de/, http://127.0.0.1:9388/mock-employer" />
+              <label className="text-xs font-medium block mb-1">Custom Target URLs (auto-populated from Saved Websites below, or paste any URL)</label>
+              <textarea
+                className="input-field font-mono text-xs min-h-[54px]"
+                value={customURLs}
+                onChange={(e) => {
+                  setCustomURLs(e.target.value);
+                  setSelectedPortalURLs(e.target.value.split(/\n|,/).map((x) => x.trim()).filter(Boolean));
+                }}
+                placeholder="https://www.stellenanzeigen.de/, https://www.jobfind.gr/JobAds/it-software"
+              />
             </div>
           </div>
+
+          {/* Saved Job Websites & Portals Multi-Selector */}
+          {savedPortals.length > 0 && (() => {
+            const countryList = Array.from(new Set(savedPortals.map((p) => p.country).filter(Boolean))).sort();
+            const visiblePortals = savedPortals.filter((p) => {
+              const matchCountry = portalCountryFilter === "All" || p.country === portalCountryFilter;
+              const q = portalSearch.trim().toLowerCase();
+              const matchQ = !q || (p.name || "").toLowerCase().includes(q) || (p.base_url || "").toLowerCase().includes(q) || (p.country || "").toLowerCase().includes(q);
+              return matchCountry && matchQ;
+            });
+            return (
+              <div className="rounded-lg border border-teal-500/30 bg-teal-500/5 p-3 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-teal-700 dark:text-teal-300">
+                      Saved Job Websites Directory ({savedPortals.length} saved · {selectedPortalURLs.length} selected)
+                    </h3>
+                    <p className="text-[11px] text-[var(--fg-muted)]">
+                      Filter by country or click <strong>Select All</strong> to apply across all saved European &amp; global websites in one click.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => selectPortalBatch(visiblePortals.map((p) => p.base_url))}
+                      className="btn-primary !px-2.5 !py-1 text-[11px]"
+                    >
+                      Select All Visible ({visiblePortals.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => selectPortalBatch(savedPortals.filter((p) => Array.isArray(p.categories) && p.categories.includes("Saved European Portals")).map((p) => p.base_url))}
+                      className="btn-secondary !px-2.5 !py-1 text-[11px]"
+                    >
+                      Select All European Saved
+                    </button>
+                    {selectedPortalURLs.length > 0 && (
+                      <button type="button" onClick={clearSelectedPortals} className="btn-secondary !px-2 !py-1 text-[11px] text-rose-500">
+                        Clear ({selectedPortalURLs.length})
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <select
+                    className="input-field !w-48 text-xs"
+                    value={portalCountryFilter}
+                    onChange={(e) => setPortalCountryFilter(e.target.value)}
+                  >
+                    <option value="All">All Countries ({savedPortals.length})</option>
+                    {countryList.map((c) => (
+                      <option key={c} value={c}>
+                        {c} ({savedPortals.filter((p) => p.country === c).length})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    className="input-field flex-1 min-w-[180px] text-xs"
+                    placeholder="Search saved websites (e.g. Greece, jobs.ch, karriere.at, cvbankas)…"
+                    value={portalSearch}
+                    onChange={(e) => setPortalSearch(e.target.value)}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-1">
+                  {visiblePortals.map((p) => {
+                    const checked = selectedPortalURLs.includes(p.base_url);
+                    return (
+                      <label
+                        key={p.id}
+                        className={`flex items-center gap-2 p-2 rounded border text-xs cursor-pointer transition ${
+                          checked
+                            ? "border-teal-500 bg-teal-500/15"
+                            : "border-[var(--border)] bg-[var(--surface)] hover:border-teal-500/40"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => togglePortalURL(p.base_url)}
+                          className="accent-teal-500 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium truncate">{p.name}</div>
+                          <div className="text-[10px] text-[var(--fg-muted)] truncate">
+                            {p.country || p.region || "Global"} · {p.application_auto_support || "full"}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
             <div>
