@@ -1,42 +1,64 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, ClipboardList, RefreshCw, XCircle } from "lucide-react";
+import { CheckCircle2, ClipboardList, ExternalLink, RefreshCw, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { CardGridSkeleton, SmartPreloader } from "@/components/Skeletons";
+import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 
 export default function ApprovalsPage() {
   const [approvals, setApprovals] = useState<any[]>([]);
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("pending");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
   const load = async (st = statusFilter) => {
-    const res = await apiFetch<{ approvals: any[] }>(`/api/approvals?status=${st}`).catch(() => ({ approvals: [] }));
-    setApprovals(res.approvals || []);
+    try {
+      const res = await apiFetch<{ approvals: any[] }>(`/api/approvals?status=${st}`).catch(() => ({ approvals: [] }));
+      setApprovals(res.approvals || []);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
+    setLoading(true);
     load(statusFilter);
   }, [statusFilter]);
 
-  const decide = async (id: string, decision: "approved" | "rejected") => {
+  const decide = async (id: string, decision: "approved" | "rejected", title?: string) => {
     setMsg("");
+    setBusy(true);
     try {
       await apiFetch(`/api/approvals/${id}/decide`, {
         method: "POST",
         body: JSON.stringify({ decision, note: `Operator ${decision} from Approval Records` }),
       });
-      setMsg(`Approval request marked ${decision}.`);
+      const text = decision === "approved"
+        ? `Approved & dispatched application execution${title ? ` for ${title}` : ""}.`
+        : `Rejected approval request${title ? ` for ${title}` : ""}.`;
+      setMsg(text);
+      emitToast({
+        title: decision === "approved" ? "Approved & Applying" : "Request Rejected",
+        message: text,
+        variant: decision === "approved" ? "success" : "warning",
+      });
       await load(statusFilter);
     } catch (err: any) {
       setMsg(`Error: ${err.message}`);
+      emitToast({ title: "Approval Action Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
     }
   };
 
   return (
     <div className="space-y-5">
+      <SmartPreloader open={busy} title="Processing Approval Decision…" subtitle="Dispatching browser application worker and updating audit trail" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2">
@@ -63,35 +85,49 @@ export default function ApprovalsPage() {
       </Tabs>
 
       <div className="space-y-2.5">
-        {approvals.length === 0 ? (
+        {loading ? (
+          <CardGridSkeleton count={4} />
+        ) : approvals.length === 0 ? (
           <div className="card p-8 text-center text-xs text-muted-foreground">No approval records for this filter.</div>
         ) : (
-          approvals.map((ap) => (
-            <div key={ap.id} className="card p-4 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1 text-xs max-w-2xl">
-                <div className="font-semibold flex flex-wrap items-center gap-2">
-                  {ap.title}
-                  <Badge variant="secondary" className="text-[10px]">{ap.request_type}</Badge>
-                  <span className={`badge ${statusColor(ap.status)}`}>{ap.status}</span>
+          approvals.map((ap) => {
+            const jobURL = ap.payload?.application_url || ap.payload?.url || "";
+            return (
+              <div key={ap.id} className="card p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1 text-xs max-w-2xl">
+                  <div className="font-semibold flex flex-wrap items-center gap-2">
+                    {ap.title}
+                    <Badge variant="secondary" className="text-[10px]">{ap.request_type}</Badge>
+                    <span className={`badge ${statusColor(ap.status)}`}>{ap.status}</span>
+                  </div>
+                  <div className="text-muted-foreground">{ap.description}</div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Created: {formatDateTime(ap.created_at)}
+                    {ap.decided_at ? ` · Decided: ${formatDateTime(ap.decided_at)} (${ap.decision_note || ap.decision_source})` : ""}
+                  </div>
                 </div>
-                <div className="text-muted-foreground">{ap.description}</div>
-                <div className="text-[11px] text-muted-foreground">
-                  Created: {formatDateTime(ap.created_at)}
-                  {ap.decided_at ? ` · Decided: ${formatDateTime(ap.decided_at)} (${ap.decision_note || ap.decision_source})` : ""}
+                <div className="flex flex-wrap items-center gap-2">
+                  {jobURL && (
+                    <a href={jobURL} target="_blank" rel="noopener noreferrer">
+                      <Button variant="outline" size="sm">
+                        <ExternalLink className="w-3.5 h-3.5 mr-1" /> Open Job Page
+                      </Button>
+                    </a>
+                  )}
+                  {ap.status === "pending" && (
+                    <>
+                      <Button size="sm" disabled={busy} onClick={() => decide(ap.id, "approved", ap.title)}>
+                        <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve &amp; Apply
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={busy} className="text-destructive" onClick={() => decide(ap.id, "rejected", ap.title)}>
+                        <XCircle className="w-3.5 h-3.5 mr-1" /> Reject
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
-              {ap.status === "pending" && (
-                <div className="flex gap-2">
-                  <Button size="sm" onClick={() => decide(ap.id, "approved")}>
-                    <CheckCircle2 className="w-3.5 h-3.5 mr-1" /> Approve &amp; Execute
-                  </Button>
-                  <Button variant="outline" size="sm" className="text-destructive" onClick={() => decide(ap.id, "rejected")}>
-                    <XCircle className="w-3.5 h-3.5 mr-1" /> Reject
-                  </Button>
-                </div>
-              )}
-            </div>
-          ))
+            );
+          })
         )}
       </div>
     </div>

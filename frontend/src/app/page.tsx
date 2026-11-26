@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Trace, TraceDescription, TraceIcon, TraceLine, TraceTitle } from "@/components/ui/trace";
 import { TokenUsagePanel } from "@/components/TokenUsagePanel";
+import { Skeleton } from "@/components/Skeletons";
 import { apiFetch, exportReportURL, formatTime, statusColor } from "@/lib/api";
 
 export default function OverviewPage() {
@@ -28,21 +29,51 @@ export default function OverviewPage() {
     return () => clearInterval(t);
   }, []);
 
-  if (loading) return <div className="text-sm text-muted-foreground">Loading operational metrics…</div>;
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <div className="flex items-center justify-between">
+          <div className="space-y-2">
+            <Skeleton className="h-7 w-56" />
+            <Skeleton className="h-4 w-96" />
+          </div>
+          <div className="flex gap-2">
+            <Skeleton className="h-8 w-32" />
+            <Skeleton className="h-8 w-36" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
+          {Array.from({ length: 12 }).map((_, i) => (
+            <div key={i} className="card p-4 space-y-2">
+              <Skeleton className="h-3 w-28" />
+              <Skeleton className="h-7 w-16" />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
   const k = data?.kpis || {};
   const kpiCards = [
-    { label: "Jobs Discovered", value: k.total_jobs_discovered ?? 0 },
-    { label: "Jobs Analysed", value: k.total_jobs_analyzed ?? 0 },
-    { label: "Suitable Jobs (≥65%)", value: k.suitable_jobs ?? 0, accent: "text-teal-500" },
-    { label: "Apps Prepared", value: k.applications_prepared ?? 0 },
-    { label: "Apps Submitted", value: k.applications_submitted ?? 0, accent: "text-emerald-500" },
-    { label: "Pending Approvals", value: k.pending_approvals ?? 0, accent: k.pending_approvals > 0 ? "text-amber-500" : "" },
-    { label: "Failed / Uncertain", value: k.failed_applications ?? 0, accent: k.failed_applications > 0 ? "text-rose-500" : "" },
-    { label: "Avg Match Score", value: `${k.average_match_score ?? 0}%` },
-    { label: "Running Tasks", value: k.running_tasks ?? 0, accent: "text-teal-500" },
-    { label: "Active Workers", value: k.active_workers ?? 0 },
-    { label: "AI Tokens Used", value: (k.ai_tokens_used ?? 0).toLocaleString() },
-    { label: "Est. AI Cost", value: `$${Number(k.estimated_ai_cost_usd ?? 0).toFixed(4)}` },
+    { label: "Jobs Discovered", value: k.total_jobs_discovered ?? 0, href: "/jobs" },
+    { label: "Jobs Analysed", value: k.total_jobs_analyzed ?? 0, href: "/jobs" },
+    { label: "Suitable Jobs (≥65%)", value: k.suitable_jobs ?? 0, accent: "text-teal-500", href: "/jobs" },
+    { label: "Apps Prepared", value: k.applications_prepared ?? 0, href: "/applications" },
+    { label: "Apps Submitted", value: k.applications_submitted ?? 0, accent: "text-emerald-500", href: "/applications" },
+    {
+      label: "Pending Approvals",
+      value: k.pending_approvals ?? 0,
+      accent: k.pending_approvals > 0 ? "text-amber-500" : "",
+      href: "/approvals",
+      highlight: k.pending_approvals > 0,
+      hint: k.pending_approvals > 0 ? "Review & Apply →" : undefined,
+    },
+    { label: "Failed / Uncertain", value: k.failed_applications ?? 0, accent: k.failed_applications > 0 ? "text-rose-500" : "", href: "/applications" },
+    { label: "Avg Match Score", value: `${k.average_match_score ?? 0}%`, href: "/jobs" },
+    { label: "Running Tasks", value: k.running_tasks ?? 0, accent: "text-teal-500", href: "/tasks" },
+    { label: "Active Workers", value: k.active_workers ?? 0, href: "/agents" },
+    { label: "AI Tokens Used", value: (k.ai_tokens_used ?? 0).toLocaleString(), href: "/llm-records" },
+    { label: "Est. AI Cost", value: `$${Number(k.estimated_ai_cost_usd ?? 0).toFixed(4)}`, href: "/llm-records" },
   ];
 
   const scoreChart = data?.score_chart?.length ? data.score_chart : [{ bucket: "No matches yet", count: 0 }];
@@ -74,17 +105,26 @@ export default function OverviewPage() {
         </div>
       </div>
 
-      {/* 12 Mandatory KPI Cards */}
+      {/* 12 Mandatory Clickable KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
         {kpiCards.map((c) => (
-          <Card key={c.label} size="sm">
-            <CardHeader className="pb-1">
-              <CardDescription className="text-xs font-medium">{c.label}</CardDescription>
-            </CardHeader>
-            <CardContent>
-              <div className={`text-2xl font-bold tracking-tight ${c.accent || ""}`}>{c.value}</div>
-            </CardContent>
-          </Card>
+          <Link key={c.label} href={c.href} className="block group">
+            <Card
+              size="sm"
+              className={`h-full transition-all cursor-pointer group-hover:border-teal-500/60 group-hover:shadow-sm ${
+                c.highlight ? "border-amber-500/50 bg-amber-500/5" : ""
+              }`}
+            >
+              <CardHeader className="pb-1 flex flex-row items-center justify-between space-y-0">
+                <CardDescription className="text-xs font-medium">{c.label}</CardDescription>
+                <ArrowRight className="w-3.5 h-3.5 text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity" />
+              </CardHeader>
+              <CardContent className="flex items-end justify-between gap-2">
+                <div className={`text-2xl font-bold tracking-tight ${c.accent || ""}`}>{c.value}</div>
+                {c.hint && <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">{c.hint}</span>}
+              </CardContent>
+            </Card>
+          </Link>
         ))}
       </div>
 
