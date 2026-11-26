@@ -469,24 +469,34 @@ export class BrowserEngine {
             await page.waitForTimeout(450);
 
             // Try clicking exact/partial matching [role="option"] first
-            const options = page.locator('[role="option"]:visible, .select__option:visible, [class*="option"]:visible');
-            const optCount = await options.count().catch(() => 0);
+            const options = page.locator('[role="option"]:visible, .select__option:visible');
+            let optCount = await options.count().catch(() => 0);
+
+            // SELF-LEARNING OPTION DISCOVERY: if typing `value` (e.g. "Yes") filtered options to 0
+            // (because options are phrased like "I am willing to relocate"), clear filter so ALL options appear!
+            if (optCount === 0) {
+              await loc.fill("", { timeout: 1500 }).catch(() => { });
+              await page.waitForTimeout(350);
+              optCount = await options.count().catch(() => 0);
+            }
+
             if (optCount > 0) {
               const lowerVal = value.toLowerCase();
-              let picked = false;
-              for (let i = 0; i < Math.min(optCount, 12); i++) {
-                const o = options.nth(i);
-                const txt = ((await o.textContent().catch(() => "")) || "").trim().toLowerCase();
-                if (txt === lowerVal || txt.startsWith(lowerVal) || txt.includes(lowerVal)) {
-                  await o.click({ timeout: 1500, force: true }).catch(() => { });
-                  picked = true;
-                  break;
-                }
+              const allTexts: string[] = [];
+              for (let i = 0; i < Math.min(optCount, 20); i++) {
+                allTexts.push(((await options.nth(i).textContent().catch(() => "")) || "").trim());
               }
-              if (!picked) {
-                // For Yes/No or autocomplete location lists, click the first visible option
-                await options.first().click({ timeout: 1500, force: true }).catch(() => { });
+              let pickIdx = allTexts.findIndex((t) => t.toLowerCase() === lowerVal);
+              if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().startsWith(lowerVal));
+              if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().includes(lowerVal));
+              if (pickIdx < 0 && lowerVal === "yes") {
+                pickIdx = allTexts.findIndex((t) => /willing to relocate|open to relocat|relocat|yes|agree|confirm|require/i.test(t));
               }
+              if (pickIdx < 0 && lowerVal === "no") {
+                pickIdx = allTexts.findIndex((t) => /\bno\b|not |do not/i.test(t));
+              }
+              if (pickIdx < 0) pickIdx = 0;
+              await options.nth(pickIdx).click({ timeout: 1500, force: true }).catch(() => { });
               await page.waitForTimeout(150);
               return true;
             }
@@ -722,22 +732,17 @@ export class BrowserEngine {
             await cb.click({ force: true, timeout: 1500 }).catch(() => { });
           });
         }
-        // Also click custom Acknowledge/Confirm checkbox wrappers/labels (e.g. Greenhouse Candidate Privacy Policy)
-        const ackTargets = page.locator('label:has-text("Acknowledge"):visible, label:has-text("Confirm"):visible, span:has-text("Acknowledge/Confirm"):visible, label:has-text("Datenschutz"):visible');
-        const ackCnt = await ackTargets.count().catch(() => 0);
-        for (let i = 0; i < Math.min(ackCnt, 4); i++) {
-          const target = ackTargets.nth(i);
-          const alreadyChecked = await target.evaluate((el) => {
-            const forId = el.getAttribute("for");
-            const wrap = el.closest("div, label, fieldset");
-            const inp = (forId ? document.getElementById(forId) : (el.querySelector("input") || wrap?.querySelector('input[type="checkbox"], input[type="radio"]'))) as HTMLInputElement | null;
-            return inp ? inp.checked : false;
-          }).catch(() => false);
-          if (!alreadyChecked) {
-            await target.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
-            await target.click({ force: true, timeout: 1500 }).catch(() => { });
-          }
-        }
+        // Trigger DOM click directly on unchecked required/privacy checkboxes (fires React synthetic onChange cleanly even behind SVG overlays!)
+        await page.evaluate(() => {
+          document.querySelectorAll<HTMLInputElement>('form input[type="checkbox"], input[type="checkbox"]').forEach((cb) => {
+            if (cb.checked) return;
+            const id = cb.id || "";
+            const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || cb.closest("label, div, fieldset")?.textContent || "";
+            const txt = lbl.toLowerCase();
+            if (/newsletter|marketing|promotional/.test(txt) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz/.test(txt)) return;
+            cb.click();
+          });
+        }).catch(() => { });
       };
 
       await checkAuthorizedConsents();
