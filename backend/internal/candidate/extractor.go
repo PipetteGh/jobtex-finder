@@ -221,8 +221,18 @@ func ParseCandidateText(ctx context.Context, router *llm.Router, rawText string,
 		sys := `You are Jobtex-Finder's CV & LinkedIn Intelligence Extractor.
 Extract ONLY factual professional information explicitly present in the provided document.
 NEVER invent employers, dates, skills, certifications, degrees, or achievements.
+CRITICAL ACCURACY RULES:
+- full_name MUST be the person's real name (e.g. "Peter Borngreat-Mensah"), NEVER a street address, city, or phone number.
+- headline MUST be a complete professional title (at least 6 characters), NEVER a 2-letter fragment.
+- education MUST contain only real universities, colleges, schools, or academies with their degree and programme — NEVER standalone years ("2019", "25"), conjunction fragments ("and Artificial Intelligence"), or single letters.
+- certifications MUST contain complete certificate titles (e.g. "AWS Certified Cloud Practitioner"), NEVER standalone parenthetical acronyms like "(ASP)" or "(CES)".
+- experience MUST contain real employers and job titles — NEVER bullet symbols ("❖") or university cohort names.
 Return ONLY valid JSON with keys: full_name, headline, email, telephone, country, city, address, linkedin_url, portfolio_url, github_url, professional_summary, current_role, years_of_experience, skills ([{name,category,proficiency}]), experience ([{employer,job_title,location,start_date,end_date,is_current,description,responsibilities,achievements,technologies}]), education ([{institution,degree,field_of_study,start_date,end_date}]), certifications ([{name,issuer,issue_date,expiry_date}]), languages ([{language,proficiency}]), projects ([]).`
 
+		clipped := rawText
+		if len(clipped) > 14000 {
+			clipped = clipped[:14000]
+		}
 		var llmOut ExtractedProfile
 		_, err := router.CompleteJSON(ctx, llm.ChatRequest{
 			AgentRole:         "cv_extraction",
@@ -230,16 +240,18 @@ Return ONLY valid JSON with keys: full_name, headline, email, telephone, country
 			ContainsPrivateCV: true,
 			CloudDataConsent:  cloudConsent,
 			Messages: []llm.ChatMessage{
-				{Role: "user", Content: security.WrapUntrusted(sourceLabel, rawText)},
+				{Role: "user", Content: security.WrapUntrusted(sourceLabel, clipped)},
 			},
 		}, &llmOut)
 		if err == nil && (llmOut.FullName != "" || len(llmOut.Skills) > 0 || len(llmOut.Experience) > 0) {
 			mergeDeterministicBackfill(&llmOut, deterministic)
+			sanitizeExtractedProfile(&llmOut, rawText)
 			llmOut.MissingFields = detectMissingFields(&llmOut)
 			return &llmOut, nil
 		}
 	}
 
+	sanitizeExtractedProfile(deterministic, rawText)
 	deterministic.MissingFields = detectMissingFields(deterministic)
 	return deterministic, nil
 }
@@ -308,9 +320,16 @@ func deterministicParse(raw string) *ExtractedProfile {
 	if m := reEmail.FindString(raw); m != "" {
 		p.Email = m
 	}
-	rePhone := regexp.MustCompile(`(\+?\d[\d\s\-()]{7,18}\d)`)
+	rePhone := regexp.MustCompile(`(?:\+\s*\d{1,3}[\s\-]?)?(?:\(\+?\d{1,4}\)|\d{1,4})[\s\-]?\d{2,4}[\s\-]?\d{2,4}(?:[\s\-]?\d{2,4})?`)
 	if m := rePhone.FindString(raw); m != "" {
-		p.Telephone = strings.TrimSpace(m)
+		cleaned := strings.TrimSpace(m)
+		if strings.Count(cleaned, "(") != strings.Count(cleaned, ")") {
+			cleaned = strings.ReplaceAll(cleaned, "(", "")
+			cleaned = strings.ReplaceAll(cleaned, ")", "")
+		}
+		if len(regexp.MustCompile(`\d`).FindAllString(cleaned, -1)) >= 9 {
+			p.Telephone = cleaned
+		}
 	}
 	reLI := regexp.MustCompile(`https?://(?:www\.)?linkedin\.com/in/[A-Za-z0-9\-_%]+/?`)
 	if m := reLI.FindString(raw); m != "" {

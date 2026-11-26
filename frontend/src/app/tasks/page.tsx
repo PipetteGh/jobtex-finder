@@ -23,6 +23,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Message, MessageContent } from "@/components/ui/message";
+import { CardGridSkeleton, SmartPreloader } from "@/components/Skeletons";
 import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, formatDateTime, statusColor } from "@/lib/api";
 
@@ -38,6 +39,8 @@ export default function TasksPage() {
   const [steerOpenId, setSteerOpenId] = useState<string | null>(null);
   const [steerNote, setSteerNote] = useState("");
   const [showWizard, setShowWizard] = useState(false);
+  const [tasksLoading, setTasksLoading] = useState(true);
+  const [creatingTask, setCreatingTask] = useState(false);
   const [msg, setMsg] = useState("");
 
   // Wizard fields (Section 16)
@@ -68,6 +71,7 @@ export default function TasksPage() {
     ]);
     setTasks(res.tasks || []);
     setTemplates(tpl.templates || []);
+    setTasksLoading(false);
   };
 
   const inspectTask = async (id: string) => {
@@ -154,6 +158,7 @@ export default function TasksPage() {
   const createTask = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg("");
+    setCreatingTask(true);
     try {
       const splitCSV = (s: string) => s.split(",").map((x) => x.trim()).filter(Boolean);
       const res = await apiFetch<{ id: string }>("/api/tasks", {
@@ -187,6 +192,8 @@ export default function TasksPage() {
     } catch (err: any) {
       setMsg(`Error: ${err.message}`);
       emitToast({ title: "Task Creation Failed", message: err.message, variant: "error" });
+    } finally {
+      setCreatingTask(false);
     }
   };
 
@@ -255,6 +262,7 @@ export default function TasksPage() {
 
   return (
     <div className="space-y-6">
+      <SmartPreloader open={creatingTask} title="Decomposing Goal & Launching Workers…" subtitle="Goal Agent is structuring your search targets via LLM and spawning worker lanes" />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Autonomous Job-Search Tasks</h1>
@@ -400,7 +408,9 @@ export default function TasksPage() {
       {/* Task List & Detail Split */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-3">
-          {tasks.filter((t) => (taskTab === "archived" ? !!t.archived : !t.archived)).length === 0 ? (
+          {tasksLoading ? (
+            <CardGridSkeleton count={3} />
+          ) : tasks.filter((t) => (taskTab === "archived" ? !!t.archived : !t.archived)).length === 0 ? (
             <div className="card p-8 text-center text-sm text-[var(--fg-muted)]">
               No {taskTab} tasks. Click <strong>Create Task</strong> to start autonomous recruitment discovery.
             </div>

@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { ArrowDown, ArrowUp, CheckCircle, Download, FileUp, GripVertical, Linkedin, Plus, RefreshCw, ShieldCheck, Sparkles, Trash2, Unlink } from "lucide-react";
+import { CandidatePageSkeleton, SmartPreloader } from "@/components/Skeletons";
 import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, downloadDocumentURL, formatDateTime, statusColor } from "@/lib/api";
 
@@ -100,57 +101,64 @@ export default function CandidatePage() {
   const [skillsText, setSkillsText] = useState("");
   const [customSections, setCustomSections] = useState<CustomSectionsState>(EMPTY_CUSTOM_SECTIONS);
   const [notice, setNotice] = useState("");
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState("Processing…");
+  const [busySub, setBusySub] = useState("Running AI extraction and validation");
 
   const load = async () => {
-    const res = await apiFetch<{ profile: any }>("/api/candidate").catch(() => null);
-    if (res?.profile) {
-      const p = res.profile;
-      setProfile(p);
-      setFullName(p.full_name || "");
-      setHeadline(p.headline || "");
-      setEmail(p.email || "");
-      setPhone(p.telephone || "");
-      setCountry(p.country || "");
-      setCity(p.city || "");
-      setSummary(p.professional_summary || "");
-      setLiURL(p.linkedin?.profile_url || p.linkedin_url || "");
-      setCloudConsent(Boolean(p.preferences?.cloud_llm_data_consent));
-      setEducation((p.education || []).map((e: any) => ({ ...e })));
-      setExperience((p.experience || []).map((e: any) => ({
-        ...e,
-        responsibilitiesText: Array.isArray(e.responsibilities) ? e.responsibilities.join("\n") : "",
-      })));
-      setCertifications((p.certifications || []).map((c: any) => ({ ...c })));
-      setSkillsText((p.skills || []).map((s: any) => s.name).join(", "));
-      const mapGroup = (g: any): CustomSectionGroupState => ({
-        enabled: Boolean(g?.enabled),
-        items: (g?.items || []).map((it: any) => ({
-          title: it.title || "",
-          role: it.role || "",
-          organization: it.organization || "",
-          location: it.location || "",
-          period: it.period || "",
-          url: it.url || "",
-          highlightsText: Array.isArray(it.highlights) ? it.highlights.join("\n") : "",
-        })),
-      });
-      setCustomSections({
-        projects: mapGroup(p.custom_sections?.projects),
-        leadership: mapGroup(p.custom_sections?.leadership),
-        volunteering: mapGroup(p.custom_sections?.volunteering),
-        publications: mapGroup(p.custom_sections?.publications),
-        awards: mapGroup(p.custom_sections?.awards),
-      });
-      if (Array.isArray(p.custom_sections?.section_order) && p.custom_sections.section_order.length > 0) {
-        const merged = [
-          ...p.custom_sections.section_order.filter((k: string) => DEFAULT_SECTION_ORDER.includes(k)),
-          ...DEFAULT_SECTION_ORDER.filter((k) => !p.custom_sections.section_order.includes(k)),
-        ];
-        setSectionOrder(merged);
-      } else {
-        setSectionOrder(DEFAULT_SECTION_ORDER);
+    try {
+      const res = await apiFetch<{ profile: any }>("/api/candidate").catch(() => null);
+      if (res?.profile) {
+        const p = res.profile;
+        setProfile(p);
+        setFullName(p.full_name || "");
+        setHeadline(p.headline || "");
+        setEmail(p.email || "");
+        setPhone(p.telephone || "");
+        setCountry(p.country || "");
+        setCity(p.city || "");
+        setSummary(p.professional_summary || "");
+        setLiURL(p.linkedin?.profile_url || p.linkedin_url || "");
+        setCloudConsent(Boolean(p.preferences?.cloud_llm_data_consent));
+        setEducation((p.education || []).map((e: any) => ({ ...e })));
+        setExperience((p.experience || []).map((e: any) => ({
+          ...e,
+          responsibilitiesText: Array.isArray(e.responsibilities) ? e.responsibilities.join("\n") : "",
+        })));
+        setCertifications((p.certifications || []).map((c: any) => ({ ...c })));
+        setSkillsText((p.skills || []).map((s: any) => s.name).join(", "));
+        const mapGroup = (g: any): CustomSectionGroupState => ({
+          enabled: Boolean(g?.enabled),
+          items: (g?.items || []).map((it: any) => ({
+            title: it.title || "",
+            role: it.role || "",
+            organization: it.organization || "",
+            location: it.location || "",
+            period: it.period || "",
+            url: it.url || "",
+            highlightsText: Array.isArray(it.highlights) ? it.highlights.join("\n") : "",
+          })),
+        });
+        setCustomSections({
+          projects: mapGroup(p.custom_sections?.projects),
+          leadership: mapGroup(p.custom_sections?.leadership),
+          volunteering: mapGroup(p.custom_sections?.volunteering),
+          publications: mapGroup(p.custom_sections?.publications),
+          awards: mapGroup(p.custom_sections?.awards),
+        });
+        if (Array.isArray(p.custom_sections?.section_order) && p.custom_sections.section_order.length > 0) {
+          const merged = [
+            ...p.custom_sections.section_order.filter((k: string) => DEFAULT_SECTION_ORDER.includes(k)),
+            ...DEFAULT_SECTION_ORDER.filter((k) => !p.custom_sections.section_order.includes(k)),
+          ];
+          setSectionOrder(merged);
+        } else {
+          setSectionOrder(DEFAULT_SECTION_ORDER);
+        }
       }
+    } finally {
+      setLoading(false);
     }
   };
 
@@ -159,16 +167,21 @@ export default function CandidatePage() {
   }, []);
 
   const uploadFile = async (endpoint: string, file: File) => {
+    setBusyLabel(`Analyzing ${file.name}…`);
+    setBusySub("Extracting verified identity, education, experience, certifications & removing duplicates");
     setBusy(true);
     setNotice("");
     try {
       const fd = new FormData();
       fd.append("file", file);
       await apiFetch(endpoint, { method: "POST", body: fd });
-      setNotice(`Processed ${file.name} and updated structured candidate intelligence.`);
+      const msg = `Processed ${file.name} and updated structured candidate intelligence.`;
+      setNotice(msg);
+      emitToast({ title: "Document Processed", message: msg, variant: "success" });
       await load();
     } catch (err: any) {
       setNotice(`Upload error: ${err.message}`);
+      emitToast({ title: "Upload Failed", message: err.message, variant: "error" });
     } finally {
       setBusy(false);
     }
@@ -322,22 +335,29 @@ export default function CandidatePage() {
   };
 
   const generateCV = async (language: string) => {
+    setBusyLabel(`Generating ${language.toUpperCase()} Master CV…`);
+    setBusySub("Rendering ATS-friendly PDF & DOCX using your exact section & item arrangement");
     setBusy(true);
     try {
       await apiFetch("/api/candidate/cv/generate", {
         method: "POST",
         body: JSON.stringify({ role_focus: headline || "Cybersecurity Engineer", language, template: "executive_eu" }),
       });
-      setNotice(`Generated downloadable ${language.toUpperCase()} Master CV (PDF & DOCX) strictly from verified facts.`);
+      const msg = `Generated downloadable ${language.toUpperCase()} Master CV (PDF & DOCX) strictly from verified facts.`;
+      setNotice(msg);
+      emitToast({ title: "Master CV Generated", message: msg, variant: "success" });
       await load();
     } catch (err: any) {
       setNotice(`CV generation error: ${err.message}`);
+      emitToast({ title: "CV Generation Failed", message: err.message, variant: "error" });
     } finally {
       setBusy(false);
     }
   };
 
   const generateCVFromLinkedIn = async (language: string) => {
+    setBusyLabel(`Generating ${language.toUpperCase()} CV from LinkedIn…`);
+    setBusySub("Reconciling LinkedIn intelligence, removing duplicates & validating layout QA");
     setBusy(true);
     setNotice("");
     try {
@@ -353,10 +373,13 @@ export default function CandidatePage() {
       const qaMsg = res.qa_passed
         ? "Passed CV Layout & Alignment QA."
         : `QA note: ${(res.qa_issues || []).join("; ")}`;
-      setNotice(`Generated full professional ${language.toUpperCase()} CV (PDF & DOCX) from LinkedIn profile. ${qaMsg}`);
+      const msg = `Generated full professional ${language.toUpperCase()} CV (PDF & DOCX) from LinkedIn profile. ${qaMsg}`;
+      setNotice(msg);
+      emitToast({ title: "LinkedIn CV Generated", message: msg, variant: "success" });
       await load();
     } catch (err: any) {
       setNotice(`LinkedIn CV generation error: ${err.message}`);
+      emitToast({ title: "LinkedIn CV Error", message: err.message, variant: "error" });
     } finally {
       setBusy(false);
     }
@@ -364,8 +387,13 @@ export default function CandidatePage() {
 
   const pendingConflicts = (profile?.reconciliation_items || []).filter((x: any) => x.approval_status === "pending");
 
+  if (loading) {
+    return <CandidatePageSkeleton />;
+  }
+
   return (
     <div className="space-y-6">
+      <SmartPreloader open={busy} title={busyLabel} subtitle={busySub} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Candidate Profile & LinkedIn Intelligence</h1>
