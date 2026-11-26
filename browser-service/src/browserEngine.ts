@@ -226,8 +226,8 @@ export class BrowserEngine {
         const bodyText = (document.body?.innerText || "").toLowerCase();
         const fullText = (document.body?.textContent || "").toLowerCase();
         const hasCaptcha =
-          Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile']")) ||
-          /verify you are human|captcha|two-factor|2fa|one-time passcode/i.test(bodyText);
+          Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']")) ||
+          /verify you are human|captcha|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter|two-factor|2fa|one-time passcode/i.test(bodyText);
         const requiresAuth =
           /sign in to apply|log in to continue|authwall/i.test(bodyText) &&
           Boolean(document.querySelector('input[type="password"]'));
@@ -283,13 +283,15 @@ export class BrowserEngine {
       await page.goto(req.url, { waitUntil: "domcontentloaded", timeout: 25000 });
 
       // Check CAPTCHA / anti-bot immediately — NEVER bypass!
-      const challengeDetected = await page.evaluate(() => {
-        const txt = (document.body?.innerText || "").toLowerCase();
-        return (
-          Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, iframe[src*='recaptcha']")) ||
-          /verify you are human|captcha|cloudflare turnstile/i.test(txt)
-        );
-      });
+      const detectChallenge = () =>
+        page.evaluate(() => {
+          const txt = (document.body?.innerText || "").toLowerCase();
+          return (
+            Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']")) ||
+            /verify you are human|captcha|cloudflare turnstile|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter/i.test(txt)
+          );
+        });
+      const challengeDetected = await detectChallenge();
       if (challengeDetected) {
         const shot = await this.saveScreenshot(page, "challenge");
         return {
@@ -310,7 +312,7 @@ export class BrowserEngine {
       const checkHasAppForm = async () =>
         page.evaluate(() => {
           const appInputs = document.querySelectorAll(
-            'input[name*="first" i], input[name*="last" i], input[name="full_name"], input[type="file"], #next-step-btn, #submit-application-btn'
+            'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name="full_name"], input[type="file"], #next-step-btn, #submit-application-btn'
           );
           return appInputs.length > 0;
         });
@@ -340,6 +342,20 @@ export class BrowserEngine {
             await validateBrowserURL(externalApplyURL);
             await page.goto(externalApplyURL, { waitUntil: "domcontentloaded", timeout: 25000 });
             await page.waitForTimeout(800);
+            if (await detectChallenge()) {
+              const shot = await this.saveScreenshot(page, "challenge");
+              return {
+                ok: true,
+                submitted: false,
+                confirmed: false,
+                challenge_detected: true,
+                screenshot_path: shot,
+                filled_fields: [],
+                missing_fields: [],
+                validation_errors: [],
+                steps_completed: 0,
+              };
+            }
             hasAppForm = await checkHasAppForm();
           } catch { }
         }
