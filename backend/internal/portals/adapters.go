@@ -768,6 +768,8 @@ func (a *ashbyAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]Disco
 }
 func (a *ashbyAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	boards := []struct{ slug, name, defCountry string }{
+		{"mollie", "Mollie", "Netherlands"},
+		{"kindred", "Kindred Group", "Malta"},
 		{"pleo", "Pleo", "Denmark"},
 		{"lunar", "Lunar", "Denmark"},
 		{"corti", "Corti", "Denmark"},
@@ -861,9 +863,13 @@ func (a *greenhouseAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]
 }
 func (a *greenhouseAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	boards := []struct{ slug, name string }{
+		{"adyen", "Adyen"},
+		{"proton", "Proton"},
+		{"betsson", "Betsson Group"},
+		{"soft2bet", "Soft2Bet"},
+		{"trustpilot", "Trustpilot"},
 		{"cloudflare", "Cloudflare"},
 		{"datadog", "Datadog"},
-		{"trustpilot", "Trustpilot"},
 		{"gitlab", "GitLab"},
 		{"snyk", "Snyk"},
 		{"elastic", "Elastic"},

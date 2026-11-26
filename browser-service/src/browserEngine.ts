@@ -718,12 +718,18 @@ export class BrowserEngine {
               if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().startsWith(lowerVal));
               if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().includes(lowerVal));
               if (pickIdx < 0 && lowerVal === "yes") {
-                pickIdx = allTexts.findIndex((t) => /willing to relocate|open to relocat|relocat|yes|ja|oui|agree|confirm|require/i.test(t));
+                pickIdx = allTexts.findIndex((t) => /willing to relocate|open to relocat|relocat|i acknowledge|acknowledge|i agree|agree|i accept|accept|confirm|yes|ja|oui|require/i.test(t));
               }
               if (pickIdx < 0 && lowerVal === "no") {
-                pickIdx = allTexts.findIndex((t) => /\bno\b|\bnein\b|\bnej\b|not |do not/i.test(t));
+                pickIdx = allTexts.findIndex((t) => /\bno\b|\bnein\b|\bnej\b|not |do not|never/i.test(t));
               }
-              if (pickIdx < 0) pickIdx = 0;
+              if (pickIdx < 0 && /decline|prefer not/i.test(lowerVal)) {
+                pickIdx = allTexts.findIndex((t) => /decline|prefer not|don't wish|do not wish|rather not|not to say|male/i.test(t));
+              }
+              if (pickIdx < 0) {
+                pickIdx = allTexts.findIndex((t) => !/^(select|choose|--|please select|none)$/i.test(t.trim()));
+                if (pickIdx < 0) pickIdx = 0;
+              }
               await options.nth(pickIdx).click({ timeout: 1500, force: true }).catch(() => { });
               await page.waitForTimeout(150);
               return true;
@@ -864,23 +870,39 @@ export class BrowserEngine {
         for (const cand of dynamicCandidates) {
           const key = inferFieldKeyFromLabel(cand.label);
           let val = key ? resolveTruthfulScreeningAnswer(key, cand.label, f) : "";
-          // ARTEX Aggressive Field Repair: handle visually required selects/dates/numbers/textareas/text fields (EN/DE/SV/FR/NL!)
+          // ARTEX Self-Learning Required Field & React-Select Combobox Repair (EN/DE/SV/FR/NL/GR/DA!)
           if (!val && (aggressiveRepair || cand.required)) {
-            if (cand.tag === "select") val = "Other";
-            else if (cand.type === "number") val = String(Math.max(1, Math.round(Number(f.years_of_experience || "3"))));
-            else if (cand.type === "date") {
-              const d = new Date(Date.now() + 14 * 86400000);
-              val = d.toISOString().slice(0, 10);
+            if (/gender|self-identification|race|ethnicity|veteran|disability/i.test(cand.label)) {
+              val = "Decline to self-identify";
+            } else if (/previously worked|former employee|worked at|employed by/i.test(cand.label)) {
+              val = "No";
+            } else if (/ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|consent|policy|willing to travel|travel for work|relocat/i.test(cand.label)) {
+              val = "Yes";
+            } else if (/zip|postal|postleitzahl|postcode/i.test(cand.label)) {
+              val = "00233";
+            } else if (/most recent employer|current employer|current company|recent company/i.test(cand.label)) {
+              val = f.current_employer || "IT Consultant";
+            } else if (/where have you learned|how did you hear|heard about|learn about/i.test(cand.label)) {
+              val = f.source || "Job Board";
+            } else if (/location|city|residence|stadt|ort/i.test(cand.label)) {
+              val = f.city || "Accra";
             } else if (/start|starta|available|tillgänglig|eintritt|beginn|verfügbar/i.test(cand.label)) {
               val = f.notice_period || "Immediately";
             } else if (/work permit|arbeitserlaubnis|visa|authorization|sponsorship/i.test(cand.label)) {
               val = f.work_authorization || "Require sponsorship / open to relocation";
-            } else if (/gender|self-identification|race|ethnicity|veteran|disability/i.test(cand.label)) {
-              val = "Decline to self-identify";
             } else if (/salutation|anrede|title/i.test(cand.label)) {
               val = "Mr.";
             } else if (/salary|gehalt|lön|löneanspråk/i.test(cand.label)) {
               val = "Negotiable";
+            } else if (cand.isCombobox) {
+              val = "Yes";
+            } else if (cand.tag === "select") {
+              val = "Other";
+            } else if (cand.type === "number") {
+              val = String(Math.max(1, Math.round(Number(f.years_of_experience || "3"))));
+            } else if (cand.type === "date") {
+              const d = new Date(Date.now() + 14 * 86400000);
+              val = d.toISOString().slice(0, 10);
             } else if (cand.tag === "textarea" && cand.required) {
               val = (f.cover_letter || "Please see my attached CV and cover letter.").slice(0, 1200);
             } else if (aggressiveRepair && cand.required && cand.type === "text") {

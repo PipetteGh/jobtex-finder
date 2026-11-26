@@ -365,15 +365,16 @@ func (s *Server) handleWebSearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Limit         int  `json:"limit"`
-		IncludeFailed *bool `json:"include_failed"`
+		Limit               int   `json:"limit"`
+		IncludeFailed       *bool `json:"include_failed"`
+		IncludeAllUnsubmitted bool `json:"include_all_unsubmitted"`
 	}
 	_ = decodeJSON(r, &body)
 	if body.Limit <= 0 {
 		body.Limit = 100
 	}
-	if body.Limit > 650 {
-		body.Limit = 650
+	if body.Limit > 800 {
+		body.Limit = 800
 	}
 	incFailed := true
 	if body.IncludeFailed != nil {
@@ -384,7 +385,9 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 	_, _ = s.Skills.InvokeSkill(r.Context(), "uncertain-submission-recovery", "browser_automation", nil, nil, "batch-retry")
 
 	statusFilter := `status IN ('submission_uncertain','failed')`
-	if !incFailed {
+	if body.IncludeAllUnsubmitted {
+		statusFilter = `status IN ('submission_uncertain','failed','ready_for_review','pending_approval')`
+	} else if !incFailed {
 		statusFilter = `status='submission_uncertain'`
 	}
 	rows, err := s.Store.Pool.Query(r.Context(), fmt.Sprintf(`
