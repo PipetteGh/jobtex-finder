@@ -105,13 +105,14 @@ func (c *Client) AnalyzeForm(ctx context.Context, sessionID *string, appID, task
 
 // ApplyRequest sends verified candidate fields and generated CV/Cover Letter file paths to Playwright.
 type ApplyRequest struct {
-	URL            string            `json:"url"`
-	SessionID      string            `json:"session_id,omitempty"`
-	Fields         map[string]string `json:"fields"`
-	CVFilePath     string            `json:"cv_file_path,omitempty"`
-	CoverLetterPath string           `json:"cover_letter_path,omitempty"`
-	Submit         bool              `json:"submit"` // false = fill & review only; true = submit authorized application
-	ConfirmLegal   bool              `json:"confirm_legal"`
+	URL             string            `json:"url"`
+	SessionID       string            `json:"session_id,omitempty"`
+	Fields          map[string]string `json:"fields"`
+	CVFilePath      string            `json:"cv_file_path,omitempty"`
+	CoverLetterPath string            `json:"cover_letter_path,omitempty"`
+	Submit          bool              `json:"submit"` // false = fill & review only; true = submit authorized application
+	ConfirmLegal    bool              `json:"confirm_legal"`
+	Strategy        string            `json:"strategy,omitempty"` // direct, deep_hunt, field_repair
 }
 
 // ApplyResponse captures real Playwright form completion, submission evidence, confirmation reference, and screenshots.
@@ -125,6 +126,9 @@ type ApplyResponse struct {
 	ReferenceNumber      string   `json:"reference_number"`
 	ConfirmationText     string   `json:"confirmation_text"`
 	ScreenshotPath       string   `json:"screenshot_path"`
+	FinalURL             string   `json:"final_url"`
+	MailtoAddress        string   `json:"mailto_address"`
+	StrategyUsed         string   `json:"strategy_used"`
 	FilledFields         []string `json:"filled_fields"`
 	MissingFields        []string `json:"missing_fields"`
 	ValidationErrors     []string `json:"validation_errors"`

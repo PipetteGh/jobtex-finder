@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Browser, BrowserContext, chromium, Page } from "playwright-core";
+import { Browser, BrowserContext, chromium, Frame, Page } from "playwright-core";
 import { validateBrowserURL } from "./egressGuard.js";
 import { inferFieldKeyFromLabel, LearnedFormSkill, resolveTruthfulScreeningAnswer } from "./learnedFormSkill.js";
 
@@ -345,25 +345,80 @@ export class BrowserEngine {
     cover_letter_path?: string;
     submit: boolean;
     confirm_legal: boolean;
+    strategy?: "direct" | "deep_hunt" | "field_repair";
   }) {
     await validateBrowserURL(req.url);
-    const { page, cleanup } = await this.newPage(req.session_id);
+    const strategy = req.strategy || "direct";
+    const { page: initialPage, cleanup } = await this.newPage(req.session_id);
+    let page: Page = initialPage;
+    let activeFrame: Page | Frame = initialPage;
     let keepAliveForOtp = false;
+    let xhrSubmitConfirmed = false;
+    let xhrSubmitUrl = "";
+
+    const attachPageListeners = (p: Page) => {
+      p.on("response", (res) => {
+        try {
+          const method = res.request().method();
+          const st = res.status();
+          const u = res.url().toLowerCase();
+          if (method === "POST" && st >= 200 && st < 300 && /(apply|application|candidate|submit|bewerbung|ansokan|candidat|sollicit)/i.test(u) && !/(analytics|track|metric|telemetry|pixel|collect|gtag|segment|sentry|log)/i.test(u)) {
+            xhrSubmitConfirmed = true;
+            xhrSubmitUrl = res.url();
+          }
+        } catch { }
+      });
+    };
+
     try {
       await this.attachEgressFilter(page);
-      await page.goto(req.url, { waitUntil: "domcontentloaded", timeout: 25000 });
+      attachPageListeners(page);
+      await page.goto(req.url, { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => { });
+      await page.waitForLoadState("networkidle", { timeout: 3500 }).catch(() => { });
 
-      // Check CAPTCHA / anti-bot immediately — NEVER bypass!
-      const detectChallenge = () =>
-        page.evaluate(() => {
-          const txt = (document.body?.innerText || "").toLowerCase();
-          return (
-            Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']")) ||
-            /verify you are human|captcha|cloudflare turnstile|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter/i.test(txt)
-          );
-        });
-      const challengeDetected = await detectChallenge();
-      if (challengeDetected) {
+      const safeEval = async <T>(target: Page | Frame, fn: () => T, fallback: T): Promise<T> => {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            return await target.evaluate(fn);
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            if (/execution context was destroyed|navigating/i.test(msg)) {
+              await page.waitForLoadState("domcontentloaded", { timeout: 6000 }).catch(() => { });
+              await page.waitForTimeout(500);
+              continue;
+            }
+            return fallback;
+          }
+        }
+        return fallback;
+      };
+
+      // Check CAPTCHA / anti-bot across main page & frames — NEVER bypass!
+      const detectChallenge = async (): Promise<boolean> => {
+        const checkTarget = async (t: Page | Frame) =>
+          safeEval(t, () => {
+            const txt = (document.body?.innerText || "").toLowerCase();
+            return (
+              Boolean(document.querySelector(".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']")) ||
+              /verify you are human|captcha|cloudflare turnstile|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter/i.test(txt)
+            );
+          }, false);
+        if (await checkTarget(page)) return true;
+        if (activeFrame !== page && (await checkTarget(activeFrame))) return true;
+        return false;
+      };
+
+      const dismissCookieBanner = async (t: Page | Frame) => {
+        await safeEval(t, () => {
+          const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|ok, got it|i agree)$/i;
+          for (const b of Array.from(document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]')) as HTMLElement[]) {
+            const txt = (b.textContent || (b as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
+            if (txt && reConsent.test(txt)) { try { b.click(); } catch { } break; }
+          }
+        }, undefined);
+      };
+
+      if (await detectChallenge()) {
         const shot = await this.saveScreenshot(page, "challenge");
         return {
           ok: true,
@@ -371,35 +426,57 @@ export class BrowserEngine {
           confirmed: false,
           challenge_detected: true,
           screenshot_path: shot,
-          filled_fields: [],
-          missing_fields: [],
-          validation_errors: [],
+          final_url: page.url(),
+          strategy_used: strategy,
+          filled_fields: [] as string[],
+          missing_fields: [] as string[],
+          validation_errors: [] as string[],
           steps_completed: 0,
         };
       }
 
-      // Low-noise pre-flight: check if page actually has an application form; if not, follow up to 2 ATS Apply link/button hops
-      // (e.g. Remote OK -> ATS, SmartRecruiters "I'm interested", Lever /apply, Greenhouse "Apply for this job", Stellenanzeigen "Jetzt bewerben")
-      await page.waitForTimeout(450 + Math.floor(Math.random() * 450));
-      const checkHasAppForm = async () =>
-        page.evaluate(() => {
-          const appInputs = document.querySelectorAll(
-            'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name="full_name"], input[name="name"], input[type="file"], #next-step-btn, #submit-application-btn'
-          );
-          return appInputs.length > 0;
-        });
+      // Multilingual European form detector across BOTH main page AND embedded ATS iframes!
+      const findFormFrame = async (): Promise<Page | Frame | null> => {
+        const frameHasForm = async (f: Page | Frame): Promise<boolean> =>
+          safeEval(f, () => {
+            const strong = document.querySelectorAll(
+              'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name*="fornamn" i], input[name*="efternamn" i], input[name*="namn" i], input[name*="prenom" i], input[name*="voornaam" i], input[name*="achternaam" i], input[name*="imie" i], input[name*="jmeno" i], input[name="full_name"], input[name="name"], input[id*="first_name" i], input[id*="vorname" i], input[type="file"], #next-step-btn, #submit-application-btn'
+            );
+            if (strong.length > 0) return true;
+            // Secondary check: any non-newsletter/non-login form with an email input + another visible input/textarea + submit button
+            const forms = Array.from(document.querySelectorAll("form"));
+            for (const form of forms) {
+              const act = (form.getAttribute("action") || "").toLowerCase();
+              if (/newsletter|subscribe|alert|login|signin|sign-in|search|cookie/.test(act)) continue;
+              if (form.querySelector('input[type="password"]')) continue;
+              const email = form.querySelector('input[type="email"], input[name*="email" i], input[name*="e-mail" i], input[name*="epost" i]');
+              const others = form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]), textarea, select');
+              if (email && others.length >= 2) return true;
+            }
+            return false;
+          }, false);
 
-      let hasAppForm = await checkHasAppForm();
-      for (let hop = 0; hop < 3 && !hasAppForm; hop++) {
-        // Dismiss EU cookie banner if blocking Apply triggers
-        await page.evaluate(() => {
-          const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|tout accepter|accepter|godta|godkänn|acceptera|αποδοχή|souhlasím|súhlasím|akceptuj|sutinku|hyväksy|akkoord)$/i;
-          for (const b of Array.from(document.querySelectorAll('button, [role="button"]')) as HTMLElement[]) {
-            const t = (b.textContent || "").replace(/\s+/g, " ").trim();
-            if (t && reConsent.test(t)) { try { b.click(); } catch { } break; }
-          }
-        }).catch(() => { });
+        if (await frameHasForm(page)) return page;
+        for (const fr of page.frames()) {
+          if (fr === page.mainFrame()) continue;
+          const fu = fr.url().toLowerCase();
+          if (!fu || fu === "about:blank" || /recaptcha|hcaptcha|turnstile|friendlycaptcha|doubleclick|googletagmanager|facebook|twitter|cookiebot|onetrust/.test(fu)) continue;
+          if (await frameHasForm(fr)) return fr;
+        }
+        return null;
+      };
+
+      await page.waitForTimeout(450 + Math.floor(Math.random() * 400));
+      await dismissCookieBanner(page);
+
+      let foundFrame = await findFormFrame();
+      const maxHops = strategy === "deep_hunt" ? 5 : 3;
+      const visitedUrls = new Set<string>([page.url()]);
+
+      for (let hop = 0; hop < maxHops && !foundFrame; hop++) {
+        await dismissCookieBanner(page);
         const curHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
+
         // Fast-path for Lever job description URLs -> /apply
         if (curHost.includes("lever.co") && !page.url().includes("/apply")) {
           const leverApply = page.url().replace(/\/?$/, "/apply");
@@ -411,61 +488,119 @@ export class BrowserEngine {
             if (await detectChallenge()) {
               const shot = await this.saveScreenshot(page, "challenge");
               this.learnedSkill.recordOutcome(curHost, false, ["CAPTCHA/challenge after /apply"]);
-              return { ok: true, submitted: false, confirmed: false, challenge_detected: true, screenshot_path: shot, filled_fields: [], missing_fields: [], validation_errors: [], steps_completed: 0 };
+              return { ok: true, submitted: false, confirmed: false, challenge_detected: true, screenshot_path: shot, final_url: page.url(), strategy_used: strategy, filled_fields: [] as string[], missing_fields: [] as string[], validation_errors: [] as string[], steps_completed: 0 };
             }
-            hasAppForm = await checkHasAppForm();
+            foundFrame = await findFormFrame();
             continue;
           } catch { }
         }
 
-        const applyTrigger = await page.evaluate(() => {
+        const isDeep = strategy === "deep_hunt" || hop >= 1;
+        const applyTrigger = await safeEval(page, () => {
           const curH = window.location.hostname;
-          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|direkt bewerben|zur bewerbung|online bewerben|company portal|apply for this|apply for job|apply now|apply on|easy apply|postuler|candidater|solliciteren|ansök|sök jobbet|søk på stillingen|søg stillingen|αίτηση|υποβολή αίτησης|odpovědět|reagovať|poslať životopis|aplikuj|kandidatuoti|siųsti cv|hae työpaikkaa|hae paikkaa|^apply$|^bewerben$/i;
-          const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq|login|sign in|register/i;
+          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|direkt bewerben|jetzt online bewerben|zur bewerbung|weiter zur bewerbung|online bewerben|zur unternehmenswebsite|zum stellenangebot|zum angebot|company portal|company website|apply on company|apply externally|external apply|go to job|continue to apply|apply for this|apply for job|apply now|apply on|easy apply|postuler|candidater|solliciteren|ansök|till ansökan|ansök här|gå till ansökan|sök jobbet|søk på stillingen|søg stillingen|αίτηση|υποβολή αίτησης|odpovědět|reagovať|poslať životopis|aplikuj|kandidatuoti|siųsti cv|hae työpaikkaa|hae paikkaa|^apply$|^bewerben$/i;
+          const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq|login|sign in|register|jobalert|job-alert|newsletter|impressum|datenschutz/i;
+          const reAtsHost = /(greenhouse|lever|smartrecruiters|softgarden|personio|teamtailor|reachmee|visma|zerolime|ponty|ashby|workable|recruitee|breezy|myworkdayjobs|icims|taleo|successfactors|bamboohr|jobvite|varbi|contactrh|aplitrak|careers\.|jobs\.)/i;
+
           const anchors = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
+          // Priority 1: Direct external ATS link or explicit Apply link
           for (const a of anchors) {
-            const txt = (a.textContent || "").replace(/\s+/g, " ").trim();
+            const txt = (a.textContent || a.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
             const href = a.href || "";
             if (!href.startsWith("http") || reExclude.test(txt) || reExclude.test(href)) continue;
-            if (reApply.test(txt) || a.matches('[data-test="apply-button"], a.postings-btn, a[href*="/apply"], a[href*="/applications/new"]')) {
+            if (reApply.test(txt) || a.matches('[data-test="apply-button"], [data-testid*="apply" i], a.postings-btn, a[href*="/apply"], a[href*="/applications/new"], a[class*="apply" i]')) {
               try {
-                if (new URL(href).hostname !== curH || /bewerb|apply|interested|oneclick|applications\/new|candidat|ansok|sollicit/i.test(href) || reApply.test(txt)) {
-                  return { kind: "link", href, text: txt || "apply-link" };
+                const h = new URL(href).hostname;
+                if (h !== curH || /bewerb|apply|interested|oneclick|applications\/new|candidat|ansok|sollicit|redirect|outbound|go\?/i.test(href) || reApply.test(txt)) {
+                  return { kind: "link", href, text: txt || "apply-link", newTab: a.target === "_blank" };
                 }
               } catch { }
             }
           }
-          const buttons = Array.from(document.querySelectorAll('button, [role="button"]')) as HTMLElement[];
+          // Priority 2: Any anchor pointing directly to a known external ATS host
+          for (const a of anchors) {
+            const href = a.href || "";
+            if (!href.startsWith("http") || reExclude.test(href)) continue;
+            try {
+              const h = new URL(href).hostname;
+              if (h !== curH && reAtsHost.test(h)) {
+                return { kind: "link", href, text: (a.textContent || "external-ats").trim().slice(0, 40), newTab: a.target === "_blank" };
+              }
+            } catch { }
+          }
+          // Priority 3: Buttons triggering JS navigation / modal / popup
+          const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="button"]')) as HTMLElement[];
           for (const b of buttons) {
-            const txt = (b.textContent || "").replace(/\s+/g, " ").trim();
-            if (reApply.test(txt) || b.matches('[data-test="apply-button"], #apply_button')) {
-              return { kind: "button", href: "", text: txt };
+            const txt = (b.textContent || (b as HTMLInputElement).value || b.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+            if (reExclude.test(txt)) continue;
+            if (reApply.test(txt) || b.matches('[data-test="apply-button"], [data-testid*="apply" i], #apply_button, [class*="apply-btn" i], [class*="applyButton" i]')) {
+              const dataUrl = b.getAttribute("data-href") || b.getAttribute("data-url") || "";
+              if (dataUrl && dataUrl.startsWith("http")) {
+                return { kind: "link", href: dataUrl, text: txt || "data-url-apply", newTab: false };
+              }
+              return { kind: "button", href: "", text: txt, newTab: false };
             }
           }
           return null;
-        }).catch(() => null);
+        }, null);
 
-        if (!applyTrigger) break;
+        if (!applyTrigger) {
+          // Deep hunt fallback: check if an embedded iframe URL itself is an external ATS link we can navigate to directly
+          if (isDeep) {
+            const iframeSrc = page.frames()
+              .map((f) => f.url())
+              .find((u) => u && u.startsWith("http") && u !== page.url() && /(apply|job|career|greenhouse|lever|softgarden|personio|reachmee|teamtailor|visma|workable|smartrecruiters|recruitee|ashby)/i.test(u) && !visitedUrls.has(u));
+            if (iframeSrc) {
+              try {
+                await validateBrowserURL(iframeSrc);
+                visitedUrls.add(iframeSrc);
+                await page.goto(iframeSrc, { waitUntil: "domcontentloaded", timeout: 25000 });
+                await page.waitForTimeout(900);
+                foundFrame = await findFormFrame();
+                continue;
+              } catch { }
+            }
+          }
+          break;
+        }
 
-        if (applyTrigger.kind === "link" && applyTrigger.href) {
+        if (applyTrigger.kind === "link" && applyTrigger.href && !visitedUrls.has(applyTrigger.href)) {
           try {
             await validateBrowserURL(applyTrigger.href);
-            await page.goto(applyTrigger.href, { waitUntil: "domcontentloaded", timeout: 25000 });
+            visitedUrls.add(applyTrigger.href);
+            await page.goto(applyTrigger.href, { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => { });
+            await page.waitForLoadState("networkidle", { timeout: 3500 }).catch(() => { });
             this.learnedSkill.recordApplyTrigger(curHost, applyTrigger.text);
             await page.waitForTimeout(900);
           } catch { break; }
         } else if (applyTrigger.kind === "button" && applyTrigger.text) {
           try {
-            const btn = page.locator(`button:has-text("${applyTrigger.text.replace(/"/g, '\\"')}"), [data-test="apply-button"], #apply_button`).first();
-            if ((await btn.count()) > 0 && (await btn.isVisible())) {
+            const btn = page.locator(`button:has-text("${applyTrigger.text.replace(/"/g, '\\"')}"), [role="button"]:has-text("${applyTrigger.text.replace(/"/g, '\\"')}"), [data-test="apply-button"], #apply_button`).first();
+            if ((await btn.count()) > 0 && (await btn.isVisible().catch(() => false))) {
+              // Capture target="_blank" / window.open popup tabs opened by European job boards!
+              const ctxObj = page.context();
+              const popupPromise = ctxObj.waitForEvent("page", { timeout: 6000 }).catch(() => null);
               await Promise.all([
-                page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => { }),
-                btn.click({ timeout: 4000 }).catch(() => { }),
+                page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 8000 }).catch(() => { }),
+                btn.click({ timeout: 4000, force: true }).catch(() => { }),
               ]);
+              const popup = await popupPromise;
+              if (popup) {
+                await popup.waitForLoadState("domcontentloaded", { timeout: 15000 }).catch(() => { });
+                try {
+                  await validateBrowserURL(popup.url());
+                  await this.attachEgressFilter(popup);
+                  attachPageListeners(popup);
+                  page = popup;
+                  visitedUrls.add(page.url());
+                } catch { }
+              }
               this.learnedSkill.recordApplyTrigger(curHost, applyTrigger.text);
-              await page.waitForTimeout(900);
+              await page.waitForTimeout(1000);
             } else { break; }
           } catch { break; }
+        } else {
+          break;
         }
 
         if (await detectChallenge()) {
@@ -478,16 +613,26 @@ export class BrowserEngine {
             confirmed: false,
             challenge_detected: true,
             screenshot_path: shot,
+            final_url: page.url(),
+            strategy_used: strategy,
             filled_fields: [],
             missing_fields: [],
             validation_errors: [],
             steps_completed: 0,
           };
         }
-        hasAppForm = await checkHasAppForm();
+        foundFrame = await findFormFrame();
       }
 
-      if (!hasAppForm) {
+      if (!foundFrame) {
+        // Check if employer accepts email applications (mailto:) so ARTEX planner can pivot cleanly!
+        const mailtoAddr = await safeEval(page, () => {
+          const a = document.querySelector('a[href^="mailto:"]') as HTMLAnchorElement | null;
+          if (a?.href) return a.href.replace(/^mailto:/i, "").split("?")[0].trim();
+          const txt = document.body?.innerText || "";
+          const m = txt.match(/\b(jobs|careers|career|hr|recruiting|recruitment|bewerbung|karriere|talent|apply|info)@[a-z0-9.-]+\.[a-z]{2,}\b/i);
+          return m ? m[0] : "";
+        }, "");
         const shot = await this.saveScreenshot(page, "no_app_form");
         return {
           ok: false,
@@ -496,20 +641,25 @@ export class BrowserEngine {
           reference_number: "",
           confirmation_text: "",
           screenshot_path: shot,
-          filled_fields: [],
-          missing_fields: [],
-          validation_errors: ["No application form detected on page or external redirect target; skipped cleanly to avoid noise."],
+          final_url: page.url(),
+          mailto_address: mailtoAddr,
+          strategy_used: strategy,
+          filled_fields: [] as string[],
+          missing_fields: [] as string[],
+          validation_errors: [mailtoAddr ? `No web form; email application address detected: ${mailtoAddr}` : "No application form detected on page or external redirect target; skipped cleanly to avoid noise."],
           challenge_detected: false,
           legal_consent_required: false,
           steps_completed: 0,
-          error: "No application form detected on page",
+          error: mailtoAddr ? `Email-only application detected (${mailtoAddr})` : "No application form detected on page",
         };
       }
 
+      activeFrame = foundFrame;
+      await dismissCookieBanner(activeFrame);
       const filledFields: string[] = [];
 
       // Universal smart control filler: supports native <select>, React-Select / ARIA comboboxes, and text inputs!
-      const fillSmartControl = async (loc: ReturnType<Page["locator"]>, value: string): Promise<boolean> => {
+      const fillSmartControl = async (loc: ReturnType<Frame["locator"]>, value: string): Promise<boolean> => {
         if (!value || !value.trim()) return false;
         const info = await loc.evaluate((el) => ({
           tag: el.tagName.toLowerCase(),
@@ -538,18 +688,14 @@ export class BrowserEngine {
             await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
             await loc.click({ timeout: 2000, force: true });
             await page.waitForTimeout(180);
-            // Type search text to filter dropdown options
             await loc.fill(value, { timeout: 2000 }).catch(async () => {
               await page.keyboard.type(value, { delay: 20 }).catch(() => { });
             });
             await page.waitForTimeout(450);
 
-            // Try clicking exact/partial matching [role="option"] first
-            const options = page.locator('[role="option"]:visible, .select__option:visible');
+            const options = activeFrame.locator('[role="option"]:visible, .select__option:visible');
             let optCount = await options.count().catch(() => 0);
 
-            // SELF-LEARNING OPTION DISCOVERY: if typing `value` (e.g. "Yes") filtered options to 0
-            // (because options are phrased like "I am willing to relocate"), clear filter so ALL options appear!
             if (optCount === 0) {
               await loc.fill("", { timeout: 1500 }).catch(() => { });
               await page.waitForTimeout(350);
@@ -566,17 +712,16 @@ export class BrowserEngine {
               if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().startsWith(lowerVal));
               if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().includes(lowerVal));
               if (pickIdx < 0 && lowerVal === "yes") {
-                pickIdx = allTexts.findIndex((t) => /willing to relocate|open to relocat|relocat|yes|agree|confirm|require/i.test(t));
+                pickIdx = allTexts.findIndex((t) => /willing to relocate|open to relocat|relocat|yes|ja|oui|agree|confirm|require/i.test(t));
               }
               if (pickIdx < 0 && lowerVal === "no") {
-                pickIdx = allTexts.findIndex((t) => /\bno\b|not |do not/i.test(t));
+                pickIdx = allTexts.findIndex((t) => /\bno\b|\bnein\b|\bnej\b|not |do not/i.test(t));
               }
               if (pickIdx < 0) pickIdx = 0;
               await options.nth(pickIdx).click({ timeout: 1500, force: true }).catch(() => { });
               await page.waitForTimeout(150);
               return true;
             }
-            // Fallback: ArrowDown + Enter commits React-Select highlighted option
             await page.keyboard.press("ArrowDown").catch(() => { });
             await page.waitForTimeout(100);
             await page.keyboard.press("Enter").catch(() => { });
@@ -588,14 +733,17 @@ export class BrowserEngine {
         }
 
         await loc.fill(value, { timeout: 2500 }).catch(() => { });
+        await loc.dispatchEvent("input").catch(() => { });
+        await loc.dispatchEvent("change").catch(() => { });
+        await loc.dispatchEvent("blur").catch(() => { });
         return true;
       };
 
       const tryFill = async (selectors: string[], value: string | undefined, label: string) => {
         if (!value || !value.trim()) return;
         for (const sel of selectors) {
-          const loc = page.locator(sel).first();
-          if ((await loc.count()) > 0 && (await loc.isVisible())) {
+          const loc = activeFrame.locator(sel).first();
+          if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
             const ok = await fillSmartControl(loc, value);
             if (ok) {
               filledFields.push(label);
@@ -605,16 +753,16 @@ export class BrowserEngine {
         }
       };
 
-      const formHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
+      const formHost = (() => { try { return new URL(activeFrame.url() || page.url()).hostname; } catch { return ""; } })();
       const f: Record<string, string> = { ...(req.fields || {}), source: (req.fields || {}).source || "Job Board" };
 
-      const fillCurrentStep = async () => {
-        // 1. Apply any previously self-learned selectors for this domain FIRST (self-correcting against latest classifier!)
+      const fillCurrentStep = async (aggressiveRepair = false) => {
+        // 1. Apply any previously self-learned selectors for this domain FIRST
         const learnedDomain = this.learnedSkill.getDomain(formHost);
         if (learnedDomain && learnedDomain.field_rules.length > 0) {
           for (const rule of learnedDomain.field_rules) {
             const verifiedKey = inferFieldKeyFromLabel(rule.label_sample) || rule.field_key;
-            if (verifiedKey !== rule.field_key) continue; // self-correct stale rule
+            if (verifiedKey !== rule.field_key) continue;
             const val = resolveTruthfulScreeningAnswer(verifiedKey, rule.label_sample, f);
             if (val && val.trim() && !filledFields.includes(verifiedKey)) {
               await tryFill([rule.selector], val, verifiedKey);
@@ -622,14 +770,14 @@ export class BrowserEngine {
           }
         }
 
-        // 2. Standard multilingual EN/DE selectors
-        await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]', 'input[id*="vorname" i]', 'input[placeholder*="vorname" i]'], f.first_name, "first_name");
-        await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]', 'input[id*="nachname" i]', 'input[placeholder*="nachname" i]'], f.last_name, "last_name");
-        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[placeholder*="ihr name" i]'], f.full_name, "full_name");
-        await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[placeholder*="e-mail" i]'], f.email, "email");
-        await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
+        // 2. Standard multilingual European selectors (EN/DE/SV/NO/DA/FR/NL/PL/CS/SK)
+        await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]', 'input[id*="vorname" i]', 'input[name*="fornamn" i]', 'input[name*="prenom" i]', 'input[name*="voornaam" i]', 'input[name*="imie" i]', 'input[name*="jmeno" i]', 'input[placeholder*="vorname" i]', 'input[placeholder*="förnamn" i]'], f.first_name, "first_name");
+        await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]', 'input[id*="nachname" i]', 'input[name*="efternamn" i]', 'input[name*="achternaam" i]', 'input[name*="nazwisko" i]', 'input[name*="prijmeni" i]', 'input[placeholder*="nachname" i]', 'input[placeholder*="efternamn" i]'], f.last_name, "last_name");
+        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[name*="namn" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]'], f.full_name, "full_name");
+        await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]'], f.email, "email");
+        await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[name*="mobil" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
         await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]'], f.country, "country");
-        await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name*="ort" i]'], f.city, "city");
+        await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name*="ort" i]', 'input[name*="stad" i]'], f.city, "city");
         await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
         await tryFill(['input[name*="github" i]'], f.github, "github");
         await tryFill(['input[name*="notice" i]', 'input[name*="eintritt" i]', 'input[name*="kuendigung" i]'], f.notice_period, "notice_period");
@@ -640,6 +788,7 @@ export class BrowserEngine {
           'textarea[name*="letter" i]',
           'textarea[name*="anschreiben" i]',
           'textarea[name*="motivation" i]',
+          'textarea[name*="personligt" i]',
           'textarea[name*="message" i]',
           'textarea[name*="nachricht" i]',
           'textarea[placeholder*="cover" i]',
@@ -648,10 +797,9 @@ export class BrowserEngine {
           'form:not([action*="subscribe"]) textarea',
         ], f.cover_letter, "cover_letter_text");
 
-        // 3. Self-Learning Universal Label Scanner: dynamically maps ANY custom ATS field (e.g. Greenhouse question_12345,
-        // React-Select Country/Location/Screening dropdowns) by inspecting visible <label>, aria-label, placeholder, and nearby text!
-        const dynamicCandidates = await page.evaluate(() => {
-          const out: Array<{ selector: string; label: string; tag: string; type: string; isCombobox: boolean }> = [];
+        // 3. Self-Learning Universal Label Scanner across activeFrame
+        const dynamicCandidates = await safeEval(activeFrame, () => {
+          const out: Array<{ selector: string; label: string; tag: string; type: string; isCombobox: boolean; required: boolean }> = [];
           const els = Array.from(document.querySelectorAll("input, textarea, select")) as Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>;
           for (const el of els) {
             const tag = el.tagName.toLowerCase();
@@ -659,7 +807,6 @@ export class BrowserEngine {
             if (["hidden", "submit", "button", "checkbox", "radio", "file", "password"].includes(type)) continue;
             const role = (el.getAttribute("role") || "").toLowerCase();
             const isCombobox = role === "combobox" || (el.getAttribute("aria-autocomplete") || "").length > 0 || (el.className || "").toString().toLowerCase().includes("select__input");
-            // For non-combobox inputs, skip if already filled; for comboboxes, skip if parent container already shows a selected single-value pill
             if (!isCombobox && (el as HTMLInputElement).value && (el as HTMLInputElement).value.trim().length > 0) continue;
             if (isCombobox) {
               const container = el.closest('[class*="select__control"], [class*="select-shell"], .select__value-container');
@@ -677,7 +824,7 @@ export class BrowserEngine {
               if (parentLabel) label = (parentLabel.textContent || "").trim();
             }
             if (!label) {
-              const fieldWrap = el.closest('.field, .select, [class*="field"], [class*="question"]');
+              const fieldWrap = el.closest('.field, .select, [class*="field"], [class*="question"], .form-group');
               const lbl = fieldWrap?.querySelector("label");
               if (lbl) label = (lbl.textContent || "").trim();
             }
@@ -688,32 +835,72 @@ export class BrowserEngine {
             if (el.id) selector = `${tag}#${CSS.escape(el.id)}`;
             else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
             if (selector && label) {
-              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), tag, type, isCombobox });
+              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), tag, type, isCombobox, required: el.hasAttribute("required") || el.getAttribute("aria-required") === "true" });
             }
           }
-          return out.slice(0, 40);
-        }).catch(() => []);
+          return out.slice(0, 45);
+        }, []);
 
         for (const cand of dynamicCandidates) {
           const key = inferFieldKeyFromLabel(cand.label);
-          if (!key) continue;
-          const val = resolveTruthfulScreeningAnswer(key, cand.label, f);
+          let val = key ? resolveTruthfulScreeningAnswer(key, cand.label, f) : "";
+          // ARTEX Aggressive Field Repair: handle required selects/dates/numbers/textareas that weren't matched by keyword
+          if (!val && aggressiveRepair && cand.required) {
+            if (cand.tag === "select") val = "Other";
+            else if (cand.type === "number") val = String(Math.max(1, Math.round(Number(f.years_of_experience || "3"))));
+            else if (cand.type === "date") {
+              const d = new Date(Date.now() + 14 * 86400000);
+              val = d.toISOString().slice(0, 10);
+            } else if (cand.tag === "textarea") {
+              val = (f.cover_letter || "Please see my attached CV and cover letter.").slice(0, 1200);
+            } else if (/salutation|anrede|title|gender/i.test(cand.label)) {
+              val = "Mr.";
+            } else if (/salary|gehalt|lön/i.test(cand.label)) {
+              val = "Negotiable";
+            } else if (/start|available|eintritt/i.test(cand.label)) {
+              val = f.notice_period || "Immediately";
+            }
+          }
           if (!val || !val.trim()) continue;
           try {
-            const loc = page.locator(cand.selector).first();
-            if ((await loc.count()) > 0 && (await loc.isVisible())) {
+            const loc = activeFrame.locator(cand.selector).first();
+            if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
               const ok = await fillSmartControl(loc, val);
               if (ok) {
-                filledFields.push(`learned:${key}`);
-                this.learnedSkill.recordFieldMapping(formHost, cand.selector, cand.label, key);
+                const tagKey = key || "repair_required";
+                filledFields.push(`learned:${tagKey}`);
+                if (key) this.learnedSkill.recordFieldMapping(formHost, cand.selector, cand.label, key);
               }
             }
           } catch { }
         }
 
-        // 4. Universal File Upload Handler (works even on hidden <input type="file"> behind custom ATS Attach buttons!)
-        const fileInputs = page.locator('input[type="file"]');
-        const fileCount = await fileInputs.count();
+        // ARTEX Aggressive Radio Group Repair: satisfy required radio groups (Yes/No, salutation, eligibility)
+        if (aggressiveRepair) {
+          await safeEval(activeFrame, () => {
+            const groups = new Map<string, HTMLInputElement[]>();
+            document.querySelectorAll<HTMLInputElement>('input[type="radio"]').forEach((r) => {
+              if (!r.name) return;
+              const arr = groups.get(r.name) || [];
+              arr.push(r);
+              groups.set(r.name, arr);
+            });
+            groups.forEach((radios) => {
+              if (radios.some((r) => r.checked)) return;
+              const reqGroup = radios.some((r) => r.required || r.getAttribute("aria-required") === "true");
+              if (!reqGroup) return;
+              const pick = radios.find((r) => {
+                const lbl = (r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "";
+                return /^(yes|ja|oui|mr\.?|herr|true|1)$/i.test(lbl.trim());
+              }) || radios[0];
+              try { pick.click(); } catch { }
+            });
+          }, undefined);
+        }
+
+        // 4. Universal File Upload Handler (works inside iframes and on hidden <input type="file">!)
+        const fileInputs = activeFrame.locator('input[type="file"]');
+        const fileCount = await fileInputs.count().catch(() => 0);
         if (fileCount > 0) {
           let cvDone = filledFields.includes("cv_upload");
           let clDone = filledFields.includes("cover_letter_upload");
@@ -725,7 +912,7 @@ export class BrowserEngine {
               const containerTxt = (el.closest("div, section, li, label")?.textContent || "").slice(0, 120);
               return `${el.getAttribute("name") || ""} ${id} ${lbl} ${containerTxt}`.toLowerCase();
             }).catch(() => "");
-            if (!clDone && req.cover_letter_path && fs.existsSync(req.cover_letter_path) && /cover|anschreiben|letter|motivation/.test(meta)) {
+            if (!clDone && req.cover_letter_path && fs.existsSync(req.cover_letter_path) && /cover|anschreiben|letter|motivation|personligt/.test(meta)) {
               await inp.setInputFiles(req.cover_letter_path).catch(() => { });
               filledFields.push("cover_letter_upload");
               clDone = true;
@@ -735,10 +922,9 @@ export class BrowserEngine {
               cvDone = true;
             }
           }
-          // Greenhouse Cover Letter "Enter manually" fallback if cover letter wasn't uploaded via file input
           if (!clDone && !filledFields.includes("cover_letter_text") && f.cover_letter && f.cover_letter.trim()) {
-            const enterManualBtn = page.locator('button:has-text("Enter manually"):visible').last();
-            if ((await enterManualBtn.count()) > 0) {
+            const enterManualBtn = activeFrame.locator('button:has-text("Enter manually"):visible').last();
+            if ((await enterManualBtn.count().catch(() => 0)) > 0) {
               await enterManualBtn.click({ timeout: 2000 }).catch(() => { });
               await page.waitForTimeout(250);
               await tryFill(['textarea[name*="cover" i]', 'textarea#cover_letter_text', 'form textarea'], f.cover_letter, "cover_letter_text");
@@ -747,29 +933,28 @@ export class BrowserEngine {
         }
       };
 
-      await fillCurrentStep();
+      await fillCurrentStep(strategy === "field_repair");
 
       let stepsCompleted = 1;
 
-      // Advance multi-step wizard (up to 3 Next/Continue/Weiter steps) and re-run universal filler on each step!
-      for (let s = 0; s < 3; s++) {
-        const nextBtn = page.locator('#next-step-btn:visible, button:has-text("Next Step"):visible, button:has-text("Continue"):visible, button:has-text("Weiter"):visible, button:has-text("Nächster Schritt"):visible, button:has-text("Fortfahren"):visible').first();
-        if ((await nextBtn.count()) > 0 && (await nextBtn.isVisible())) {
+      // Advance multi-step wizard (up to 4 Next/Continue/Weiter/Nästa/Suivant steps)
+      for (let s = 0; s < 4; s++) {
+        const nextBtn = activeFrame.locator('#next-step-btn:visible, button:has-text("Next Step"):visible, button:has-text("Next"):visible, button:has-text("Continue"):visible, button:has-text("Weiter"):visible, button:has-text("Nächster Schritt"):visible, button:has-text("Fortfahren"):visible, button:has-text("Nästa"):visible, button:has-text("Suivant"):visible, button:has-text("Volgende"):visible').first();
+        if ((await nextBtn.count().catch(() => 0)) > 0 && (await nextBtn.isVisible().catch(() => false))) {
           await nextBtn.click({ timeout: 3000 }).catch(() => { });
-          await page.waitForTimeout(500);
+          await page.waitForTimeout(600);
           stepsCompleted += 1;
-          await fillCurrentStep();
+          await fillCurrentStep(strategy === "field_repair");
         } else {
           break;
         }
       }
 
-      // Check for legal/work-auth/GDPR/privacy checkboxes (including custom-styled visually hidden checkboxes like Greenhouse Acknowledge/Confirm!)
-      const allFormCheckboxes = page.locator('form input[type="checkbox"], input[type="checkbox"]');
-      const cbCount = await allFormCheckboxes.count();
+      // Check for legal/work-auth/GDPR/privacy checkboxes
+      const allFormCheckboxes = activeFrame.locator('form input[type="checkbox"], input[type="checkbox"]');
+      const cbCount = await allFormCheckboxes.count().catch(() => 0);
       const legalConsentRequired = cbCount > 0;
 
-      // Stop here for human review if not authorized to submit OR legal consent not explicitly confirmed
       if (!req.submit || (legalConsentRequired && !req.confirm_legal)) {
         const shot = await this.saveScreenshot(page, "staged_form");
         return {
@@ -779,6 +964,8 @@ export class BrowserEngine {
           reference_number: "",
           confirmation_text: "",
           screenshot_path: shot,
+          final_url: page.url(),
+          strategy_used: strategy,
           filled_fields: filledFields,
           missing_fields: [],
           validation_errors: [],
@@ -790,8 +977,8 @@ export class BrowserEngine {
 
       // User explicitly authorized submission & legal declarations!
       const checkAuthorizedConsents = async () => {
-        const cbs = page.locator('form input[type="checkbox"], input[type="checkbox"]');
-        const cnt = await cbs.count();
+        const cbs = activeFrame.locator('form input[type="checkbox"], input[type="checkbox"]');
+        const cnt = await cbs.count().catch(() => 0);
         for (let i = 0; i < cnt; i++) {
           const cb = cbs.nth(i);
           const meta = await cb.evaluate((el) => {
@@ -800,46 +987,54 @@ export class BrowserEngine {
             return { checked: (el as HTMLInputElement).checked, text: lbl.toLowerCase().slice(0, 180) };
           }).catch(() => ({ checked: true, text: "" }));
           if (meta.checked) continue;
-          // Skip newsletter/marketing opt-ins; check privacy/GDPR/acknowledge/required legal boxes
-          if (/newsletter|marketing|promotional|updates/.test(meta.text) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz/.test(meta.text)) {
+          if (/newsletter|marketing|promotional|updates/.test(meta.text) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz|integritet|personuppgift/.test(meta.text)) {
             continue;
           }
           await cb.check({ force: true, timeout: 1500 }).catch(async () => {
             await cb.click({ force: true, timeout: 1500 }).catch(() => { });
           });
         }
-        // Also handle ARIA [role="checkbox"] custom components (e.g. Greenhouse Acknowledge/Confirm)
-        const ariaCbs = page.locator('[role="checkbox"][aria-checked="false"]:visible');
+        const ariaCbs = activeFrame.locator('[role="checkbox"][aria-checked="false"]:visible');
         const ariaCnt = await ariaCbs.count().catch(() => 0);
         for (let i = 0; i < Math.min(ariaCnt, 6); i++) {
           await ariaCbs.nth(i).click({ force: true, timeout: 1500 }).catch(() => { });
         }
-        // Trigger DOM click directly on unchecked required/privacy checkboxes (fires React synthetic onChange cleanly even behind SVG overlays!)
-        await page.evaluate(() => {
+        await safeEval(activeFrame, () => {
           document.querySelectorAll<HTMLInputElement>('form input[type="checkbox"], input[type="checkbox"]').forEach((cb) => {
             if (cb.checked) return;
             const id = cb.id || "";
             const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || cb.closest("label, div, fieldset")?.textContent || "";
             const txt = lbl.toLowerCase();
-            if (/newsletter|marketing|promotional/.test(txt) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz/.test(txt)) return;
+            if (/newsletter|marketing|promotional/.test(txt) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz|integritet|personuppgift/.test(txt)) return;
             cb.click();
           });
-        }).catch(() => { });
+        }, undefined);
       };
 
       await checkAuthorizedConsents();
 
-      // Priority-ordered submit button lookup (NEVER match a top-of-page "Apply" anchor button before a real bottom-of-form Submit button!)
+      // Priority-ordered multilingual European submit button lookup
       const submitSelectors = [
         '#submit-application-btn:visible',
         'form button[type="submit"]:visible',
         'form input[type="submit"]:visible',
         'button:has-text("Submit application"):visible',
         'button:has-text("Submit Application"):visible',
+        'button:has-text("Send application"):visible',
         'button:has-text("Bewerbung absenden"):visible',
+        'button:has-text("Bewerbung senden"):visible',
+        'button:has-text("Skicka ansökan"):visible',
+        'button:has-text("Skicka"):visible',
+        'button:has-text("Send søknad"):visible',
+        'button:has-text("Send ansøgning"):visible',
+        'button:has-text("Envoyer ma candidature"):visible',
+        'button:has-text("Postuler"):visible',
+        'button:has-text("Sollicitatie versturen"):visible',
         'button:has-text("Jetzt bewerben"):visible',
         'button:has-text("Absenden"):visible',
         'button:has-text("Abschicken"):visible',
+        'button:has-text("Odeslat"):visible',
+        'button:has-text("Wyślij"):visible',
         'button[type="submit"]:visible',
         'input[type="submit"]:visible',
         'button:has-text("Submit"):visible',
@@ -848,8 +1043,8 @@ export class BrowserEngine {
       ];
       const findSubmitBtn = async () => {
         for (const sel of submitSelectors) {
-          const loc = page.locator(sel).last();
-          if ((await loc.count()) > 0 && (await loc.isVisible())) {
+          const loc = activeFrame.locator(sel).last();
+          if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
             return loc;
           }
         }
@@ -864,13 +1059,16 @@ export class BrowserEngine {
           submitted: false,
           confirmed: false,
           screenshot_path: shot,
+          final_url: page.url(),
+          strategy_used: strategy,
           filled_fields: filledFields,
           error: "Visible submit button not found on application form",
         };
       }
 
-      const inspectPostSubmit = () =>
-        page.evaluate(() => {
+      const preSubmitURL = page.url();
+      const inspectPostSubmit = async () => {
+        const evalResult = await safeEval(activeFrame, () => {
           const text = (document.body?.innerText || "").trim();
           const refEl = document.querySelector("#reference-number");
           let ref = refEl?.textContent?.trim() || "";
@@ -878,8 +1076,9 @@ export class BrowserEngine {
             const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
             if (m) ref = m[0];
           }
-          const confirmed = /successfully submitted|thank you for applying|thank you for your application|application received|application confirmed|we have received your application|application has been sent|we've received your application|eingangsbestätigung|vielen dank für ihre bewerbung|bewerbung.*erfolgreich/i.test(text);
-          const duplicate = /duplicate application|already applied|already received/i.test(text);
+          // 15-language European + English confirmation verification!
+          const confirmed = /successfully submitted|thank you for applying|thank you for your application|thanks for applying|application received|application confirmed|application submitted|we have received your application|application has been sent|we've received your application|your application has been submitted|eingangsbestätigung|vielen dank für ihre bewerbung|vielen dank für deine bewerbung|bewerbung.*erfolgreich|wir haben ihre bewerbung erhalten|bewerbung eingegangen|erfolgreich gesendet|tack för din ansökan|din ansökan har skickats|ansökan mottagen|vi har tagit emot din ansökan|takk for din søknad|tak for din ansøgning|merci pour votre candidature|votre candidature a bien été envoyée|candidature enregistrée|bedankt voor je sollicitatie|sollicitatie ontvangen|děkujeme za vaši odpověď|ďakujeme za vašu reakciu|dziękujemy za aplikację|ευχαριστούμε για την αίτησή σας|kiitos hakemuksestasi/i.test(text);
+          const duplicate = /duplicate application|already applied|already received|bereits beworben|redan ansökt/i.test(text);
           const otpMatch = text.match(/(?:a verification code was sent[^\n.]{0,180}\.?|enter the \d+-character code[^\n.]{0,140}\.?|verification code[^\n.]{0,120})/i);
           const hasOtpInputs = document.querySelectorAll('input[maxlength="1"], input[id*="security-input" i], input[name*="security_code" i], input[autocomplete="one-time-code"]').length > 0;
           const otpRequired = !confirmed && !duplicate && (hasOtpInputs || Boolean(otpMatch));
@@ -899,28 +1098,68 @@ export class BrowserEngine {
             });
           }
           return { text: text.slice(0, 1500), ref, confirmed, duplicate, otpRequired, otpPrompt, missing: missing.slice(0, 10), errors: errors.slice(0, 6) };
-        });
+        }, { text: "", ref: "", confirmed: false, duplicate: false, otpRequired: false, otpPrompt: "", missing: [], errors: [] });
 
+        // Also check main page text if activeFrame was an iframe (confirmation sometimes renders on parent page!)
+        if (!evalResult.confirmed && activeFrame !== page) {
+          const parentCheck = await safeEval(page, () => {
+            const text = (document.body?.innerText || "").trim();
+            const ok = /successfully submitted|thank you for applying|thank you for your application|application received|vielen dank für ihre bewerbung|tack för din ansökan|merci pour votre candidature|bedankt voor je sollicitatie/i.test(text);
+            return { ok, text: text.slice(0, 1500) };
+          }, { ok: false, text: "" });
+          if (parentCheck.ok) {
+            evalResult.confirmed = true;
+            evalResult.text = parentCheck.text;
+          }
+        }
+
+        // URL path confirmation check (e.g. redirected from /apply -> /thank-you or /confirmation or /success)
+        const curUrl = page.url();
+        if (!evalResult.confirmed && !evalResult.duplicate && !evalResult.otpRequired && curUrl !== preSubmitURL && /\/(thank[-_]?you|thanks|confirmation|confirmed|success|applied|tack|danke|merci|bedankt|complete)(\/|\?|$)/i.test(curUrl)) {
+          evalResult.confirmed = true;
+          if (!evalResult.ref) evalResult.ref = "URL-CONFIRMED";
+        }
+        // Verified HTTP 2xx POST to ATS submission endpoint with zero validation errors
+        if (!evalResult.confirmed && !evalResult.duplicate && !evalResult.otpRequired && xhrSubmitConfirmed && evalResult.missing.length === 0 && evalResult.errors.length === 0) {
+          evalResult.confirmed = true;
+          if (!evalResult.ref) evalResult.ref = "XHR-2XX-CONFIRMED";
+          if (!evalResult.text) evalResult.text = `Confirmed HTTP 2xx POST to ${xhrSubmitUrl}`;
+        }
+        return evalResult;
+      };
+
+      await submitBtn.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => { });
       await Promise.all([
         page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => { }),
         submitBtn.click({ timeout: 5000 }).catch(() => { }),
       ]);
-      await page.waitForTimeout(1800);
+      await page.waitForTimeout(2000);
 
       let verify = await inspectPostSubmit();
 
-      // SELF-LEARNING REPAIR PASS: if submission wasn't confirmed and validation errors / missing fields remain,
-      // re-run the adaptive combobox/checkbox/field filler to repair missed fields and retry Submit once!
-      if (!verify.confirmed && !verify.duplicate && !verify.otpRequired && (verify.missing.length > 0 || verify.errors.length > 0)) {
+      // SELF-LEARNING REPAIR PASS: if submission wasn't confirmed, run aggressive field/radio/select repair + alternate submit!
+      if (!verify.confirmed && !verify.duplicate && !verify.otpRequired) {
         if (!(await detectChallenge())) {
-          await fillCurrentStep();
+          await fillCurrentStep(true);
           await checkAuthorizedConsents();
           const retrySubmit = await findSubmitBtn();
           if (retrySubmit) {
+            await retrySubmit.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => { });
             await Promise.all([
               page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => { }),
-              retrySubmit.click({ timeout: 5000 }).catch(() => { }),
+              retrySubmit.click({ timeout: 5000, force: true }).catch(() => { }),
             ]);
+            await page.waitForTimeout(2200);
+            verify = await inspectPostSubmit();
+          }
+          // Alternate submit fallback: native HTMLFormElement.requestSubmit()
+          if (!verify.confirmed && !verify.duplicate && !verify.otpRequired && strategy === "field_repair") {
+            await safeEval(activeFrame, () => {
+              const form = document.querySelector("form");
+              if (form) {
+                try { form.requestSubmit(); } catch { try { form.submit(); } catch { } }
+              }
+            }, undefined);
             await page.waitForTimeout(2500);
             verify = await inspectPostSubmit();
           }
@@ -929,8 +1168,6 @@ export class BrowserEngine {
 
       const postShot = await this.saveScreenshot(page, verify.otpRequired ? "otp_required" : "confirmation");
 
-      // If the employer sent an email OTP / verification code (e.g. Greenhouse 8-char security code),
-      // keep this live Playwright page open for up to 15 minutes so the user can enter their email code via Jobtex UI!
       if (verify.otpRequired) {
         const otpSessionId = `otp_${crypto.randomBytes(6).toString("hex")}`;
         keepAliveForOtp = true;
@@ -961,6 +1198,8 @@ export class BrowserEngine {
           reference_number: "",
           confirmation_text: verify.text,
           screenshot_path: postShot,
+          final_url: page.url(),
+          strategy_used: strategy,
           filled_fields: filledFields,
           missing_fields: [],
           validation_errors: [],
@@ -971,7 +1210,7 @@ export class BrowserEngine {
       }
 
       const hasRealFormFill = filledFields.some((k) =>
-        ["first_name", "last_name", "full_name", "cv_upload", "cover_letter_upload", "learned:first_name", "learned:full_name", "learned:email"].includes(k)
+        ["first_name", "last_name", "full_name", "email", "cv_upload", "cover_letter_upload", "learned:first_name", "learned:full_name", "learned:email"].includes(k)
       );
       if (!hasRealFormFill && !verify.confirmed) {
         this.learnedSkill.recordOutcome(formHost, false, ["No employer application form detected"]);
@@ -982,6 +1221,8 @@ export class BrowserEngine {
           reference_number: "",
           confirmation_text: verify.text,
           screenshot_path: postShot,
+          final_url: page.url(),
+          strategy_used: strategy,
           filled_fields: filledFields,
           missing_fields: verify.missing,
           validation_errors: ["No employer application form present on page (external redirect or non-application button)"],
@@ -1002,6 +1243,8 @@ export class BrowserEngine {
         reference_number: verify.ref,
         confirmation_text: verify.text,
         screenshot_path: postShot,
+        final_url: page.url(),
+        strategy_used: strategy,
         filled_fields: filledFields,
         missing_fields: verify.missing,
         validation_errors: verify.duplicate ? ["Employer reported duplicate application"] : verify.errors,

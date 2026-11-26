@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"io"
 	"log"
 	"math"
+	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -989,18 +994,155 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		e.recordAppEvent(ctx, appID, "pending_approval", "submitting", workerID, "Submitting authorized application via Playwright.")
 	}
 
-	resp, err := e.browser.FillOrSubmitApplication(ctx, nil, &appID, &ci.TaskID, workerID, browserclient.ApplyRequest{
-		URL:             appURL,
-		Fields:          fields,
-		CVFilePath:      cvPDF,
-		CoverLetterPath: clPDF,
-		Submit:          shouldSubmit,
-		ConfirmLegal:    operatorApproved,
-	})
-	if err != nil {
-		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='failed', notes=$2, updated_at=NOW() WHERE id=$1`, appID, err.Error())
-		e.recordAppEvent(ctx, appID, "submitting", "failed", workerID, err.Error())
-		return nil, nil, err
+	// ============================================================================
+	// ARTEX PER-APPLICATION ADAPTIVE SELF-PLANNING LOOP (Plan -> Execute -> Diagnose -> Pivot -> Retry)
+	// Never give up on first failure: inspect outcome, pivot technique across up to 4 distinct approaches!
+	// ============================================================================
+	e.useSkill(ctx, "artex-adaptive-application-loop", "browser_automation", ci.TaskID, ci.ID, appID)
+
+	currentURL := appURL
+	triedStrategies := []string{}
+	var resp *browserclient.ApplyResponse
+	var lastErr error
+
+	runAttempt := func(strategy, targetURL string) (*browserclient.ApplyResponse, error) {
+		triedStrategies = append(triedStrategies, strategy)
+		return e.browser.FillOrSubmitApplication(ctx, nil, &appID, &ci.TaskID, workerID, browserclient.ApplyRequest{
+			URL:             targetURL,
+			Fields:          fields,
+			CVFilePath:      cvPDF,
+			CoverLetterPath: clPDF,
+			Submit:          shouldSubmit,
+			ConfirmLegal:    operatorApproved,
+			Strategy:        strategy,
+		})
+	}
+
+	// Attempt 1: Standard direct strategy (now with iframe + popup + 15-language EU confirmation!)
+	resp, lastErr = runAttempt("direct", currentURL)
+
+	// ARTEX Replanning Loop: if NOT confirmed/OTP/challenge/staged-approval, diagnose & pivot up to 3 more approaches!
+	for step := 0; step < 3; step++ {
+		if lastErr == nil && resp != nil {
+			// Terminal clean outcomes that must NEVER be retried automatically:
+			if resp.Confirmed || resp.OTPRequired || resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !operatorApproved) {
+				break
+			}
+			// If employer returned an email-only mailto address, break to stage clean email-apply approval
+			if strings.TrimSpace(resp.MailtoAddress) != "" {
+				break
+			}
+			// If employer reported duplicate application, stop cleanly
+			if len(resp.ValidationErrors) > 0 && strings.Contains(strings.ToLower(strings.Join(resp.ValidationErrors, " ")), "duplicate") {
+				break
+			}
+		}
+
+		// Diagnose exact failure feedback
+		errMsg := ""
+		if lastErr != nil {
+			errMsg = lastErr.Error()
+		} else if resp != nil {
+			errMsg = strings.TrimSpace(resp.Error + " " + strings.Join(resp.ValidationErrors, "; ") + " " + strings.Join(resp.MissingFields, ", "))
+		}
+		lowDiag := strings.ToLower(errMsg)
+
+		// Optional Ollama LLM diagnostic replanner (bounded to 6s so it never stalls when LAN Ollama is offline)
+		llmRationale := ""
+		if e.router != nil && step == 0 {
+			pCtx, pCancel := context.WithTimeout(ctx, 6*time.Second)
+			if lr, lErr := e.router.Complete(pCtx, llm.ChatRequest{
+				AgentRole:    "planner",
+				SystemPrompt: "You are Jobtex-Finder's ARTEX Adaptive Recovery Planner. Given a failed job application attempt, return ONE concise sentence recommending whether to use deep_hunt (popup/iframe/external ATS hunt), field_repair (repair missing/radio/select fields & alternate submit), or ats_web_search_fallback (find direct employer ATS URL).",
+				Messages:     []llm.ChatMessage{{Role: "user", Content: fmt.Sprintf("Role: %s @ %s | URL: %s | Outcome: %s | Filled: %v", pos, emp, currentURL, errMsg, func() []string { if resp != nil { return resp.FilledFields }; return nil }())}},
+			}); lErr == nil && strings.TrimSpace(lr.Content) != "" {
+				llmRationale = strings.TrimSpace(lr.Content)
+			}
+			pCancel()
+		}
+
+		// Choose next distinct strategy based on exact outcome
+		noForm := lastErr != nil || resp == nil || !resp.Submitted || strings.Contains(lowDiag, "no application form") || strings.Contains(lowDiag, "no employer application form") || strings.Contains(lowDiag, "submit button not found")
+		hasStrat := func(s string) bool {
+			for _, x := range triedStrategies {
+				if x == s {
+					return true
+				}
+			}
+			return false
+		}
+
+		nextStrategy := ""
+		if noForm && !hasStrat("deep_hunt") {
+			nextStrategy = "deep_hunt"
+		} else if !noForm && !hasStrat("field_repair") {
+			nextStrategy = "field_repair"
+		} else if !hasStrat("ats_web_search_fallback") {
+			nextStrategy = "ats_web_search_fallback"
+		} else {
+			break
+		}
+
+		pivotNote := fmt.Sprintf("[ARTEX Replan #%d -> %s] Previous outcome: %s", step+1, nextStrategy, nonEmpty(errMsg, "submission unconfirmed"))
+		if llmRationale != "" {
+			pivotNote += " | LLM Plan: " + llmRationale
+		}
+		e.recordAppEvent(ctx, appID, "submitting", "submitting", "artex_planner", pivotNote)
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "planner", EventType: "artex_replan", Severity: "info",
+			Message: fmt.Sprintf("ARTEX Planner pivoting %s @ %s -> %s (%s)", pos, emp, nextStrategy, nonEmpty(errMsg, "retrying with alternate technique")),
+			Data:    map[string]any{"application_id": appID, "strategy": nextStrategy, "attempt": step + 2},
+		})
+
+		if nextStrategy == "ats_web_search_fallback" {
+			triedStrategies = append(triedStrategies, "ats_web_search_fallback")
+			directURL := e.searchDirectEmployerATS(ctx, emp, pos, currentURL)
+			if directURL == "" {
+				break
+			}
+			currentURL = directURL
+			_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET application_url=$2, updated_at=NOW() WHERE id=$1`, appID, currentURL)
+			e.recordAppEvent(ctx, appID, "submitting", "submitting", "artex_planner", "Discovered direct employer ATS URL via in-house Web Search: "+currentURL)
+			// Serialized Greenhouse check if discovered direct URL is Greenhouse!
+			if strings.Contains(strings.ToLower(currentURL), "greenhouse.io") {
+				e.otpMu.Lock()
+				var activeOtpTitle string
+				_ = e.store.Pool.QueryRow(ctx, `SELECT title FROM approval_requests WHERE request_type='email_otp' AND status='pending' AND application_id <> $1 ORDER BY created_at DESC LIMIT 1`, appID).Scan(&activeOtpTitle)
+				e.otpMu.Unlock()
+				if activeOtpTitle != "" {
+					note := fmt.Sprintf("Discovered direct Greenhouse URL (%s); queued for serialized Email OTP behind %s.", currentURL, activeOtpTitle)
+					_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='ready_for_review', notes=$2, updated_at=NOW() WHERE id=$1`, appID, note)
+					return map[string]any{"summary": note, "status": "ready_for_review", "otp_queued": true}, nil, nil
+				}
+			}
+			resp, lastErr = runAttempt("deep_hunt", currentURL)
+			if lastErr == nil && resp != nil && !resp.Confirmed && resp.Submitted && !resp.OTPRequired && !resp.ChallengeDetected {
+				resp, lastErr = runAttempt("field_repair", currentURL)
+			}
+			break
+		}
+
+		// Update URL if Playwright already followed a partial redirect to a better employer domain
+		if resp != nil && strings.HasPrefix(resp.FinalURL, "http") && resp.FinalURL != currentURL {
+			currentURL = resp.FinalURL
+		}
+		resp, lastErr = runAttempt(nextStrategy, currentURL)
+	}
+
+	if lastErr != nil {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='failed', notes=$2, updated_at=NOW() WHERE id=$1`, appID, fmt.Sprintf("[ARTEX tried: %s] %s", strings.Join(triedStrategies, " -> "), lastErr.Error()))
+		e.recordAppEvent(ctx, appID, "submitting", "failed", workerID, lastErr.Error())
+		return nil, nil, lastErr
+	}
+
+	// If employer only accepts direct email applications (mailto:), surface a clean actionable approval instead of failing!
+	if resp != nil && !resp.Confirmed && !resp.Submitted && strings.TrimSpace(resp.MailtoAddress) != "" {
+		note := fmt.Sprintf("Direct email application required (%s). Tailored CV & Cover Letter PDFs are prepared and ready to send.", resp.MailtoAddress)
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes=$2, updated_at=NOW() WHERE id=$1`, appID, note)
+		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "application_submission", fmt.Sprintf("Email Application Ready (%s): %s @ %s", resp.MailtoAddress, pos, emp), note, map[string]any{
+			"url": currentURL, "mailto": resp.MailtoAddress, "cv_pdf": cvPDF, "cover_letter_pdf": clPDF, "screenshot": resp.ScreenshotPath,
+		})
+		return map[string]any{"summary": note, "waiting_approval": true, "mailto": resp.MailtoAddress}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
 	}
 
 	if resp.OTPRequired && resp.OTPSessionID != "" {
@@ -1398,4 +1540,64 @@ func boolVerdict(ok bool) string {
 		return "verified"
 	}
 	return "needs_review"
+}
+
+// searchDirectEmployerATS uses in-house live DuckDuckGo search (skill: web-search-intelligence) to locate
+// a direct employer ATS posting when an aggregator URL has no embedded form or outbound redirect.
+func (e *Engine) searchDirectEmployerATS(ctx context.Context, employer, position, oldURL string) string {
+	emp := strings.TrimSpace(employer)
+	pos := strings.TrimSpace(position)
+	if emp == "" || pos == "" || strings.EqualFold(emp, "Newest job ads") || strings.Contains(strings.ToLower(emp), "it jobs") {
+		return ""
+	}
+	e.useSkill(ctx, "web-search-intelligence", "browser_automation", "", "", emp+" "+pos)
+	query := fmt.Sprintf(`"%s" "%s" (site:greenhouse.io OR site:lever.co OR site:jobs.ashbyhq.com OR site:softgarden.io OR site:personio.de OR site:teamtailor.com OR site:smartrecruiters.com OR site:workable.com OR site:recruitee.com OR site:breezy.hr OR site:reachmee.com OR "apply")`, emp, pos)
+	searchURL := "https://html.duckduckgo.com/html/?q=" + url.QueryEscape(query)
+	sCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(sCtx, http.MethodGet, searchURL, nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+	hc := &http.Client{Timeout: 10 * time.Second}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	reLink := regexp.MustCompile(`(?is)<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>`)
+	matches := reLink.FindAllStringSubmatch(string(raw), 10)
+	atsHosts := []string{"greenhouse.io", "lever.co", "ashbyhq.com", "softgarden.io", "personio.de", "personio.com", "teamtailor.com", "smartrecruiters.com", "workable.com", "recruitee.com", "breezy.hr", "reachmee.com", "visma.com", "zerolime.se", "ponty-system.se", "varbi.com"}
+	oldHost := ""
+	if pu, pErr := url.Parse(oldURL); pErr == nil {
+		oldHost = strings.ToLower(pu.Host)
+	}
+	for _, m := range matches {
+		rawHref := html.UnescapeString(m[1])
+		clean := rawHref
+		if uParsed, pErr := url.Parse(rawHref); pErr == nil {
+			if uddg := uParsed.Query().Get("uddg"); uddg != "" {
+				clean = uddg
+			}
+		}
+		if strings.HasPrefix(clean, "//") {
+			clean = "https:" + clean
+		}
+		if !strings.HasPrefix(clean, "http") {
+			continue
+		}
+		uParsed, pErr := url.Parse(clean)
+		if pErr != nil || strings.ToLower(uParsed.Host) == oldHost {
+			continue
+		}
+		lowHost := strings.ToLower(uParsed.Host)
+		for _, ah := range atsHosts {
+			if strings.Contains(lowHost, ah) {
+				return clean
+			}
+		}
+	}
+	return ""
 }

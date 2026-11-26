@@ -363,20 +363,36 @@ func (s *Server) handleWebSearch(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Limit int `json:"limit"`
+		Limit         int  `json:"limit"`
+		IncludeFailed *bool `json:"include_failed"`
 	}
 	_ = decodeJSON(r, &body)
-	if body.Limit <= 0 || body.Limit > 25 {
-		body.Limit = 12
+	if body.Limit <= 0 {
+		body.Limit = 100
+	}
+	if body.Limit > 650 {
+		body.Limit = 650
+	}
+	incFailed := true
+	if body.IncludeFailed != nil {
+		incFailed = *body.IncludeFailed
 	}
 	u := currentUser(r)
+	_, _ = s.Skills.InvokeSkill(r.Context(), "artex-adaptive-application-loop", "browser_automation", nil, nil, "batch-adaptive-recovery")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "uncertain-submission-recovery", "browser_automation", nil, nil, "batch-retry")
 
-	rows, err := s.Store.Pool.Query(r.Context(), `
+	statusFilter := `status IN ('submission_uncertain','failed')`
+	if !incFailed {
+		statusFilter = `status='submission_uncertain'`
+	}
+	rows, err := s.Store.Pool.Query(r.Context(), fmt.Sprintf(`
 		SELECT id FROM applications
-		WHERE status='submission_uncertain' AND COALESCE(application_url,'') <> ''
-		ORDER BY updated_at DESC LIMIT $1
-	`, body.Limit)
+		WHERE %s AND COALESCE(application_url,'') <> ''
+		ORDER BY
+			CASE WHEN application_url ~* '(greenhouse|lever|smartrecruiters|softgarden|personio|teamtailor|reachmee|visma|zerolime|ponty|ashby|workable|recruitee|arbeitnow|jobs\.ch|karriere\.at|veritaz|thalamus|aplitrak)' THEN 0 ELSE 1 END,
+			updated_at DESC
+		LIMIT $1
+	`, statusFilter), body.Limit)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -393,19 +409,19 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 	if len(ids) > 0 {
 		uidCopy := u.ID
 		go func(appIDs []string) {
-			sem := make(chan struct{}, 2)
+			sem := make(chan struct{}, 4)
 			for _, aid := range appIDs {
 				sem <- struct{}{}
 				go func(id string) {
 					defer func() { <-sem }()
-					_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "Self-learning uncertain-submission recovery retry")
+					_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "ARTEX adaptive self-planning recovery retry")
 				}(aid)
 			}
 		}(ids)
 	}
 
-	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "applications.retry_uncertain", "applications", "", clientIP(r), "success", map[string]any{"queued": len(ids)})
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": len(ids), "message": fmt.Sprintf("Self-learning recovery engine retrying %d uncertain application(s) in background.", len(ids))})
+	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "applications.retry_uncertain", "applications", "", clientIP(r), "success", map[string]any{"queued": len(ids), "include_failed": incFailed})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": len(ids), "message": fmt.Sprintf("ARTEX adaptive self-planning recovery engine retrying %d failed/uncertain application(s) in background.", len(ids))})
 }
 
 func (s *Server) handleGenerateInterviewPrep(w http.ResponseWriter, r *http.Request) {

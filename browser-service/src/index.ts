@@ -66,6 +66,7 @@ app.post("/api/browser/apply", async (req, res) => {
       cover_letter_path: body.cover_letter_path ? String(body.cover_letter_path) : undefined,
       submit: Boolean(body.submit),
       confirm_legal: Boolean(body.confirm_legal),
+      strategy: body.strategy ? String(body.strategy) as "direct" | "deep_hunt" | "field_repair" : "direct",
     });
     res.json(out);
   } catch (err) {
