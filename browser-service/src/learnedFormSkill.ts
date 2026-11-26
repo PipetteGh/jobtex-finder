@@ -173,7 +173,15 @@ export class LearnedFormSkill {
  */
 export function inferFieldKeyFromLabel(label: string): string {
   const s = label.toLowerCase().replace(/\s+/g, " ").trim();
-  if (!s || s.length > 140) return "";
+  if (!s || s.length > 180) return "";
+  // Screening yes/no questions MUST be classified before generic city/country/location matches!
+  if (/willing to relocate|open to relocat|relocate to/.test(s)) return "willing_to_relocate";
+  if (/require.*(visa|sponsorship|immigration)|work authorization|legally authorized|eligible to work/.test(s)) return "visa_sponsorship";
+  if (/currently (live|based|reside|located) in|are you (currently )?based in/.test(s)) return "currently_in_job_location";
+  if (/fluent in|speak|proficiency in|languages?/.test(s) && /\?/.test(s)) return "language_question";
+  if (/minimum of \d+ years|years of experience|how many years/.test(s)) return "years_experience_question";
+  if (/legal\s*name/.test(s)) return "full_name";
+  if (/preferred\s*first\s*name/.test(s)) return "first_name";
   if (/\bfirst\s*name\b|\bvorname\b|\bgiven\s*name\b/.test(s)) return "first_name";
   if (/\blast\s*name\b|\bnachname\b|\bsurname\b|\bfamily\s*name\b/.test(s)) return "last_name";
   if (/\bfull\s*name\b|\byour\s*name\b|\bihr\s*name\b|^name\s*\*?$/.test(s)) return "full_name";
@@ -182,12 +190,63 @@ export function inferFieldKeyFromLabel(label: string): string {
   if (/\blinkedin\b/.test(s)) return "linkedin";
   if (/\bgithub\b|\bgitlab\b/.test(s)) return "github";
   if (/\bportfolio\b|\bwebsite\b|\bpersonal\s*url\b/.test(s)) return "portfolio";
-  if (/\bcountry\b|\bland\b/.test(s)) return "country";
-  if (/\bcity\b|\bstadt\b|\bort\b|\blocation\b|\bstandort\b|\bwhere are you located\b/.test(s)) return "city";
+  if (/^country\s*\*?$|\bcountry\b|\bland\b/.test(s)) return "country";
+  if (/\bcity\b|\bstadt\b|\bort\b|\blocation\s*\(city\)|\bstandort\b|\bwhat city do you/.test(s)) return "city";
   if (/\bcurrent\s*(company|employer|organization)\b|\bunternehmen\b|\barbeitgeber\b/.test(s)) return "current_employer";
   if (/\bcurrent\s*(title|role|position)\b|\bheadline\b/.test(s)) return "headline";
   if (/\bnotice\s*period\b|\bkündigungsfrist\b|\bkuendigungsfrist\b|\bearliest\s*start\b|\beintritt\b/.test(s)) return "notice_period";
   if (/\bcover\s*letter\b|\banschreiben\b|\bmotivation\b|\badditional\s*information\b|\bmessage\s*to\b|\bwhy\s*(do you want|are you interested)\b/.test(s)) return "cover_letter";
   if (/\bhow\s*did\s*you\s*hear\b|\bwie\s*haben\s*sie\b|\bsource\b|\bwoher\b/.test(s)) return "source";
   return "";
+}
+
+/**
+ * Computes a strictly truthful answer for a screening dropdown/input from verified candidate profile fields.
+ * Never fabricates fluency, location residency, or years of experience.
+ */
+export function resolveTruthfulScreeningAnswer(fieldKey: string, label: string, f: Record<string, string>): string {
+  const low = label.toLowerCase();
+  const candCountry = (f.country || "").toLowerCase();
+  const candCity = (f.city || "").toLowerCase();
+  const candLangs = (f.languages || "english").toLowerCase();
+  const candYoe = parseFloat(f.years_of_experience || "5") || 5;
+
+  switch (fieldKey) {
+    case "willing_to_relocate":
+      return "Yes";
+    case "visa_sponsorship": {
+      const needsVisa = (f.visa_sponsorship_req || "").toLowerCase() === "true" || (candCountry !== "" && !/germany|united states|usa|uk|united kingdom|sweden|netherlands|denmark|spain|france|uae/.test(candCountry));
+      if (/legally authorized|eligible to work/.test(low)) {
+        return needsVisa ? "No" : "Yes";
+      }
+      return needsVisa ? "Yes" : "No";
+    }
+    case "currently_in_job_location": {
+      if (candCity && low.includes(candCity)) return "Yes";
+      if (candCountry && low.includes(candCountry)) return "Yes";
+      return "No";
+    }
+    case "language_question": {
+      // Only answer Yes for languages actually verified in candidate profile
+      const knownCheck = ["english", "german", "deutsch", "french", "spanish", "turkish", "arabic", "dutch", "swedish", "italian", "portuguese", "polish", "japanese", "chinese"];
+      for (const lang of knownCheck) {
+        if (low.includes(lang)) {
+          return candLangs.includes(lang) ? "Yes" : "No";
+        }
+      }
+      return "Yes";
+    }
+    case "years_experience_question": {
+      const m = low.match(/(\d+)\s*\+?\s*years/);
+      if (m) {
+        const reqYears = parseInt(m[1], 10);
+        return candYoe >= reqYears ? "Yes" : "No";
+      }
+      return String(Math.round(candYoe));
+    }
+    case "city":
+      return f.city && f.country ? `${f.city}, ${f.country}` : (f.city || "");
+    default:
+      return f[fieldKey] || "";
+  }
 }

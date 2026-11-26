@@ -197,6 +197,7 @@ func (s *Server) registerRoutes() {
 
 	// Applications, Approvals & Interview Prep
 	s.mux.HandleFunc("GET /api/applications", s.requireAuth(s.handleListApplications))
+	s.mux.HandleFunc("POST /api/applications/retry-uncertain", s.requireAuth(s.handleRetryUncertainApplications))
 	s.mux.HandleFunc("GET /api/applications/{id}", s.requireAuth(s.handleGetApplication))
 	s.mux.HandleFunc("PUT /api/applications/{id}", s.requireAuth(s.handleUpdateApplication))
 	s.mux.HandleFunc("POST /api/applications/{id}/prepare", s.requireAuth(s.handlePrepareApplication))

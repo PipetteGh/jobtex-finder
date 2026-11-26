@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Download, ExternalLink, FileCheck2, MessageSquarePlus, ShieldCheck, XCircle } from "lucide-react";
+import { CheckCircle2, Download, ExternalLink, FileCheck2, MessageSquarePlus, RefreshCw, ShieldCheck, XCircle } from "lucide-react";
 import { CardGridSkeleton, SmartPreloader } from "@/components/Skeletons";
 import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, exportReportURL, formatDateTime, statusColor } from "@/lib/api";
@@ -107,6 +107,28 @@ export default function ApplicationsPage() {
     }
   };
 
+  const retryUncertain = async () => {
+    setNotice("");
+    setBusyLabel("Running Self-Learning Recovery Engine…");
+    setBusySub("Re-filling uncertain ATS forms using learned combobox, hidden checkbox & truthful screening skills");
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ queued: number; message: string }>("/api/applications/retry-uncertain", {
+        method: "POST",
+        body: JSON.stringify({ limit: 15 }),
+      });
+      const msg = res.message || `Retrying ${res.queued} uncertain applications in background.`;
+      setNotice(msg);
+      emitToast({ title: "Self-Learning Recovery Started", message: msg, variant: "success" });
+      await load();
+    } catch (err: any) {
+      setNotice(`Retry error: ${err.message}`);
+      emitToast({ title: "Recovery Retry Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <SmartPreloader open={busy} title={busyLabel} subtitle={busySub} />
@@ -118,6 +140,9 @@ export default function ApplicationsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button onClick={retryUncertain} disabled={busy} className="btn-primary !py-1.5 text-xs flex items-center gap-1.5" title="Re-run self-learning adaptive form engine on submission_uncertain applications">
+            <RefreshCw className="w-3.5 h-3.5" /> Retry Uncertain (Self-Learning)
+          </button>
           <a href={exportReportURL("markdown")} className="btn-secondary !py-1.5 text-xs flex items-center gap-1">
             <Download className="w-3.5 h-3.5" /> Report (.md)
           </a>

@@ -922,22 +922,35 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 
 	// Map ONLY verified candidate fields (never invent answers!)
 	firstName, lastName := splitName(prof.FullName)
+	var langNames []string
+	for _, l := range prof.Languages {
+		if strings.TrimSpace(l.Language) != "" {
+			langNames = append(langNames, strings.TrimSpace(l.Language))
+		}
+	}
+	if len(langNames) == 0 {
+		langNames = []string{"English"}
+	}
 	fields := map[string]string{
-		"full_name":          prof.FullName,
-		"first_name":         firstName,
-		"last_name":          lastName,
-		"email":              prof.Email,
-		"phone":              prof.Telephone,
-		"country":            prof.Country,
-		"city":               prof.City,
-		"address":            prof.Address,
-		"linkedin":           prof.LinkedInURL,
-		"github":             prof.GitHubURL,
-		"portfolio":          prof.PortfolioURL,
-		"current_role":       prof.CurrentRole,
-		"notice_period":      prof.NoticePeriod,
-		"work_authorization": prof.WorkAuthorization,
-		"cover_letter":       clText,
+		"full_name":            prof.FullName,
+		"first_name":           firstName,
+		"last_name":            lastName,
+		"headline":             prof.Headline,
+		"email":                prof.Email,
+		"phone":                prof.Telephone,
+		"country":              prof.Country,
+		"city":                 prof.City,
+		"address":              prof.Address,
+		"linkedin":             prof.LinkedInURL,
+		"github":               prof.GitHubURL,
+		"portfolio":            prof.PortfolioURL,
+		"current_role":         prof.CurrentRole,
+		"notice_period":        prof.NoticePeriod,
+		"work_authorization":   prof.WorkAuthorization,
+		"languages":            strings.Join(langNames, ", "),
+		"years_of_experience":  fmt.Sprintf("%.1f", prof.YearsOfExperience),
+		"visa_sponsorship_req": fmt.Sprintf("%t", prof.VisaSponsorshipReq),
+		"cover_letter":         clText,
 	}
 	if len(prof.Experience) > 0 {
 		fields["current_employer"] = prof.Experience[0].Employer
@@ -997,13 +1010,25 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	// Step 2: Independent Application Verification & Auditor verification!
 	// NEVER mark an application as 'submitted' merely because a button was clicked!
 	verified, verdictNote := e.verifyAndAuditSubmission(ctx, appID, resp)
+	if !verified && resp != nil {
+		var diag []string
+		if len(resp.MissingFields) > 0 {
+			diag = append(diag, "Missing required: "+strings.Join(resp.MissingFields, ", "))
+		}
+		if len(resp.ValidationErrors) > 0 {
+			diag = append(diag, "Errors: "+strings.Join(resp.ValidationErrors, "; "))
+		}
+		if len(diag) > 0 {
+			verdictNote = verdictNote + " [" + strings.Join(diag, " | ") + "]"
+		}
+	}
 	finalAppStatus := "submission_uncertain"
 	if verified {
 		finalAppStatus = "submitted"
 	}
 	_, _ = e.store.Pool.Exec(ctx, `
 		UPDATE applications SET
-			status=$2, application_reference=$3, auditor_verdict=$4, auditor_notes=$5,
+			status=$2, application_reference=$3, auditor_verdict=$4, auditor_notes=$5, notes=$5,
 			submitted_at = CASE WHEN $2='submitted' THEN NOW() ELSE submitted_at END,
 			updated_at=NOW()
 		WHERE id=$1

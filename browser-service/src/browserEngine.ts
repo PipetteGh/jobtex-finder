@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Browser, BrowserContext, chromium, Page } from "playwright-core";
 import { validateBrowserURL } from "./egressGuard.js";
-import { inferFieldKeyFromLabel, LearnedFormSkill } from "./learnedFormSkill.js";
+import { inferFieldKeyFromLabel, LearnedFormSkill, resolveTruthfulScreeningAnswer } from "./learnedFormSkill.js";
 
 export interface BrowserEngineConfig {
   dataDir: string;
@@ -345,11 +345,12 @@ export class BrowserEngine {
         const applyTrigger = await page.evaluate(() => {
           const curH = window.location.hostname;
           const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|zur bewerbung|online bewerben|company portal|apply for this|apply for job|apply now|apply on|easy apply|^apply$|^bewerben$/i;
+          const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq/i;
           const anchors = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
           for (const a of anchors) {
             const txt = (a.textContent || "").replace(/\s+/g, " ").trim();
             const href = a.href || "";
-            if (!href.startsWith("http")) continue;
+            if (!href.startsWith("http") || reExclude.test(txt) || reExclude.test(href)) continue;
             if (reApply.test(txt) || a.matches('[data-test="apply-button"], a.postings-btn, a[href*="/apply"]')) {
               try {
                 if (new URL(href).hostname !== curH || /bewerb|apply|interested|oneclick/i.test(href) || /apply|interested|bewerben/i.test(txt)) {
@@ -430,25 +431,90 @@ export class BrowserEngine {
       }
 
       const filledFields: string[] = [];
+
+      // Universal smart control filler: supports native <select>, React-Select / ARIA comboboxes, and text inputs!
+      const fillSmartControl = async (loc: ReturnType<Page["locator"]>, value: string): Promise<boolean> => {
+        if (!value || !value.trim()) return false;
+        const info = await loc.evaluate((el) => ({
+          tag: el.tagName.toLowerCase(),
+          role: (el.getAttribute("role") || "").toLowerCase(),
+          autoComplete: (el.getAttribute("aria-autocomplete") || "").toLowerCase(),
+          cls: (el.className || "").toString().toLowerCase(),
+          hasPopup: (el.getAttribute("aria-haspopup") || "").toLowerCase(),
+        })).catch(() => ({ tag: "input", role: "", autoComplete: "", cls: "", hasPopup: "" }));
+
+        if (info.tag === "select") {
+          await loc.selectOption({ label: value }, { timeout: 1500 }).catch(async () => {
+            await loc.selectOption({ value }, { timeout: 1500 }).catch(async () => {
+              await loc.selectOption({ label: "Other / International" }, { timeout: 800 }).catch(async () => {
+                await loc.selectOption({ label: "Other" }, { timeout: 800 }).catch(async () => {
+                  await loc.selectOption({ index: 1 }, { timeout: 600 }).catch(() => { });
+                });
+              });
+            });
+          });
+          return true;
+        }
+
+        // React-Select / ARIA Combobox (Greenhouse, Lever, Ashby, SmartRecruiters, Workday!)
+        if (info.role === "combobox" || info.autoComplete === "list" || info.autoComplete === "both" || info.cls.includes("select__input") || info.hasPopup === "listbox") {
+          try {
+            await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
+            await loc.click({ timeout: 2000, force: true });
+            await page.waitForTimeout(180);
+            // Type search text to filter dropdown options
+            await loc.fill(value, { timeout: 2000 }).catch(async () => {
+              await page.keyboard.type(value, { delay: 20 }).catch(() => { });
+            });
+            await page.waitForTimeout(450);
+
+            // Try clicking exact/partial matching [role="option"] first
+            const options = page.locator('[role="option"]:visible, .select__option:visible, [class*="option"]:visible');
+            const optCount = await options.count().catch(() => 0);
+            if (optCount > 0) {
+              const lowerVal = value.toLowerCase();
+              let picked = false;
+              for (let i = 0; i < Math.min(optCount, 12); i++) {
+                const o = options.nth(i);
+                const txt = ((await o.textContent().catch(() => "")) || "").trim().toLowerCase();
+                if (txt === lowerVal || txt.startsWith(lowerVal) || txt.includes(lowerVal)) {
+                  await o.click({ timeout: 1500, force: true }).catch(() => { });
+                  picked = true;
+                  break;
+                }
+              }
+              if (!picked) {
+                // For Yes/No or autocomplete location lists, click the first visible option
+                await options.first().click({ timeout: 1500, force: true }).catch(() => { });
+              }
+              await page.waitForTimeout(150);
+              return true;
+            }
+            // Fallback: ArrowDown + Enter commits React-Select highlighted option
+            await page.keyboard.press("ArrowDown").catch(() => { });
+            await page.waitForTimeout(100);
+            await page.keyboard.press("Enter").catch(() => { });
+            await page.waitForTimeout(150);
+            return true;
+          } catch {
+            return false;
+          }
+        }
+
+        await loc.fill(value, { timeout: 2500 }).catch(() => { });
+        return true;
+      };
+
       const tryFill = async (selectors: string[], value: string | undefined, label: string) => {
         if (!value || !value.trim()) return;
         for (const sel of selectors) {
           const loc = page.locator(sel).first();
           if ((await loc.count()) > 0 && (await loc.isVisible())) {
-            const tag = await loc.evaluate((el) => el.tagName.toLowerCase());
-            if (tag === "select") {
-              await loc.selectOption({ label: value }, { timeout: 1500 }).catch(async () => {
-                await loc.selectOption({ value }, { timeout: 1500 }).catch(async () => {
-                  await loc.selectOption({ label: "Other / International" }, { timeout: 800 }).catch(async () => {
-                    await loc.selectOption({ label: "Other" }, { timeout: 800 }).catch(() => { });
-                  });
-                });
-              });
-            } else {
-              await loc.fill(value, { timeout: 3000 }).catch(() => { });
+            const ok = await fillSmartControl(loc, value);
+            if (ok) {
+              filledFields.push(label);
+              return;
             }
-            filledFields.push(label);
-            return;
           }
         }
       };
@@ -457,13 +523,15 @@ export class BrowserEngine {
       const f: Record<string, string> = { ...(req.fields || {}), source: (req.fields || {}).source || "Job Board" };
 
       const fillCurrentStep = async () => {
-        // 1. Apply any previously self-learned selectors for this domain FIRST!
+        // 1. Apply any previously self-learned selectors for this domain FIRST (self-correcting against latest classifier!)
         const learnedDomain = this.learnedSkill.getDomain(formHost);
         if (learnedDomain && learnedDomain.field_rules.length > 0) {
           for (const rule of learnedDomain.field_rules) {
-            const val = f[rule.field_key];
-            if (val && val.trim() && !filledFields.includes(rule.field_key)) {
-              await tryFill([rule.selector], val, rule.field_key);
+            const verifiedKey = inferFieldKeyFromLabel(rule.label_sample) || rule.field_key;
+            if (verifiedKey !== rule.field_key) continue; // self-correct stale rule
+            const val = resolveTruthfulScreeningAnswer(verifiedKey, rule.label_sample, f);
+            if (val && val.trim() && !filledFields.includes(verifiedKey)) {
+              await tryFill([rule.selector], val, verifiedKey);
             }
           }
         }
@@ -494,16 +562,23 @@ export class BrowserEngine {
           'form:not([action*="subscribe"]) textarea',
         ], f.cover_letter, "cover_letter_text");
 
-        // 3. Self-Learning Universal Label Scanner: dynamically maps ANY custom ATS field (e.g. Greenhouse question_12345)
-        // by inspecting its visible <label>, aria-label, placeholder, and nearby text, and persists newly learned mappings!
+        // 3. Self-Learning Universal Label Scanner: dynamically maps ANY custom ATS field (e.g. Greenhouse question_12345,
+        // React-Select Country/Location/Screening dropdowns) by inspecting visible <label>, aria-label, placeholder, and nearby text!
         const dynamicCandidates = await page.evaluate(() => {
-          const out: Array<{ selector: string; label: string; tag: string; type: string }> = [];
+          const out: Array<{ selector: string; label: string; tag: string; type: string; isCombobox: boolean }> = [];
           const els = Array.from(document.querySelectorAll("input, textarea, select")) as Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>;
           for (const el of els) {
             const tag = el.tagName.toLowerCase();
             const type = (el.getAttribute("type") || "text").toLowerCase();
             if (["hidden", "submit", "button", "checkbox", "radio", "file", "password"].includes(type)) continue;
-            if ((el as HTMLInputElement).value && (el as HTMLInputElement).value.trim().length > 0) continue;
+            const role = (el.getAttribute("role") || "").toLowerCase();
+            const isCombobox = role === "combobox" || (el.getAttribute("aria-autocomplete") || "").length > 0 || (el.className || "").toString().toLowerCase().includes("select__input");
+            // For non-combobox inputs, skip if already filled; for comboboxes, skip if parent container already shows a selected single-value pill
+            if (!isCombobox && (el as HTMLInputElement).value && (el as HTMLInputElement).value.trim().length > 0) continue;
+            if (isCombobox) {
+              const container = el.closest('[class*="select__control"], [class*="select-shell"], .select__value-container');
+              if (container && container.querySelector('[class*="single-value"], [class*="multi-value"]')) continue;
+            }
             const rect = el.getBoundingClientRect();
             if (rect.width === 0 || rect.height === 0) continue;
             let label = "";
@@ -516,35 +591,36 @@ export class BrowserEngine {
               if (parentLabel) label = (parentLabel.textContent || "").trim();
             }
             if (!label) {
+              const fieldWrap = el.closest('.field, .select, [class*="field"], [class*="question"]');
+              const lbl = fieldWrap?.querySelector("label");
+              if (lbl) label = (lbl.textContent || "").trim();
+            }
+            if (!label) {
               label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || "";
             }
             let selector = "";
             if (el.id) selector = `${tag}#${CSS.escape(el.id)}`;
             else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
             if (selector && label) {
-              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 120), tag, type });
+              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), tag, type, isCombobox });
             }
           }
-          return out.slice(0, 35);
+          return out.slice(0, 40);
         }).catch(() => []);
 
         for (const cand of dynamicCandidates) {
           const key = inferFieldKeyFromLabel(cand.label);
           if (!key) continue;
-          const val = f[key];
+          const val = resolveTruthfulScreeningAnswer(key, cand.label, f);
           if (!val || !val.trim()) continue;
           try {
             const loc = page.locator(cand.selector).first();
             if ((await loc.count()) > 0 && (await loc.isVisible())) {
-              if (cand.tag === "select") {
-                await loc.selectOption({ label: val }, { timeout: 1200 }).catch(async () => {
-                  await loc.selectOption({ index: 1 }, { timeout: 800 }).catch(() => { });
-                });
-              } else {
-                await loc.fill(val, { timeout: 2000 }).catch(() => { });
+              const ok = await fillSmartControl(loc, val);
+              if (ok) {
+                filledFields.push(`learned:${key}`);
+                this.learnedSkill.recordFieldMapping(formHost, cand.selector, cand.label, key);
               }
-              filledFields.push(`learned:${key}`);
-              this.learnedSkill.recordFieldMapping(formHost, cand.selector, cand.label, key);
             }
           } catch { }
         }
@@ -573,6 +649,15 @@ export class BrowserEngine {
               cvDone = true;
             }
           }
+          // Greenhouse Cover Letter "Enter manually" fallback if cover letter wasn't uploaded via file input
+          if (!clDone && !filledFields.includes("cover_letter_text") && f.cover_letter && f.cover_letter.trim()) {
+            const enterManualBtn = page.locator('button:has-text("Enter manually"):visible').last();
+            if ((await enterManualBtn.count()) > 0) {
+              await enterManualBtn.click({ timeout: 2000 }).catch(() => { });
+              await page.waitForTimeout(250);
+              await tryFill(['textarea[name*="cover" i]', 'textarea#cover_letter_text', 'form textarea'], f.cover_letter, "cover_letter_text");
+            }
+          }
         }
       };
 
@@ -593,9 +678,9 @@ export class BrowserEngine {
         }
       }
 
-      // Check for legal/work-auth/GDPR checkboxes on final step
-      const checkboxes = page.locator('input[type="checkbox"]:visible');
-      const cbCount = await checkboxes.count();
+      // Check for legal/work-auth/GDPR/privacy checkboxes (including custom-styled visually hidden checkboxes like Greenhouse Acknowledge/Confirm!)
+      const allFormCheckboxes = page.locator('form input[type="checkbox"], input[type="checkbox"]');
+      const cbCount = await allFormCheckboxes.count();
       const legalConsentRequired = cbCount > 0;
 
       // Stop here for human review if not authorized to submit OR legal consent not explicitly confirmed
@@ -618,9 +703,44 @@ export class BrowserEngine {
       }
 
       // User explicitly authorized submission & legal declarations!
-      for (let i = 0; i < cbCount; i++) {
-        await checkboxes.nth(i).check();
-      }
+      const checkAuthorizedConsents = async () => {
+        const cbs = page.locator('form input[type="checkbox"], input[type="checkbox"]');
+        const cnt = await cbs.count();
+        for (let i = 0; i < cnt; i++) {
+          const cb = cbs.nth(i);
+          const meta = await cb.evaluate((el) => {
+            const id = el.id || "";
+            const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || el.closest("label")?.textContent || el.closest("div")?.textContent || "";
+            return { checked: (el as HTMLInputElement).checked, text: lbl.toLowerCase().slice(0, 180) };
+          }).catch(() => ({ checked: true, text: "" }));
+          if (meta.checked) continue;
+          // Skip newsletter/marketing opt-ins; check privacy/GDPR/acknowledge/required legal boxes
+          if (/newsletter|marketing|promotional|updates/.test(meta.text) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz/.test(meta.text)) {
+            continue;
+          }
+          await cb.check({ force: true, timeout: 1500 }).catch(async () => {
+            await cb.click({ force: true, timeout: 1500 }).catch(() => { });
+          });
+        }
+        // Also click custom Acknowledge/Confirm checkbox wrappers/labels (e.g. Greenhouse Candidate Privacy Policy)
+        const ackTargets = page.locator('label:has-text("Acknowledge"):visible, label:has-text("Confirm"):visible, span:has-text("Acknowledge/Confirm"):visible, label:has-text("Datenschutz"):visible');
+        const ackCnt = await ackTargets.count().catch(() => 0);
+        for (let i = 0; i < Math.min(ackCnt, 4); i++) {
+          const target = ackTargets.nth(i);
+          const alreadyChecked = await target.evaluate((el) => {
+            const forId = el.getAttribute("for");
+            const wrap = el.closest("div, label, fieldset");
+            const inp = (forId ? document.getElementById(forId) : (el.querySelector("input") || wrap?.querySelector('input[type="checkbox"], input[type="radio"]'))) as HTMLInputElement | null;
+            return inp ? inp.checked : false;
+          }).catch(() => false);
+          if (!alreadyChecked) {
+            await target.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
+            await target.click({ force: true, timeout: 1500 }).catch(() => { });
+          }
+        }
+      };
+
+      await checkAuthorizedConsents();
 
       const submitBtn = page.locator('#submit-application-btn:visible, button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Submit application"):visible, button:has-text("Apply"):visible, button:has-text("Bewerbung absenden"):visible, button:has-text("Jetzt bewerben"):visible, button:has-text("Absenden"):visible, button:has-text("Abschicken"):visible, button:has-text("Bewerben"):visible').first();
       if ((await submitBtn.count()) === 0) {
@@ -635,39 +755,61 @@ export class BrowserEngine {
         };
       }
 
+      const inspectPostSubmit = () =>
+        page.evaluate(() => {
+          const text = (document.body?.innerText || "").trim();
+          const refEl = document.querySelector("#reference-number");
+          let ref = refEl?.textContent?.trim() || "";
+          if (!ref) {
+            const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
+            if (m) ref = m[0];
+          }
+          const confirmed = /successfully submitted|thank you for applying|thank you for your application|application received|application confirmed|we have received your application|application has been sent|we've received your application|eingangsbestätigung|vielen dank für ihre bewerbung|bewerbung.*erfolgreich/i.test(text);
+          const duplicate = /duplicate application|already applied|already received/i.test(text);
+          const missing: string[] = [];
+          const errors: string[] = [];
+          if (!confirmed) {
+            document.querySelectorAll("input:invalid, select:invalid, textarea:invalid, [aria-invalid='true']").forEach((el) => {
+              const id = el.id || "";
+              const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || el.getAttribute("aria-label") || el.getAttribute("name") || "";
+              const clean = lbl.replace(/\s+/g, " ").trim().slice(0, 60);
+              if (clean && !missing.includes(clean)) missing.push(clean);
+            });
+            document.querySelectorAll('[role="alert"], .error, .field-error, .invalid-feedback, .frc-captcha, [class*="error-message"]').forEach((el) => {
+              const t = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
+              if (t.length >= 4 && !errors.includes(t)) errors.push(t);
+            });
+          }
+          return { text: text.slice(0, 1500), ref, confirmed, duplicate, missing: missing.slice(0, 10), errors: errors.slice(0, 6) };
+        });
+
       await Promise.all([
-        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { }),
-        submitBtn.click(),
+        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => { }),
+        submitBtn.click({ timeout: 5000 }).catch(() => { }),
       ]);
-      await page.waitForTimeout(1500);
+      await page.waitForTimeout(1800);
+
+      let verify = await inspectPostSubmit();
+
+      // SELF-LEARNING REPAIR PASS: if submission wasn't confirmed and validation errors / missing fields remain,
+      // re-run the adaptive combobox/checkbox/field filler to repair missed fields and retry Submit once!
+      if (!verify.confirmed && !verify.duplicate && (verify.missing.length > 0 || verify.errors.length > 0)) {
+        if (!(await detectChallenge())) {
+          await fillCurrentStep();
+          await checkAuthorizedConsents();
+          const retrySubmit = page.locator('#submit-application-btn:visible, button[type="submit"]:visible, input[type="submit"]:visible, button:has-text("Submit application"):visible, button:has-text("Bewerbung absenden"):visible').first();
+          if ((await retrySubmit.count()) > 0) {
+            await Promise.all([
+              page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => { }),
+              retrySubmit.click({ timeout: 5000 }).catch(() => { }),
+            ]);
+            await page.waitForTimeout(2000);
+            verify = await inspectPostSubmit();
+          }
+        }
+      }
 
       const postShot = await this.saveScreenshot(page, "confirmation");
-      const verify = await page.evaluate(() => {
-        const text = (document.body?.innerText || "").trim();
-        const refEl = document.querySelector("#reference-number");
-        let ref = refEl?.textContent?.trim() || "";
-        if (!ref) {
-          const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
-          if (m) ref = m[0];
-        }
-        const confirmed = /successfully submitted|thank you for applying|thank you for your application|application received|application confirmed|we have received your application|application has been sent|eingangsbestätigung|vielen dank für ihre bewerbung|bewerbung.*erfolgreich/i.test(text);
-        const duplicate = /duplicate application|already applied|already received/i.test(text);
-        const missing: string[] = [];
-        const errors: string[] = [];
-        if (!confirmed) {
-          document.querySelectorAll("input:invalid, select:invalid, textarea:invalid, [aria-invalid='true']").forEach((el) => {
-            const id = el.id || "";
-            const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || el.getAttribute("aria-label") || el.getAttribute("name") || "";
-            const clean = lbl.replace(/\s+/g, " ").trim().slice(0, 60);
-            if (clean && !missing.includes(clean)) missing.push(clean);
-          });
-          document.querySelectorAll('[role="alert"], .error, .field-error, .invalid-feedback, .frc-captcha').forEach((el) => {
-            const t = (el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120);
-            if (t.length >= 4 && !errors.includes(t)) errors.push(t);
-          });
-        }
-        return { text: text.slice(0, 1500), ref, confirmed, duplicate, missing: missing.slice(0, 10), errors: errors.slice(0, 6) };
-      });
 
       const hasRealFormFill = filledFields.some((k) =>
         ["first_name", "last_name", "full_name", "cv_upload", "cover_letter_upload", "learned:first_name", "learned:full_name", "learned:email"].includes(k)

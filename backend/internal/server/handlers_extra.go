@@ -270,6 +270,53 @@ func (s *Server) handleApproveApplication(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Limit int `json:"limit"`
+	}
+	_ = decodeJSON(r, &body)
+	if body.Limit <= 0 || body.Limit > 25 {
+		body.Limit = 12
+	}
+	u := currentUser(r)
+	_, _ = s.Skills.InvokeSkill(r.Context(), "uncertain-submission-recovery", "browser_automation", nil, nil, "batch-retry")
+
+	rows, err := s.Store.Pool.Query(r.Context(), `
+		SELECT id FROM applications
+		WHERE status='submission_uncertain' AND COALESCE(application_url,'') <> ''
+		ORDER BY updated_at DESC LIMIT $1
+	`, body.Limit)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+
+	if len(ids) > 0 {
+		uidCopy := u.ID
+		go func(appIDs []string) {
+			sem := make(chan struct{}, 2)
+			for _, aid := range appIDs {
+				sem <- struct{}{}
+				go func(id string) {
+					defer func() { <-sem }()
+					_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "Self-learning uncertain-submission recovery retry")
+				}(aid)
+			}
+		}(ids)
+	}
+
+	s.Store.RecordAudit(r.Context(), &u.ID, u.Email, "applications.retry_uncertain", "applications", "", clientIP(r), "success", map[string]any{"queued": len(ids)})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "queued": len(ids), "message": fmt.Sprintf("Self-learning recovery engine retrying %d uncertain application(s) in background.", len(ids))})
+}
+
 func (s *Server) handleGenerateInterviewPrep(w http.ResponseWriter, r *http.Request) {
 	appID := r.PathValue("id")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "interview-preparation", "interview_prep", nil, nil, appID)
