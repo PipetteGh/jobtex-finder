@@ -448,7 +448,8 @@ func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, COALESCE(task_id::text,''), COALESCE(application_id::text,''), COALESCE(skill_id::text,''),
 		       request_type, title, description, payload, status, decision_source, decision_note, decided_at, created_at
-		FROM approval_requests WHERE ($1='all' OR status=$1) ORDER BY created_at DESC LIMIT 100
+		FROM approval_requests WHERE ($1='all' OR status=$1)
+		ORDER BY CASE WHEN request_type='email_otp' AND status='pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100
 	`, status)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

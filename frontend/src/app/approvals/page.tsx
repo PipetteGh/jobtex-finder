@@ -171,15 +171,22 @@ export default function ApprovalsPage() {
         ) : (
           approvals.map((ap) => {
             const jobURL = ap.payload?.application_url || ap.payload?.url || "";
+            const isOtp = ap.status === "pending" && (ap.request_type === "email_otp" || Boolean(ap.payload?.otp_session_id));
             return (
-              <div key={ap.id} className="card p-4 flex flex-wrap items-center justify-between gap-3">
+              <div key={ap.id} className={`card p-4 flex flex-wrap items-center justify-between gap-3 ${isOtp ? "border-2 border-teal-500 bg-teal-500/10" : ""}`}>
                 <div className="space-y-1 text-xs max-w-2xl">
                   <div className="font-semibold flex flex-wrap items-center gap-2">
+                    {isOtp && <Badge className="bg-teal-600 text-white text-[10px]">ACTIVE EMAIL OTP · 1 AT A TIME</Badge>}
                     {ap.title}
                     <Badge variant="secondary" className="text-[10px]">{ap.request_type}</Badge>
                     <span className={`badge ${statusColor(ap.status)}`}>{ap.status}</span>
                   </div>
-                  <div className="text-muted-foreground">{ap.description}</div>
+                  <div className={isOtp ? "text-foreground font-medium" : "text-muted-foreground"}>{ap.description}</div>
+                  {isOtp && ap.payload?.sent_at && (
+                    <div className="text-[11px] text-teal-700 dark:text-teal-300 font-medium">
+                      Check your email for the code sent at <strong>{ap.payload.sent_at}</strong> (other Greenhouse jobs are paused in queue until you submit this one so codes never conflict).
+                    </div>
+                  )}
                   <div className="text-[11px] text-muted-foreground">
                     Created: {formatDateTime(ap.created_at)}
                     {ap.decided_at ? ` · Decided: ${formatDateTime(ap.decided_at)} (${ap.decision_note || ap.decision_source})` : ""}

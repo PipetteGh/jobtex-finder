@@ -41,6 +41,7 @@ type Engine struct {
 	skills    *skills.Service
 
 	mu       sync.Mutex
+	otpMu    sync.Mutex
 	runners  map[string]*taskRunner
 	baseCtx  context.Context
 	baseStop context.CancelFunc
@@ -966,6 +967,24 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	}
 
 	if shouldSubmit {
+		// Serialized Greenhouse / OTP Gate: allow ONLY ONE active email_otp verification at a time across all workers
+		// so multiple workers NEVER send 2-4 conflicting OTP emails at once!
+		if strings.Contains(strings.ToLower(appURL), "greenhouse.io") || strings.Contains(strings.ToLower(emp), "cloudflare") {
+			e.otpMu.Lock()
+			var activeOtpTitle string
+			_ = e.store.Pool.QueryRow(ctx, `
+				SELECT title FROM approval_requests
+				WHERE request_type='email_otp' AND status='pending' AND application_id <> $1
+				ORDER BY created_at DESC LIMIT 1
+			`, appID).Scan(&activeOtpTitle)
+			e.otpMu.Unlock()
+			if activeOtpTitle != "" {
+				note := fmt.Sprintf("Queued for serialized Email OTP (waiting for active verification: %s). Will auto-start immediately once you submit the current OTP code.", activeOtpTitle)
+				_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='ready_for_review', notes=$2, updated_at=NOW() WHERE id=$1`, appID, note)
+				e.recordAppEvent(ctx, appID, "pending_approval", "ready_for_review", workerID, note)
+				return map[string]any{"summary": note, "status": "ready_for_review", "otp_queued": true}, nil, nil
+			}
+		}
 		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='submitting', updated_at=NOW() WHERE id=$1`, appID)
 		e.recordAppEvent(ctx, appID, "pending_approval", "submitting", workerID, "Submitting authorized application via Playwright.")
 	}
@@ -985,23 +1004,24 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	}
 
 	if resp.OTPRequired && resp.OTPSessionID != "" {
-		prompt := nonEmpty(resp.OTPPrompt, "An email verification code was sent to your inbox. Enter the code below to complete submission.")
+		sentAt := time.Now().Format("3:04:05 PM")
+		prompt := fmt.Sprintf("Code sent at %s to %s — %s", sentAt, prof.Email, nonEmpty(resp.OTPPrompt, "Enter the verification code from your newest email to complete submission."))
 		_, _ = e.store.Pool.Exec(ctx, `
 			UPDATE applications SET status='pending_approval', notes=$2, form_snapshot=$3, updated_at=NOW() WHERE id=$1
-		`, appID, prompt, map[string]any{"otp_required": true, "otp_session_id": resp.OTPSessionID, "otp_prompt": prompt, "filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath})
-		e.recordAppEvent(ctx, appID, "submitting", "pending_approval", workerID, "Email verification OTP sent by employer — waiting for user to enter code.")
+		`, appID, prompt, map[string]any{"otp_required": true, "otp_session_id": resp.OTPSessionID, "otp_prompt": prompt, "sent_at": sentAt, "employer": emp, "position": pos, "filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath})
+		e.recordAppEvent(ctx, appID, "submitting", "pending_approval", workerID, "Email verification OTP sent by employer at "+sentAt+" — waiting for user to enter code.")
 		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "email_otp", fmt.Sprintf("Enter Email OTP Code: %s @ %s", pos, emp), prompt, map[string]any{
-			"url": appURL, "otp_session_id": resp.OTPSessionID, "otp_prompt": prompt, "screenshot": resp.ScreenshotPath, "filled_fields": resp.FilledFields,
+			"url": appURL, "otp_session_id": resp.OTPSessionID, "otp_prompt": prompt, "sent_at": sentAt, "employer": emp, "position": pos, "screenshot": resp.ScreenshotPath, "filled_fields": resp.FilledFields,
 		})
 		e.hub.Publish(ctx, ActivityEvent{
 			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "otp_required", Severity: "warning",
-			Message: fmt.Sprintf("Employer sent email OTP verification code for %s at %s — enter your code in Approvals to finish submission.", pos, emp),
-			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "otp_session_id": resp.OTPSessionID},
+			Message: fmt.Sprintf("Email OTP sent at %s for %s at %s — enter your code in Approvals to finish submission (other Greenhouse jobs are paused in queue so codes never conflict).", sentAt, pos, emp),
+			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "otp_session_id": resp.OTPSessionID, "sent_at": sentAt},
 		})
 		if e.notifier != nil {
-			e.notifier.Notify(ctx, &prof.UserID, "otp_required", "warning", "Email OTP Verification Needed", fmt.Sprintf("%s at %s sent a verification code to your email. Enter it in Approvals to submit.", pos, emp), map[string]any{"application_id": appID, "otp_session_id": resp.OTPSessionID})
+			e.notifier.Notify(ctx, &prof.UserID, "otp_required", "warning", "Email OTP Verification Needed", fmt.Sprintf("Code sent at %s for %s at %s. Open Approvals to enter your code.", sentAt, pos, emp), map[string]any{"application_id": appID, "otp_session_id": resp.OTPSessionID})
 		}
-		return map[string]any{"summary": prompt, "status": "pending_approval", "otp_required": true, "otp_session_id": resp.OTPSessionID, "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
+		return map[string]any{"summary": prompt, "status": "pending_approval", "otp_required": true, "otp_session_id": resp.OTPSessionID, "sent_at": sentAt, "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
 	}
 
 	if resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !operatorApproved) {
@@ -1142,9 +1162,24 @@ func (e *Engine) SubmitApplicationOTP(ctx context.Context, appID, userID, otpSes
 		Message: fmt.Sprintf("Email OTP submitted for %s at %s: %s (%s)", pos, emp, finalStatus, verdictNote),
 		Data:    map[string]any{"application_id": appID, "reference": resp.ReferenceNumber},
 	})
+
+	// Auto-advance serialized Greenhouse OTP queue: start the NEXT single queued Greenhouse/Cloudflare job cleanly!
+	var nextAppID, nextPos, nextEmp string
+	_ = e.store.Pool.QueryRow(ctx, `
+		SELECT id, position_title, employer_name FROM applications
+		WHERE status='ready_for_review' AND notes ILIKE '%serialized Email OTP%' AND id <> $1
+		ORDER BY updated_at ASC LIMIT 1
+	`, appID).Scan(&nextAppID, &nextPos, &nextEmp)
+	if nextAppID != "" {
+		go func(aid, uid string) {
+			_, _ = e.AuthorizeApplication(context.Background(), aid, uid, "Auto-advanced next serialized Greenhouse OTP application")
+		}(nextAppID, userID)
+	}
+
 	return map[string]any{
 		"ok": true, "status": finalStatus, "confirmed": verified, "reference": resp.ReferenceNumber,
 		"summary": verdictNote, "screenshot_path": resp.ScreenshotPath,
+		"next_otp_queued_app": nextAppID, "next_otp_title": strings.TrimSpace(nextPos + " @ " + nextEmp),
 	}, nil
 }
 
@@ -1294,10 +1329,12 @@ func (e *Engine) createApprovalRequest(ctx context.Context, taskID, intentID, ap
 			}
 		}
 	}
-	_, _ = e.store.Pool.Exec(ctx, `
+	if _, err := e.store.Pool.Exec(ctx, `
 		INSERT INTO approval_requests (task_id, intent_id, application_id, request_type, title, description, payload, status)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,'pending')
-	`, nullPtr(taskID), nullPtr(intentID), nullPtr(appID), reqType, title, desc, nonNilMap(payload))
+	`, nullPtr(taskID), nullPtr(intentID), nullPtr(appID), reqType, title, desc, nonNilMap(payload)); err != nil {
+		log.Printf("[approvals] failed to insert approval_request type=%s app=%s: %v", reqType, appID, err)
+	}
 }
 
 func (e *Engine) recordAppEvent(ctx context.Context, appID, fromStatus, toStatus, actor, msg string) {
