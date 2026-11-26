@@ -816,30 +816,34 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		return map[string]any{"summary": "Queued assisted review", "waiting_approval": true}, nil, nil
 	}
 
-	// Step 1: Analyze the live form via Playwright
+	// Step 1: Analyze the live form via Playwright (skip redundant second page load when operator already approved)
 	e.hub.Publish(ctx, ActivityEvent{
 		TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "browser_open", Severity: "info",
 		Message: fmt.Sprintf("Browser Worker opened application page for %s at %s.", pos, emp),
 		Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "url": appURL},
 	})
-	analysis, err := e.browser.AnalyzeForm(ctx, nil, &appID, &ci.TaskID, workerID, appURL)
-	if err != nil {
-		// Fallback gracefully to assisted workflow if external site is unreachable or blocked
-		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes=$2, updated_at=NOW() WHERE id=$1`, appID, "Assisted workflow required: "+err.Error())
-		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "application_submission", fmt.Sprintf("Assisted Apply Required: %s @ %s", pos, emp), err.Error(), map[string]any{"url": appURL})
-		return map[string]any{"summary": "Switched to assisted workflow: " + err.Error(), "waiting_approval": true}, nil, nil
-	}
+	analysis := &browserclient.FormAnalysisResult{}
+	if !operatorApproved {
+		var aErr error
+		analysis, aErr = e.browser.AnalyzeForm(ctx, nil, &appID, &ci.TaskID, workerID, appURL)
+		if aErr != nil {
+			// Fallback gracefully to assisted workflow if external site is unreachable or blocked
+			_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes=$2, updated_at=NOW() WHERE id=$1`, appID, "Assisted workflow required: "+aErr.Error())
+			e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "application_submission", fmt.Sprintf("Assisted Apply Required: %s @ %s", pos, emp), aErr.Error(), map[string]any{"url": appURL})
+			return map[string]any{"summary": "Switched to assisted workflow: " + aErr.Error(), "waiting_approval": true}, nil, nil
+		}
 
-	// Never bypass CAPTCHA / MFA / auth walls! Pause and ask user.
-	if analysis.HasCaptchaOrMFA || analysis.RequiresAuthentication {
-		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes='Paused: authentication or CAPTCHA/MFA challenge detected — human intervention required', updated_at=NOW() WHERE id=$1`, appID)
-		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "browser_challenge", fmt.Sprintf("Human Assistance Needed (Login/CAPTCHA): %s @ %s", pos, emp), "Complete authentication or verification challenge in Browser Sessions, then approve.", map[string]any{"url": appURL, "screenshot": analysis.ScreenshotPath})
-		e.hub.Publish(ctx, ActivityEvent{
-			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "challenge_paused", Severity: "warning",
-			Message: fmt.Sprintf("Browser Worker paused at %s (%s): CAPTCHA/login detected — awaiting human assistance.", emp, pos),
-			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID},
-		})
-		return map[string]any{"summary": "Paused on CAPTCHA/auth challenge", "waiting_approval": true}, map[string]any{"screenshot": analysis.ScreenshotPath}, nil
+		// Never bypass CAPTCHA / MFA / auth walls! Pause and ask user.
+		if analysis.HasCaptchaOrMFA || analysis.RequiresAuthentication {
+			_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes='Paused: authentication or CAPTCHA/MFA challenge detected — human intervention required', updated_at=NOW() WHERE id=$1`, appID)
+			e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "browser_challenge", fmt.Sprintf("Human Assistance Needed (Login/CAPTCHA): %s @ %s", pos, emp), "Complete authentication or verification challenge in Browser Sessions, then approve.", map[string]any{"url": appURL, "screenshot": analysis.ScreenshotPath})
+			e.hub.Publish(ctx, ActivityEvent{
+				TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "challenge_paused", Severity: "warning",
+				Message: fmt.Sprintf("Browser Worker paused at %s (%s): CAPTCHA/login detected — awaiting human assistance.", emp, pos),
+				Data:    map[string]any{"intent_id": ci.ID, "application_id": appID},
+			})
+			return map[string]any{"summary": "Paused on CAPTCHA/auth challenge", "waiting_approval": true}, map[string]any{"screenshot": analysis.ScreenshotPath}, nil
+		}
 	}
 
 	// Map ONLY verified candidate fields (never invent answers!)
