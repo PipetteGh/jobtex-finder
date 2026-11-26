@@ -17,7 +17,7 @@ func GenerateInterviewPrep(ctx context.Context, store *db.Store, router *llm.Rou
 	var reqSkills []string
 	err := store.Pool.QueryRow(ctx, `
 		SELECT a.candidate_id, a.vacancy_id, a.employer_name, a.position_title,
-		       COALESCE(v.description_raw,''), COALESCE(v.required_skills,'[]'::jsonb)
+		       COALESCE(v.description_raw,''), COALESCE(v.required_skills,'{}'::text[])
 		FROM applications a LEFT JOIN vacancies v ON v.id = a.vacancy_id
 		WHERE a.id=$1
 	`, appID).Scan(&candID, &vacID, &employer, &pos, &desc, &reqSkills)

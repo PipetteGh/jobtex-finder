@@ -1,7 +1,9 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Download, FileCheck2, MessageSquarePlus, ShieldCheck, XCircle } from "lucide-react";
+import { CheckCircle2, Download, ExternalLink, FileCheck2, MessageSquarePlus, ShieldCheck, XCircle } from "lucide-react";
+import { CardGridSkeleton, SmartPreloader } from "@/components/Skeletons";
+import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, exportReportURL, formatDateTime, statusColor } from "@/lib/api";
 
 export default function ApplicationsPage() {
@@ -10,18 +12,27 @@ export default function ApplicationsPage() {
   const [detail, setDetail] = useState<any>(null);
   const [prep, setPrep] = useState<any>(null);
   const [filter, setFilter] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [busyLabel, setBusyLabel] = useState("Processing…");
+  const [busySub, setBusySub] = useState("");
   const [notice, setNotice] = useState("");
 
   const load = async () => {
-    const [aRes, apRes] = await Promise.all([
-      apiFetch<{ applications: any[] }>(`/api/applications${filter ? `?status=${filter}` : ""}`).catch(() => ({ applications: [] })),
-      apiFetch<{ approvals: any[] }>("/api/approvals?status=pending").catch(() => ({ approvals: [] })),
-    ]);
-    setApps(aRes.applications || []);
-    setApprovals(apRes.approvals || []);
+    try {
+      const [aRes, apRes] = await Promise.all([
+        apiFetch<{ applications: any[] }>(`/api/applications${filter ? `?status=${filter}` : ""}`).catch(() => ({ applications: [] })),
+        apiFetch<{ approvals: any[] }>("/api/approvals?status=pending").catch(() => ({ approvals: [] })),
+      ]);
+      setApps(aRes.applications || []);
+      setApprovals(apRes.approvals || []);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
+    setLoading(true);
     load();
   }, [filter]);
 
@@ -29,39 +40,76 @@ export default function ApplicationsPage() {
     setPrep(null);
     const res = await apiFetch(`/api/applications/${id}`).catch(() => null);
     if (res) setDetail(res);
-    const p = await apiFetch(`/api/applications/${id}/interview-prep`).catch(() => null);
+    const p = await apiFetch<{ interview_prep?: any }>(`/api/applications/${id}/interview-prep`).catch(() => null);
     if (p?.interview_prep) setPrep(p.interview_prep);
   };
 
   const approveAndSubmit = async (appId: string) => {
     setNotice("");
+    setBusyLabel("Submitting Authorized Application…");
+    setBusySub("Playwright is attaching your CV, completing the form, and running the Verification Auditor");
+    setBusy(true);
     try {
-      await apiFetch(`/api/applications/${appId}/approve`, { method: "POST", body: JSON.stringify({ note: "Approved via dashboard" }) });
-      setNotice("Application authorized for live Playwright submission & verification.");
+      const res = await apiFetch<any>(`/api/applications/${appId}/approve`, { method: "POST", body: JSON.stringify({ note: "Approved via dashboard" }) });
+      const msg = res?.status === "submitted"
+        ? `Verified submitted! Confirmation ref: ${res.reference || "captured"}.`
+        : res?.summary || "Application authorized for live Playwright submission & verification.";
+      setNotice(msg);
+      emitToast({
+        title: res?.status === "submitted" ? "Application Submitted" : "Submission Update",
+        message: msg,
+        variant: res?.status === "submitted" ? "success" : "info",
+      });
       await load();
       await inspect(appId);
     } catch (err: any) {
       setNotice(`Error: ${err.message}`);
+      emitToast({ title: "Submission Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
     }
   };
 
   const decideApproval = async (approvalId: string, decision: "approved" | "rejected") => {
+    setBusyLabel(decision === "approved" ? "Approving & Executing…" : "Rejecting Request…");
+    setBusySub("Updating approval gate and application workflow");
+    setBusy(true);
     try {
       await apiFetch(`/api/approvals/${approvalId}/decide`, { method: "POST", body: JSON.stringify({ decision, note: `Operator ${decision}` }) });
-      setNotice(`Approval request ${decision}.`);
+      const msg = `Approval request ${decision}.`;
+      setNotice(msg);
+      emitToast({ title: decision === "approved" ? "Approved & Executing" : "Rejected", message: msg, variant: decision === "approved" ? "success" : "warning" });
       await load();
     } catch (err: any) {
       setNotice(`Error: ${err.message}`);
+      emitToast({ title: "Approval Error", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
     }
   };
 
   const generatePrep = async (appId: string) => {
-    const res = await apiFetch<{ interview_prep: any }>(`/api/applications/${appId}/interview-prep`, { method: "POST" });
-    setPrep(res.interview_prep);
+    setNotice("");
+    setBusyLabel("Generating Interview Prep Brief…");
+    setBusySub("Analyzing vacancy requirements and crafting tailored technical, behavioral & gap-mitigation coaching via LLM");
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ interview_prep: any }>(`/api/applications/${appId}/interview-prep`, { method: "POST" });
+      if (res?.interview_prep) {
+        setPrep(res.interview_prep);
+        emitToast({ title: "Interview Prep Brief Ready", message: "Tailored technical, behavioral, and gap mitigation notes generated.", variant: "success" });
+      }
+    } catch (err: any) {
+      setNotice(`Interview prep error: ${err.message}`);
+      emitToast({ title: "Interview Prep Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
     <div className="space-y-6">
+      <SmartPreloader open={busy} title={busyLabel} subtitle={busySub} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold">Applications & Approval Gates</h1>
@@ -119,7 +167,9 @@ export default function ApplicationsPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-2.5">
-          {apps.length === 0 ? (
+          {loading ? (
+            <CardGridSkeleton count={5} />
+          ) : apps.length === 0 ? (
             <div className="card p-8 text-center text-sm text-[var(--fg-muted)]">No applications recorded yet.</div>
           ) : (
             apps.map((a) => (
@@ -173,20 +223,34 @@ export default function ApplicationsPage() {
                 )}
               </div>
 
-              <button onClick={() => generatePrep(detail.application.id)} className="btn-secondary w-full flex items-center justify-center gap-1.5">
+              <button onClick={() => generatePrep(detail.application.id)} disabled={busy} className="btn-secondary w-full flex items-center justify-center gap-1.5">
                 <MessageSquarePlus className="w-3.5 h-3.5" /> Generate Interview Prep Brief
               </button>
 
               {prep && (
                 <div className="p-3 rounded bg-teal-500/10 border border-teal-500/30 space-y-2">
-                  <div className="font-semibold text-teal-500">Interview Prep Questions</div>
+                  {prep.company_brief && (
+                    <div>
+                      <div className="font-semibold text-teal-600 dark:text-teal-400">Role &amp; Company Brief</div>
+                      <div className="text-[11px] text-[var(--fg-muted)] mt-0.5">{prep.company_brief}</div>
+                    </div>
+                  )}
+                  <div className="font-semibold text-teal-600 dark:text-teal-400">Technical Questions</div>
                   <ul className="list-disc pl-4 space-y-1">
                     {(prep.technical_questions || []).map((q: string, i: number) => <li key={i}>{q}</li>)}
                   </ul>
-                  <div className="font-semibold text-teal-500 pt-1">Behavioral</div>
+                  <div className="font-semibold text-teal-600 dark:text-teal-400 pt-1">Behavioral Questions</div>
                   <ul className="list-disc pl-4 space-y-1">
                     {(prep.behavioral_questions || []).map((q: string, i: number) => <li key={i}>{q}</li>)}
                   </ul>
+                  {Array.isArray(prep.gap_mitigation_notes) && prep.gap_mitigation_notes.length > 0 && (
+                    <div>
+                      <div className="font-semibold text-teal-600 dark:text-teal-400 pt-1">Gap Mitigation Notes</div>
+                      <ul className="list-disc pl-4 space-y-1">
+                        {prep.gap_mitigation_notes.map((n: string, i: number) => <li key={i}>{n}</li>)}
+                      </ul>
+                    </div>
+                  )}
                 </div>
               )}
 
