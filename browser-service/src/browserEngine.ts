@@ -125,12 +125,26 @@ export class BrowserEngine {
       await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
       await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => { });
 
-      // Attempt to fill search box if keywords provided and page has no job links yet
-      if (keywords.length > 0 && !/\/suche\/|\/jobs\//i.test(page.url())) {
-        const searchInput = page.locator('input[type="search"], input[name*="q"], input[name*="search"], input[placeholder*="Search" i], input[placeholder*="Such" i]').first();
-        if ((await searchInput.count()) > 0 && (await searchInput.isVisible())) {
-          await searchInput.fill(keywords[0]);
-          await searchInput.press("Enter");
+      // Dismiss EU GDPR cookie consent banners cleanly so listings & links are visible
+      await page.evaluate(() => {
+        const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|ok, got it|i agree)$/i;
+        const btns = Array.from(document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]')) as HTMLElement[];
+        for (const b of btns) {
+          const txt = (b.textContent || (b as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
+          if (txt && reConsent.test(txt)) {
+            try { b.click(); } catch { }
+            break;
+          }
+        }
+      }).catch(() => { });
+      await page.waitForTimeout(700);
+
+      // Attempt to fill search box if keywords provided and URL looks like a generic homepage without query params
+      if (keywords.length > 0 && !/\/suche\/|\/jobs\/|\/prace\/|\/praca\/|\/JobAds\/|\?.*(q=|keyw=|term=|query=|k=|category=)/i.test(page.url())) {
+        const searchInput = page.locator('input[type="search"], input[name*="q"], input[name*="search"], input[name*="keyw"], input[placeholder*="Search" i], input[placeholder*="Such" i], input[placeholder*="Job" i], input[placeholder*="Keyword" i]').first();
+        if ((await searchInput.count()) > 0 && (await searchInput.isVisible().catch(() => false))) {
+          await searchInput.fill(keywords[0]).catch(() => { });
+          await searchInput.press("Enter").catch(() => { });
           await page.waitForLoadState("domcontentloaded", { timeout: 10000 }).catch(() => { });
           await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => { });
         }
@@ -142,16 +156,22 @@ export class BrowserEngine {
       const jobs = await page.evaluate((maxItems: number) => {
         const results: Array<Record<string, unknown>> = [];
         const seenUrls = new Set<string>();
+        const reBoilerplate = /^(home|login|log in|sign in|sign up|register|privacy|cookies?|terms|about|contact|help|faq|blog|menu|next|previous|back|more|search|filter|all jobs|post a job|employers?|for employers?|my account|save|saved|share|apply|read more|view all|skip to|create alert)$/i;
+        const reBadHref = /\/(login|signin|sign-in|register|signup|privacy|cookie|terms|gdpr|about|contact|faq|help|employer|pricing|blog|news|press|logout|account)(\/|\?|$)|^mailto:|^tel:|^javascript:/i;
+
         const pushJob = (j: Record<string, unknown>) => {
           if (results.length >= maxItems) return;
-          const title = String(j.title || "").trim();
+          const title = String(j.title || "").replace(/\s+/g, " ").trim();
           const url = String(j.application_url || "").trim();
-          if (title.length < 4) return;
+          if (title.length < 5 || title.length > 180) return;
+          if (reBoilerplate.test(title)) return;
+          if (!url.startsWith("http") || reBadHref.test(url)) return;
           const key = `${title.toLowerCase()}|${url.toLowerCase()}`;
           if (seenUrls.has(key)) return;
           seenUrls.add(key);
-          results.push(j);
+          results.push({ ...j, title, application_url: url });
         };
+
         // 1. Parse Schema.org JobPosting JSON-LD (including @graph & ItemList)
         document.querySelectorAll('script[type="application/ld+json"]').forEach((sc) => {
           try {
@@ -163,11 +183,12 @@ export class BrowserEngine {
               if (Array.isArray(item["@graph"])) queue.push(...item["@graph"]);
               if (Array.isArray(item.itemListElement)) queue.push(...item.itemListElement.map((x: any) => x?.item || x));
               if (item["@type"] === "JobPosting") {
+                const locObj = Array.isArray(item.jobLocation) ? item.jobLocation[0] : item.jobLocation;
                 pushJob({
                   title: item.title || "",
-                  employer_name: item.hiringOrganization?.name || document.title,
-                  location: item.jobLocation?.address?.addressLocality || item.jobLocation?.address?.addressCountry || "",
-                  description: String(item.description || "").replace(/<[^>]+>/g, " "),
+                  employer_name: item.hiringOrganization?.name || document.title.split(/[-|–]/)[0].trim() || window.location.hostname,
+                  location: locObj?.address?.addressLocality || locObj?.address?.addressCountry || "",
+                  description: String(item.description || "").replace(/<[^>]+>/g, " ").slice(0, 1500),
                   application_url: item.url || window.location.href,
                   source_url: window.location.href,
                 });
@@ -175,34 +196,68 @@ export class BrowserEngine {
             }
           } catch { }
         });
-        // 2. Parse job-card DOM elements
+
+        // 2. Parse job-card DOM elements across EU portals (Germany, Austria, Switzerland, Greece, Czechia, Slovakia, Lithuania, Norway, Sweden, France, Netherlands, UK, Ireland, Poland, Cyprus)
         if (results.length === 0) {
-          document.querySelectorAll("article.job-card, [data-job-id], .job-listing, .job-item, article[data-testid*='job' i], [data-testid*='job-card' i], article").forEach((el) => {
-            const titleEl = el.querySelector("h1, h2, h3, a[href*='/job/'], a[href*='stellenangebot'], a");
-            const applyEl = el.querySelector("a.apply-link, a[href*='apply'], a[href*='/job/'], a[href*='stellenangebot'], a[href*='job']") as HTMLAnchorElement | null;
-            if (!applyEl?.href) return;
-            const empEl = el.querySelector(".employer, .company, [data-testid*='company' i]");
-            const locEl = el.querySelector(".location, [data-testid*='location' i]");
-            const title = titleEl?.textContent?.trim() || applyEl.textContent?.trim() || "";
-            if (title.length >= 6 && title.length <= 180) {
+          const cardSel = [
+            "article.job-card", "[data-job-id]", "[data-ad-id]", "[data-offer-id]",
+            ".job-listing", ".job-item", ".job-card", ".JobCard", ".JobAd",
+            "article[data-testid*='job' i]", "[data-testid*='job-card' i]", "[data-testid*='search-result' i]",
+            "li.list-row", ".list-row", "article.list_article", "a.list_a",
+            "[class*='job-offer' i]", "[class*='vacancy-item' i]", "[class*='search-result' i]", "article"
+          ].join(", ");
+          document.querySelectorAll(cardSel).forEach((el) => {
+            const anchor = (el.tagName === "A" ? el : el.querySelector("h1 a, h2 a, h3 a, h4 a, a[class*='title' i], a[href*='/job'], a[href*='/rpd/'], a[href*='/O'], a[href*='stellenangebot'], a[href*='JobAd'], a[href*='vacanc'], a[href*='vacature'], a[href*='emplois'], a[href*='praca'], a[href*='oferta'], a[href*='stilling'], a[href*='annonser'], a[href*='apply'], a[href]")) as HTMLAnchorElement | null;
+            if (!anchor?.href) return;
+            const titleEl = el.querySelector("h1, h2, h3, h4, .list_h, [class*='title' i]") || anchor;
+            const empEl = el.querySelector(".employer, .company, .list_p, [class*='company' i], [class*='employer' i], [data-testid*='company' i]");
+            const locEl = el.querySelector(".location, .list_city, [class*='location' i], [class*='city' i], [data-testid*='location' i]");
+            const title = (titleEl?.textContent || anchor.textContent || "").replace(/\s+/g, " ").trim();
+            if (title.length >= 5 && title.length <= 180) {
               pushJob({
-                external_id: el.getAttribute("data-job-id") || "",
+                external_id: el.getAttribute("data-job-id") || el.getAttribute("data-ad-id") || "",
                 title,
-                employer_name: empEl?.textContent?.trim() || document.title,
-                location: locEl?.textContent?.trim() || "",
-                description: (el.textContent?.trim() || title).slice(0, 1200),
-                application_url: applyEl.href,
+                employer_name: (empEl?.textContent || "").replace(/\s+/g, " ").trim() || document.title.split(/[-|–]/)[0].trim() || window.location.hostname,
+                location: (locEl?.textContent || "").replace(/\s+/g, " ").trim(),
+                description: (el.textContent || title).replace(/\s+/g, " ").trim().slice(0, 1200),
+                application_url: anchor.href,
                 source_url: window.location.href,
               });
             }
           });
         }
-        // 3. Fallback: direct job-detail links on German/UK/EU portals
-        if (results.length === 0) {
-          document.querySelectorAll("a[href*='/job/'], a[href*='/stellenangebot'], a[href*='/vacancy/'], a[href*='/careers/']").forEach((el) => {
+
+        // 3. Pan-European job-detail link extractor (all 20 European countries' URL patterns)
+        if (results.length < 3) {
+          const reJobHref = /(\/job\/|\/jobs\/[^/?#]+|\/jobad|\/vacancy\/|\/vacancies\/[^/?#]+|\/vacature|\/stellenangebot|\/stelle\/|\/inserat|\/emplois\/|\/offre|\/praca\/[^/?#]+|\/prace\/[^/?#]+|\/rpd\/|\/nabidka\/|\/oferta\/|\/oferty\/|\/stillinger\/|\/annonser\/|\/darbo-skelbimai\/|\/darbas\/|\/ergasia\/|\/theseis-ergasias\/|\/ad\.html|\/job-detail|\/job-offer|\/jv-details\/|\/applications\/|\/position\/|\/careers\/[^/?#]+|profesia\.sk\/O\d+|cvbankas\.lt\/[^/?#]+-\d+)/i;
+          document.querySelectorAll("a[href]").forEach((el) => {
             const a = el as HTMLAnchorElement;
+            if (a.closest("header, nav, footer")) return;
+            const href = a.href || "";
+            if (!href.startsWith("http") || !reJobHref.test(href)) return;
+            const title = (a.getAttribute("title") || a.textContent || "").replace(/\s+/g, " ").trim();
+            if (title.length >= 6 && title.length <= 160) {
+              const card = a.closest("article, li, tr, section, div");
+              const cardText = (card?.textContent || title).replace(/\s+/g, " ").trim();
+              pushJob({
+                title,
+                employer_name: document.title.split(/[-|–]/)[0].trim() || window.location.hostname,
+                location: "",
+                description: cardText.slice(0, 1000),
+                application_url: href,
+                source_url: window.location.href,
+              });
+            }
+          });
+        }
+
+        // 4. Heading-link fallback inside main content area (catches custom European boards)
+        if (results.length === 0) {
+          document.querySelectorAll("main h2 a[href], main h3 a[href], h2 a[href], h3 a[href]").forEach((el) => {
+            const a = el as HTMLAnchorElement;
+            if (a.closest("header, nav, footer")) return;
             const title = (a.textContent || "").replace(/\s+/g, " ").trim();
-            if (title.length >= 8 && title.length <= 140 && a.href.startsWith("http")) {
+            if (title.length >= 8 && title.length <= 150 && a.href.startsWith("http")) {
               const cardText = (a.closest("article, li, div")?.textContent || title).replace(/\s+/g, " ").trim();
               pushJob({
                 title,
@@ -215,6 +270,7 @@ export class BrowserEngine {
             }
           });
         }
+
         return results.slice(0, maxItems);
       }, limit);
 
@@ -334,7 +390,15 @@ export class BrowserEngine {
         });
 
       let hasAppForm = await checkHasAppForm();
-      for (let hop = 0; hop < 2 && !hasAppForm; hop++) {
+      for (let hop = 0; hop < 3 && !hasAppForm; hop++) {
+        // Dismiss EU cookie banner if blocking Apply triggers
+        await page.evaluate(() => {
+          const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|tout accepter|accepter|godta|godkänn|acceptera|αποδοχή|souhlasím|súhlasím|akceptuj|sutinku|hyväksy|akkoord)$/i;
+          for (const b of Array.from(document.querySelectorAll('button, [role="button"]')) as HTMLElement[]) {
+            const t = (b.textContent || "").replace(/\s+/g, " ").trim();
+            if (t && reConsent.test(t)) { try { b.click(); } catch { } break; }
+          }
+        }).catch(() => { });
         const curHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
         // Fast-path for Lever job description URLs -> /apply
         if (curHost.includes("lever.co") && !page.url().includes("/apply")) {
@@ -356,16 +420,16 @@ export class BrowserEngine {
 
         const applyTrigger = await page.evaluate(() => {
           const curH = window.location.hostname;
-          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|zur bewerbung|online bewerben|company portal|apply for this|apply for job|apply now|apply on|easy apply|^apply$|^bewerben$/i;
-          const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq/i;
+          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|direkt bewerben|zur bewerbung|online bewerben|company portal|apply for this|apply for job|apply now|apply on|easy apply|postuler|candidater|solliciteren|ansök|sök jobbet|søk på stillingen|søg stillingen|αίτηση|υποβολή αίτησης|odpovědět|reagovať|poslať životopis|aplikuj|kandidatuoti|siųsti cv|hae työpaikkaa|hae paikkaa|^apply$|^bewerben$/i;
+          const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq|login|sign in|register/i;
           const anchors = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
           for (const a of anchors) {
             const txt = (a.textContent || "").replace(/\s+/g, " ").trim();
             const href = a.href || "";
             if (!href.startsWith("http") || reExclude.test(txt) || reExclude.test(href)) continue;
-            if (reApply.test(txt) || a.matches('[data-test="apply-button"], a.postings-btn, a[href*="/apply"]')) {
+            if (reApply.test(txt) || a.matches('[data-test="apply-button"], a.postings-btn, a[href*="/apply"], a[href*="/applications/new"]')) {
               try {
-                if (new URL(href).hostname !== curH || /bewerb|apply|interested|oneclick/i.test(href) || /apply|interested|bewerben/i.test(txt)) {
+                if (new URL(href).hostname !== curH || /bewerb|apply|interested|oneclick|applications\/new|candidat|ansok|sollicit/i.test(href) || reApply.test(txt)) {
                   return { kind: "link", href, text: txt || "apply-link" };
                 }
               } catch { }

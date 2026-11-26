@@ -89,6 +89,7 @@ func NewService(store *db.Store, egress *security.EgressGuard, browser BrowserDi
 		&arbeitnowAdapter{http: hc},
 		&remotiveAdapter{http: hc},
 		&remoteOKAdapter{http: hc},
+		&platsbankenAdapter{http: hc},
 		&greenhouseAdapter{http: hc},
 		&leverAdapter{http: hc},
 		&smartRecruitersAdapter{http: hc},
@@ -119,9 +120,14 @@ func (s *Service) SearchAcrossAdapter(ctx context.Context, adapterKey string, ta
 		ad, ok = s.adapters[compact]
 	}
 	if !ok && s.store != nil {
-		var dbKey string
-		if err := s.store.Pool.QueryRow(ctx, `SELECT adapter_key FROM job_portals WHERE LOWER(name)=$1 OR LOWER(adapter_key)=$1 LIMIT 1`, normKey).Scan(&dbKey); err == nil && dbKey != "" {
-			ad, ok = s.adapters[strings.ToLower(strings.TrimSpace(dbKey))]
+		var dbKey, baseURL string
+		if err := s.store.Pool.QueryRow(ctx, `SELECT adapter_key, COALESCE(base_url,'') FROM job_portals WHERE LOWER(name)=$1 OR LOWER(adapter_key)=$1 LIMIT 1`, normKey).Scan(&dbKey, &baseURL); err == nil {
+			if baseURL != "" && strings.TrimSpace(q.CustomURL) == "" {
+				q.CustomURL = baseURL
+			}
+			if dbKey != "" {
+				ad, ok = s.adapters[strings.ToLower(strings.TrimSpace(dbKey))]
+			}
 		}
 	}
 	if !ok {
@@ -316,9 +322,9 @@ func (a *arbeitnowAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]D
 	return a.SearchJobs(ctx, q)
 }
 func (a *arbeitnowAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
-	maxPages := 1
+	maxPages := 2
 	if q.Limit <= 0 || q.Limit > 20 {
-		maxPages = 3
+		maxPages = 5
 	}
 	seenSlugs := map[string]bool{}
 	var out []DiscoveredVacancy
@@ -413,53 +419,181 @@ func (a *remotiveAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]Di
 	return a.SearchJobs(ctx, q)
 }
 func (a *remotiveAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
-	searchTerm := "security"
+	terms := []string{"IT support", "data entry", "system administrator", "software"}
 	if len(q.Keywords) > 0 {
-		searchTerm = q.Keywords[0]
+		terms = q.Keywords
+		if len(terms) > 4 {
+			terms = terms[:4]
+		}
 	}
-	endpoint := fmt.Sprintf("https://remotive.com/api/remote-jobs?search=%s&limit=%d", url.QueryEscape(searchTerm), maxInt(q.Limit, 20))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
-	resp, err := a.http.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("remotive HTTP %d", resp.StatusCode)
-	}
-	var payload struct {
-		Jobs []struct {
-			ID          int    `json:"id"`
-			URL         string `json:"url"`
-			Title       string `json:"title"`
-			CompanyName string `json:"company_name"`
-			JobType     string `json:"job_type"`
-			Location    string `json:"candidate_required_location"`
-			Description string `json:"description"`
-		} `json:"jobs"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, err
-	}
+	seen := map[int]bool{}
 	var out []DiscoveredVacancy
-	for _, j := range payload.Jobs {
-		out = append(out, DiscoveredVacancy{
-			ExternalID:     fmt.Sprintf("%d", j.ID),
-			Title:          j.Title,
-			EmployerName:   j.CompanyName,
-			Location:       j.Location,
-			Country:        inferCountry(j.Location),
-			WorkMode:       "remote",
-			EmploymentType: nonEmptyStr(j.JobType, "full-time"),
-			Description:    stripHTML(j.Description),
-			ApplicationURL: j.URL,
-			SourceURL:      j.URL,
-			SourcePortal:   "Remotive",
-		})
+	perTerm := maxInt(q.Limit/maxInt(len(terms), 1), 15)
+	for _, searchTerm := range terms {
+		endpoint := fmt.Sprintf("https://remotive.com/api/remote-jobs?search=%s&limit=%d", url.QueryEscape(searchTerm), perTerm)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil {
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			resp.Body.Close()
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID          int    `json:"id"`
+				URL         string `json:"url"`
+				Title       string `json:"title"`
+				CompanyName string `json:"company_name"`
+				JobType     string `json:"job_type"`
+				Location    string `json:"candidate_required_location"`
+				Description string `json:"description"`
+			} `json:"jobs"`
+		}
+		decErr := json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		if decErr != nil {
+			continue
+		}
+		for _, j := range payload.Jobs {
+			if seen[j.ID] {
+				continue
+			}
+			seen[j.ID] = true
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     fmt.Sprintf("%d", j.ID),
+				Title:          j.Title,
+				EmployerName:   j.CompanyName,
+				Location:       j.Location,
+				Country:        inferCountry(j.Location),
+				WorkMode:       "remote",
+				EmploymentType: nonEmptyStr(j.JobType, "full-time"),
+				Description:    stripHTML(j.Description),
+				ApplicationURL: j.URL,
+				SourceURL:      j.URL,
+				SourcePortal:   "Remotive",
+			})
+			if q.Limit > 0 && len(out) >= q.Limit {
+				return out, nil
+			}
+		}
+	}
+	return out, nil
+}
+
+// platsbankenAdapter queries Sweden's official open Platsbanken JobSearch API (Arbetsförmedlingen / JobTech Dev).
+// Returns real Swedish IT, Support, Helpdesk, and Data Entry vacancies with direct employer application URLs.
+type platsbankenAdapter struct{ http *http.Client }
+
+func (a *platsbankenAdapter) Key() string                                               { return "platsbanken" }
+func (a *platsbankenAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
+func (a *platsbankenAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *platsbankenAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *platsbankenAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	queries := []string{"IT support", "helpdesk", "data entry", "system administrator", "IT technician"}
+	if len(q.Keywords) > 0 {
+		queries = nil
+		for _, kw := range q.Keywords {
+			if strings.TrimSpace(kw) != "" {
+				queries = append(queries, kw)
+			}
+			if len(queries) >= 5 {
+				break
+			}
+		}
+	}
+	seen := map[string]bool{}
+	var out []DiscoveredVacancy
+	perQuery := 20
+	if q.Limit > 0 && q.Limit < perQuery {
+		perQuery = q.Limit
+	}
+	for _, term := range queries {
+		endpoint := fmt.Sprintf("https://jobsearch.api.jobtechdev.se/search?q=%s&limit=%d", url.QueryEscape(term), perQuery)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Hits []struct {
+				ID          string `json:"id"`
+				Headline    string `json:"headline"`
+				WebpageURL  string `json:"webpage_url"`
+				Description struct {
+					Text string `json:"text"`
+				} `json:"description"`
+				Employer struct {
+					Name string `json:"name"`
+				} `json:"employer"`
+				WorkplaceAddress struct {
+					Municipality string `json:"municipality"`
+					Region       string `json:"region"`
+					Country      string `json:"country"`
+				} `json:"workplace_address"`
+				ApplicationDetails struct {
+					URL string `json:"url"`
+				} `json:"application_details"`
+			} `json:"hits"`
+		}
+		decErr := json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		if decErr != nil {
+			continue
+		}
+		for _, h := range payload.Hits {
+			if seen[h.ID] || strings.TrimSpace(h.Headline) == "" {
+				continue
+			}
+			seen[h.ID] = true
+			appURL := strings.TrimSpace(h.ApplicationDetails.URL)
+			if appURL == "" || !strings.HasPrefix(appURL, "http") {
+				appURL = h.WebpageURL
+			}
+			if appURL == "" {
+				continue
+			}
+			loc := strings.TrimSpace(h.WorkplaceAddress.Municipality)
+			if loc == "" {
+				loc = strings.TrimSpace(h.WorkplaceAddress.Region)
+			}
+			if loc == "" {
+				loc = "Sweden"
+			} else {
+				loc += ", Sweden"
+			}
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     "se_pb_" + h.ID,
+				Title:          h.Headline,
+				EmployerName:   nonEmptyStr(h.Employer.Name, "Swedish Employer"),
+				Location:       loc,
+				Country:        "Sweden",
+				WorkMode:       inferWorkMode(h.Headline + " " + h.Description.Text),
+				EmploymentType: "full-time",
+				Description:    h.Description.Text,
+				ApplicationURL: appURL,
+				SourceURL:      h.WebpageURL,
+				SourcePortal:   "Platsbanken Sweden IT",
+			})
+			if q.Limit > 0 && len(out) >= q.Limit {
+				return out, nil
+			}
+		}
 	}
 	return out, nil
 }
@@ -611,7 +745,7 @@ func (a *leverAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.
 func (a *leverAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
 func (a *leverAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) { return a.SearchJobs(ctx, q) }
 func (a *leverAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
-	boards := []struct{ slug, name string }{{"palantir", "Palantir"}, {"spotify", "Spotify"}}
+	boards := []struct{ slug, name string }{{"palantir", "Palantir"}, {"spotify", "Spotify"}, {"wolt", "Wolt"}, {"personio", "Personio"}}
 	var out []DiscoveredVacancy
 	for _, b := range boards {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://api.lever.co/v0/postings/%s?mode=json&limit=30", b.slug), nil)
@@ -674,7 +808,7 @@ func (a *smartRecruitersAdapter) SearchJobs(ctx context.Context, q SearchQuery) 
 	if len(q.Keywords) > 0 {
 		term = q.Keywords[0]
 	}
-	companies := []string{"BoschGroup", "Visa"}
+	companies := []string{"BoschGroup", "Visa", "Eurofins", "PublicisGroupe", "Sodexo", "IKEA"}
 	var out []DiscoveredVacancy
 	for _, comp := range companies {
 		u := fmt.Sprintf("https://api.smartrecruiters.com/v1/companies/%s/postings?q=%s&limit=15", comp, url.QueryEscape(term))
@@ -755,6 +889,14 @@ func (a *customURLAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Dis
 	}
 	if _, err := a.egress.ValidateURL(ctx, q.CustomURL); err != nil {
 		return nil, err
+	}
+	// Official open API fast-path for Sweden Platsbanken (arbetsformedlingen.se)
+	lowURL := strings.ToLower(q.CustomURL)
+	if strings.Contains(lowURL, "arbetsformedlingen.se") || strings.Contains(lowURL, "platsbanken") {
+		pb := &platsbankenAdapter{http: a.http}
+		if vacs, err := pb.SearchJobs(ctx, q); err == nil && len(vacs) > 0 {
+			return vacs, nil
+		}
 	}
 	// Prefer live Playwright Browser Service when reachable (handles JS-rendered portals like stellenanzeigen.de!)
 	if a.browser != nil {
@@ -863,9 +1005,14 @@ func matchesFilters(haystack, loc string, q SearchQuery) bool {
 	low := strings.ToLower(haystack)
 	if len(q.Keywords) > 0 {
 		matched := false
+		shortTech := map[string]bool{"it": true, "qa": true, "ai": true, "ml": true, "bi": true, "ui": true, "ux": true}
 		for _, kw := range q.Keywords {
 			for _, tok := range strings.Fields(strings.ToLower(kw)) {
 				if len(tok) >= 3 && strings.Contains(low, tok) {
+					matched = true
+					break
+				}
+				if shortTech[tok] && (strings.Contains(low, " "+tok+" ") || strings.HasPrefix(low, tok+" ") || strings.Contains(low, "("+tok+")") || strings.Contains(low, "/"+tok)) {
 					matched = true
 					break
 				}
@@ -927,25 +1074,41 @@ func inferWorkMode(s string) string {
 
 func inferCountry(s string) string {
 	low := strings.ToLower(s)
-	table := map[string]string{
-		"germany": "Germany", "deutschland": "Germany", "berlin": "Germany", "munich": "Germany", "münchen": "Germany", "frankfurt": "Germany", "hamburg": "Germany", "de": "Germany",
-		"austria": "Austria", "österreich": "Austria", "vienna": "Austria", "wien": "Austria",
-		"switzerland": "Switzerland", "zurich": "Switzerland", "zürich": "Switzerland", "geneva": "Switzerland",
-		"united kingdom": "United Kingdom", "uk": "United Kingdom", "london": "United Kingdom",
-		"netherlands": "Netherlands", "amsterdam": "Netherlands", "rotterdam": "Netherlands",
-		"france": "France", "paris": "France",
-		"belgium": "Belgium", "brussels": "Belgium",
-		"poland": "Poland", "warsaw": "Poland", "krakow": "Poland",
-		"sweden": "Sweden", "stockholm": "Sweden",
-		"norway": "Norway", "oslo": "Norway",
-		"denmark": "Denmark", "copenhagen": "Denmark",
-		"türkiye": "Türkiye", "turkey": "Türkiye", "istanbul": "Türkiye",
-		"united states": "United States", "usa": "United States",
-		"canada": "Canada", "australia": "Australia", "europe": "Europe",
+	table := []struct{ k, v string }{
+		{"germany", "Germany"}, {"deutschland", "Germany"}, {"berlin", "Germany"}, {"munich", "Germany"}, {"münchen", "Germany"}, {"frankfurt", "Germany"}, {"hamburg", "Germany"}, {"cologne", "Germany"}, {"köln", "Germany"}, {"stuttgart", "Germany"}, {"düsseldorf", "Germany"},
+		{"austria", "Austria"}, {"österreich", "Austria"}, {"vienna", "Austria"}, {"wien", "Austria"}, {"graz", "Austria"}, {"linz", "Austria"},
+		{"switzerland", "Switzerland"}, {"schweiz", "Switzerland"}, {"zurich", "Switzerland"}, {"zürich", "Switzerland"}, {"geneva", "Switzerland"}, {"basel", "Switzerland"}, {"bern", "Switzerland"},
+		{"united kingdom", "United Kingdom"}, {"london", "United Kingdom"}, {"manchester", "United Kingdom"}, {"edinburgh", "United Kingdom"},
+		{"ireland", "Ireland"}, {"dublin", "Ireland"}, {"cork", "Ireland"},
+		{"netherlands", "Netherlands"}, {"amsterdam", "Netherlands"}, {"rotterdam", "Netherlands"}, {"utrecht", "Netherlands"}, {"eindhoven", "Netherlands"},
+		{"france", "France"}, {"paris", "France"}, {"lyon", "France"}, {"toulouse", "France"},
+		{"belgium", "Belgium"}, {"brussels", "Belgium"}, {"antwerp", "Belgium"},
+		{"luxembourg", "Luxembourg"},
+		{"greece", "Greece"}, {"athens", "Greece"}, {"thessaloniki", "Greece"}, {"ελλάδα", "Greece"},
+		{"cyprus", "Cyprus"}, {"nicosia", "Cyprus"}, {"limassol", "Cyprus"},
+		{"malta", "Malta"}, {"valletta", "Malta"},
+		{"czech", "Czech Republic"}, {"prague", "Czech Republic"}, {"praha", "Czech Republic"}, {"brno", "Czech Republic"},
+		{"slovakia", "Slovakia"}, {"bratislava", "Slovakia"}, {"košice", "Slovakia"},
+		{"poland", "Poland"}, {"warsaw", "Poland"}, {"warszawa", "Poland"}, {"krakow", "Poland"}, {"kraków", "Poland"}, {"wrocław", "Poland"}, {"gdańsk", "Poland"},
+		{"lithuania", "Lithuania"}, {"vilnius", "Lithuania"}, {"kaunas", "Lithuania"},
+		{"estonia", "Estonia"}, {"tallinn", "Estonia"},
+		{"sweden", "Sweden"}, {"stockholm", "Sweden"}, {"gothenburg", "Sweden"}, {"göteborg", "Sweden"}, {"malmö", "Sweden"},
+		{"norway", "Norway"}, {"oslo", "Norway"}, {"bergen", "Norway"}, {"trondheim", "Norway"},
+		{"denmark", "Denmark"}, {"copenhagen", "Denmark"}, {"københavn", "Denmark"}, {"aarhus", "Denmark"},
+		{"finland", "Finland"}, {"helsinki", "Finland"}, {"espoo", "Finland"}, {"tampere", "Finland"},
+		{"croatia", "Croatia"}, {"zagreb", "Croatia"},
+		{"slovenia", "Slovenia"}, {"ljubljana", "Slovenia"},
+		{"albania", "Albania"}, {"tirana", "Albania"},
+		{"spain", "Spain"}, {"madrid", "Spain"}, {"barcelona", "Spain"},
+		{"italy", "Italy"}, {"milan", "Italy"}, {"rome", "Italy"},
+		{"portugal", "Portugal"}, {"lisbon", "Portugal"}, {"porto", "Portugal"},
+		{"türkiye", "Türkiye"}, {"turkey", "Türkiye"}, {"istanbul", "Türkiye"},
+		{"united states", "United States"}, {"usa", "United States"},
+		{"canada", "Canada"}, {"australia", "Australia"}, {"europe", "Europe"},
 	}
-	for k, v := range table {
-		if strings.Contains(low, k) {
-			return v
+	for _, entry := range table {
+		if strings.Contains(low, entry.k) {
+			return entry.v
 		}
 	}
 	return "Global"

@@ -149,10 +149,13 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 	}
 
 	roleCatalog := []string{
+		"IT Support", "IT Support Specialist", "Helpdesk", "Service Desk", "Desktop Support",
+		"Technical Support", "Data Entry", "Data Entry Specialist", "Data Entry Clerk",
+		"IT Administrator", "System Administrator", "Network Administrator", "IT Technician",
 		"Cybersecurity Engineer", "IT Security Engineer", "Security Architect",
-		"Cloud Security Engineer", "DevSecOps Engineer", "SOC Analyst",
-		"Network Security Engineer", "Application Security Engineer",
-		"Software Engineer", "Backend Engineer", "Site Reliability Engineer", "Penetration Tester",
+		"Cloud Security Engineer", "Cloud Engineer", "DevOps Engineer", "DevSecOps Engineer", "SOC Analyst",
+		"Network Security Engineer", "Network Engineer", "Application Security Engineer",
+		"Software Engineer", "Backend Engineer", "Site Reliability Engineer", "QA Engineer", "Data Analyst", "Penetration Tester",
 	}
 	for _, r := range roleCatalog {
 		if strings.Contains(low, strings.ToLower(r)) {
@@ -162,12 +165,20 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 	if len(g.JobCategories) == 0 {
 		if strings.Contains(low, "cyber") || strings.Contains(low, "security") || strings.Contains(low, "infosec") {
 			g.JobCategories = []string{"Cybersecurity Engineer", "Cloud Security Engineer", "DevSecOps Engineer", "Security Architect"}
+		} else if strings.Contains(low, "support") || strings.Contains(low, "data entry") || strings.Contains(low, "data enter") || strings.Contains(low, " it ") {
+			g.JobCategories = []string{"IT Support", "Technical Support", "Helpdesk", "Data Entry", "System Administrator", "IT Specialist", "Software Engineer"}
 		} else {
-			g.JobCategories = []string{"Software Engineer", "Security Engineer"}
+			g.JobCategories = []string{"Software Engineer", "IT Support", "System Administrator", "Security Engineer"}
 		}
 	}
 
-	countryCatalog := []string{"Germany", "Austria", "Switzerland", "United Kingdom", "Netherlands", "France", "Belgium", "Poland", "Sweden", "Norway", "Denmark", "United States", "Canada", "Australia", "Europe"}
+	countryCatalog := []string{
+		"Germany", "Austria", "Switzerland", "United Kingdom", "Ireland", "Netherlands", "France",
+		"Belgium", "Luxembourg", "Poland", "Czech Republic", "Slovakia", "Slovenia", "Croatia",
+		"Sweden", "Norway", "Denmark", "Finland", "Lithuania", "Estonia", "Greece", "Cyprus",
+		"Malta", "Albania", "Spain", "Italy", "Portugal", "Turkiye", "Turkey",
+		"United States", "Canada", "Australia", "Europe",
+	}
 	for _, c := range countryCatalog {
 		if strings.Contains(low, strings.ToLower(c)) || (c == "United Kingdom" && strings.Contains(low, " uk")) {
 			g.Countries = append(g.Countries, c)
@@ -309,7 +320,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 	if rows, err := store.Pool.Query(ctx, `
 		SELECT id, title, employer_name FROM vacancies
 		WHERE task_id=$1 AND status='discovered'
-		ORDER BY discovered_at ASC LIMIT 25
+		ORDER BY discovered_at ASC LIMIT 80
 	`, taskID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -343,7 +354,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 		if minScore <= 0 {
 			minScore = 60
 		}
-		remaining := 10
+		remaining := 30
 		if !unlimited && goal.ApplicationTarget > 0 {
 			rem := goal.ApplicationTarget - submittedCount - inFlightApps
 			if rem < remaining {
@@ -387,7 +398,7 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 	if rows, err := store.Pool.Query(ctx, `
 		SELECT id, position_title, employer_name, application_url FROM applications
 		WHERE task_id=$1 AND status='ready_for_review'
-		ORDER BY created_at ASC LIMIT 10
+		ORDER BY created_at ASC LIMIT 30
 	`, taskID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
