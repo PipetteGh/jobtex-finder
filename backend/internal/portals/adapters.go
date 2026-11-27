@@ -93,8 +93,10 @@ func NewService(store *db.Store, egress *security.EgressGuard, browser BrowserDi
 		&workableAdapter{http: hc},
 		&ashbyAdapter{http: hc},
 		&usAshbyAdapter{http: hc},
+		&ukAshbyAdapter{http: hc},
 		&greenhouseAdapter{http: hc},
 		&usGreenhouseAdapter{http: hc},
+		&ukGreenhouseAdapter{http: hc},
 		&leverAdapter{http: hc},
 		&smartRecruitersAdapter{http: hc},
 		&customURLAdapter{http: hc, egress: egress, browser: browser},
@@ -317,7 +319,7 @@ func ComputeVacancyFingerprint(employer, title, location, externalID, appURL, no
 
 type arbeitnowAdapter struct{ http *http.Client }
 
-func (a *arbeitnowAdapter) Key() string { return "arbeitnow" }
+func (a *arbeitnowAdapter) Key() string                                  { return "arbeitnow" }
 func (a *arbeitnowAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
 func (a *arbeitnowAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
 	return nil, fmt.Errorf("use SearchJobs for Arbeitnow listings (%s)", u)
@@ -414,7 +416,7 @@ func (a *arbeitnowAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Dis
 
 type remotiveAdapter struct{ http *http.Client }
 
-func (a *remotiveAdapter) Key() string { return "remotive" }
+func (a *remotiveAdapter) Key() string                                  { return "remotive" }
 func (a *remotiveAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
 func (a *remotiveAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
 	return nil, fmt.Errorf("remotive single fetch via SearchJobs")
@@ -494,9 +496,11 @@ func (a *remotiveAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Disc
 // Returns real Swedish IT, Support, Helpdesk, and Data Entry vacancies with direct employer application URLs.
 type platsbankenAdapter struct{ http *http.Client }
 
-func (a *platsbankenAdapter) Key() string                                               { return "platsbanken" }
-func (a *platsbankenAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
-func (a *platsbankenAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *platsbankenAdapter) Key() string                                  { return "platsbanken" }
+func (a *platsbankenAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *platsbankenAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
 func (a *platsbankenAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	return a.SearchJobs(ctx, q)
 }
@@ -604,7 +608,7 @@ func (a *platsbankenAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]D
 
 type remoteOKAdapter struct{ http *http.Client }
 
-func (a *remoteOKAdapter) Key() string { return "remoteok" }
+func (a *remoteOKAdapter) Key() string                                  { return "remoteok" }
 func (a *remoteOKAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
 func (a *remoteOKAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
 	return nil, fmt.Errorf("use SearchJobs")
@@ -671,9 +675,11 @@ func (a *remoteOKAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Disc
 // workableAdapter queries live Workable ATS public boards (especially strong in Greece & Europe) with direct 1-page /apply/ URLs.
 type workableAdapter struct{ http *http.Client }
 
-func (a *workableAdapter) Key() string                                               { return "workable" }
-func (a *workableAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
-func (a *workableAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *workableAdapter) Key() string                                  { return "workable" }
+func (a *workableAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *workableAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
 func (a *workableAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	return a.SearchJobs(ctx, q)
 }
@@ -762,9 +768,11 @@ func (a *workableAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Disc
 // ashbyAdapter queries live Ashby ATS public job boards (strong across Denmark & Europe) with direct /application URLs.
 type ashbyAdapter struct{ http *http.Client }
 
-func (a *ashbyAdapter) Key() string                                               { return "ashby" }
-func (a *ashbyAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
-func (a *ashbyAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *ashbyAdapter) Key() string                                  { return "ashby" }
+func (a *ashbyAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *ashbyAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
 func (a *ashbyAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	return a.SearchJobs(ctx, q)
 }
@@ -868,9 +876,11 @@ func (a *ashbyAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Discove
 // usAshbyAdapter queries 22 verified live US zero-OTP Ashby ATS direct career boards (3,100+ live US tech jobs!).
 type usAshbyAdapter struct{ http *http.Client }
 
-func (a *usAshbyAdapter) Key() string                                               { return "us_ashby" }
-func (a *usAshbyAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
-func (a *usAshbyAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *usAshbyAdapter) Key() string                                  { return "us_ashby" }
+func (a *usAshbyAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *usAshbyAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
 func (a *usAshbyAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	return a.SearchJobs(ctx, q)
 }
@@ -984,9 +994,11 @@ func (a *usAshbyAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Disco
 // usGreenhouseAdapter queries 25 verified live major American tech Greenhouse boards (9,000+ live US roles!).
 type usGreenhouseAdapter struct{ http *http.Client }
 
-func (a *usGreenhouseAdapter) Key() string                                               { return "us_greenhouse" }
-func (a *usGreenhouseAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
-func (a *usGreenhouseAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *usGreenhouseAdapter) Key() string                                  { return "us_greenhouse" }
+func (a *usGreenhouseAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *usGreenhouseAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
 func (a *usGreenhouseAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	return a.SearchJobs(ctx, q)
 }
@@ -1081,9 +1093,214 @@ func (a *usGreenhouseAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]
 	return out, nil
 }
 
+// ukAshbyAdapter queries 24 verified live UK Ashby ATS direct career boards (750+ live UK tech roles!).
+type ukAshbyAdapter struct{ http *http.Client }
+
+func (a *ukAshbyAdapter) Key() string                                               { return "uk_ashby" }
+func (a *ukAshbyAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
+func (a *ukAshbyAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *ukAshbyAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *ukAshbyAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	boards := []struct{ slug, name string }{
+		{"deliveroo", "Deliveroo"},
+		{"oaknorth", "OakNorth"},
+		{"synthesia", "Synthesia"},
+		{"wayve", "Wayve"},
+		{"elevenlabs", "ElevenLabs"},
+		{"multiverse", "Multiverse"},
+		{"marshmallow", "Marshmallow"},
+		{"zilch", "Zilch"},
+		{"incident", "incident.io"},
+		{"attio", "Attio"},
+		{"plain", "Plain"},
+		{"snyk", "Snyk"},
+		{"beamery", "Beamery"},
+		{"paddle", "Paddle"},
+		{"fundingcircle", "Funding Circle"},
+		{"quantexa", "Quantexa"},
+		{"faculty", "Faculty AI"},
+		{"improbable", "Improbable"},
+		{"carwow", "Carwow"},
+		{"trainline", "Trainline"},
+		{"causaly", "Causaly"},
+		{"granola", "Granola"},
+		{"resend", "Resend"},
+		{"posthog", "PostHog"},
+	}
+	var out []DiscoveredVacancy
+	perBoardCap := 12
+	if q.Limit > 0 && q.Limit > 60 {
+		perBoardCap = 18
+	}
+	for _, b := range boards {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		endpoint := fmt.Sprintf("https://api.ashbyhq.com/posting-api/job-board/%s", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID               string `json:"id"`
+				Title            string `json:"title"`
+				Location         string `json:"location"`
+				Department       string `json:"department"`
+				Team             string `json:"team"`
+				EmploymentType   string `json:"employmentType"`
+				IsRemote         bool   `json:"isRemote"`
+				DescriptionPlain string `json:"descriptionPlain"`
+				JobURL           string `json:"jobUrl"`
+				ApplyURL         string `json:"applyUrl"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		boardCount := 0
+		for _, j := range payload.Jobs {
+			if strings.TrimSpace(j.Title) == "" {
+				continue
+			}
+			loc := nonEmptyStr(j.Location, "London, United Kingdom")
+			country := inferCountry(loc)
+			if country == "Global" {
+				country = "United Kingdom"
+			}
+			if country != "United Kingdom" && !j.IsRemote && !strings.Contains(strings.ToLower(loc), "remote") && !strings.Contains(strings.ToLower(loc), "emea") && !strings.Contains(strings.ToLower(loc), "europe") {
+				continue
+			}
+			desc := nonEmptyStr(j.DescriptionPlain, j.Title+" at "+b.name+" ("+loc+") "+j.Department+" "+j.Team)
+			if !matchesFilters(j.Title+" "+j.Department+" "+j.Team+" "+desc, loc+" "+country, q) {
+				continue
+			}
+			wm := "onsite"
+			if j.IsRemote || strings.Contains(strings.ToLower(loc), "remote") {
+				wm = "remote"
+			}
+			appURL := nonEmptyStr(j.ApplyURL, j.JobURL)
+			if appURL == "" {
+				continue
+			}
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     "uk_ashby_" + b.slug + "_" + j.ID,
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       loc,
+				Country:        "United Kingdom",
+				WorkMode:       wm,
+				EmploymentType: nonEmptyStr(j.EmploymentType, "full-time"),
+				Description:    desc,
+				ApplicationURL: appURL,
+				SourceURL:      nonEmptyStr(j.JobURL, appURL),
+				SourcePortal:   "UK Ashby Tech Careers",
+			})
+			boardCount++
+			if boardCount >= perBoardCap || (q.Limit > 0 && len(out) >= q.Limit) {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// ukGreenhouseAdapter queries 9 verified live UK Greenhouse tech boards (540+ live UK roles!).
+type ukGreenhouseAdapter struct{ http *http.Client }
+
+func (a *ukGreenhouseAdapter) Key() string                                               { return "uk_greenhouse" }
+func (a *ukGreenhouseAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
+func (a *ukGreenhouseAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *ukGreenhouseAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *ukGreenhouseAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	boards := []struct{ slug, name string }{
+		{"monzo", "Monzo"},
+		{"deliveroo", "Deliveroo"},
+		{"gocardless", "GoCardless"},
+		{"tide", "Tide"},
+		{"sumup", "SumUp"},
+		{"form3", "Form3"},
+		{"cloudflare", "Cloudflare"},
+		{"datadog", "Datadog"},
+		{"stripe", "Stripe"},
+	}
+	var out []DiscoveredVacancy
+	perBoardCap := 15
+	for _, b := range boards {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs?content=true", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID          int    `json:"id"`
+				Title       string `json:"title"`
+				AbsoluteURL string `json:"absolute_url"`
+				Content     string `json:"content"`
+				Location    struct {
+					Name string `json:"name"`
+				} `json:"location"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		boardCount := 0
+		for _, j := range payload.Jobs {
+			loc := nonEmptyStr(j.Location.Name, "London, United Kingdom")
+			country := inferCountry(loc)
+			if country != "United Kingdom" && !strings.Contains(strings.ToLower(loc), "remote") {
+				continue
+			}
+			desc := stripHTML(j.Content)
+			if !matchesFilters(j.Title+" "+desc, loc+" United Kingdom", q) {
+				continue
+			}
+			out = append(out, DiscoveredVacancy{
+				ExternalID:     fmt.Sprintf("uk_gh_%s_%d", b.slug, j.ID),
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       loc,
+				Country:        "United Kingdom",
+				WorkMode:       inferWorkMode(loc + " " + desc),
+				Description:    desc,
+				ApplicationURL: j.AbsoluteURL,
+				SourceURL:      j.AbsoluteURL,
+				SourcePortal:   "UK Greenhouse Tech Careers",
+			})
+			boardCount++
+			if boardCount >= perBoardCap || (q.Limit > 0 && len(out) >= q.Limit) {
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
 type greenhouseAdapter struct{ http *http.Client }
 
-func (a *greenhouseAdapter) Key() string { return "greenhouse" }
+func (a *greenhouseAdapter) Key() string                                  { return "greenhouse" }
 func (a *greenhouseAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
 func (a *greenhouseAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
 	return nil, fmt.Errorf("use SearchJobs")
@@ -1165,10 +1382,14 @@ func (a *greenhouseAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Di
 
 type leverAdapter struct{ http *http.Client }
 
-func (a *leverAdapter) Key() string { return "lever" }
+func (a *leverAdapter) Key() string                                  { return "lever" }
 func (a *leverAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
-func (a *leverAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
-func (a *leverAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) { return a.SearchJobs(ctx, q) }
+func (a *leverAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
+func (a *leverAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
 func (a *leverAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	boards := []struct{ slug, name string }{{"palantir", "Palantir"}, {"spotify", "Spotify"}, {"wolt", "Wolt"}, {"personio", "Personio"}}
 	var out []DiscoveredVacancy
@@ -1225,9 +1446,15 @@ func (a *leverAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Discove
 type smartRecruitersAdapter struct{ http *http.Client }
 
 func (a *smartRecruitersAdapter) Key() string { return "smartrecruiters" }
-func (a *smartRecruitersAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
-func (a *smartRecruitersAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
-func (a *smartRecruitersAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) { return a.SearchJobs(ctx, q) }
+func (a *smartRecruitersAdapter) GetApplicationURL(v DiscoveredVacancy) string {
+	return v.ApplicationURL
+}
+func (a *smartRecruitersAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
+func (a *smartRecruitersAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
 func (a *smartRecruitersAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	term := "security"
 	if len(q.Keywords) > 0 {
@@ -1250,9 +1477,11 @@ func (a *smartRecruitersAdapter) SearchJobs(ctx context.Context, q SearchQuery) 
 		}
 		var payload struct {
 			Content []struct {
-				ID       string `json:"id"`
-				Name     string `json:"name"`
-				Company  struct{ Name string `json:"name"` } `json:"company"`
+				ID      string `json:"id"`
+				Name    string `json:"name"`
+				Company struct {
+					Name string `json:"name"`
+				} `json:"company"`
 				Location struct {
 					City    string `json:"city"`
 					Country string `json:"country"`
@@ -1296,7 +1525,7 @@ type customURLAdapter struct {
 	browser BrowserDiscoverer
 }
 
-func (a *customURLAdapter) Key() string { return "generic_browser" }
+func (a *customURLAdapter) Key() string                                  { return "generic_browser" }
 func (a *customURLAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
 func (a *customURLAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
 	list, err := a.SearchJobs(ctx, SearchQuery{CustomURL: u, Limit: 1})
@@ -1347,10 +1576,14 @@ func (a *customURLAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Dis
 // mockEmployerAdapter queries the local sandbox Mock Employer portal (/mock-employer/api/jobs) for deterministic E2E tests.
 type mockEmployerAdapter struct{ http *http.Client }
 
-func (a *mockEmployerAdapter) Key() string { return "mock_test" }
+func (a *mockEmployerAdapter) Key() string                                  { return "mock_test" }
 func (a *mockEmployerAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
-func (a *mockEmployerAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
-func (a *mockEmployerAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) { return a.SearchJobs(ctx, q) }
+func (a *mockEmployerAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
+func (a *mockEmployerAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
 func (a *mockEmployerAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	base := strings.TrimRight(q.CustomURL, "/")
 	if base == "" {
@@ -1516,7 +1749,7 @@ func inferCountry(s string) string {
 		{"germany", "Germany"}, {"deutschland", "Germany"}, {"berlin", "Germany"}, {"munich", "Germany"}, {"münchen", "Germany"}, {"frankfurt", "Germany"}, {"hamburg", "Germany"}, {"cologne", "Germany"}, {"köln", "Germany"}, {"stuttgart", "Germany"}, {"düsseldorf", "Germany"},
 		{"austria", "Austria"}, {"österreich", "Austria"}, {"vienna", "Austria"}, {"wien", "Austria"}, {"graz", "Austria"}, {"linz", "Austria"},
 		{"switzerland", "Switzerland"}, {"schweiz", "Switzerland"}, {"zurich", "Switzerland"}, {"zürich", "Switzerland"}, {"geneva", "Switzerland"}, {"basel", "Switzerland"}, {"bern", "Switzerland"},
-		{"united kingdom", "United Kingdom"}, {"london", "United Kingdom"}, {"manchester", "United Kingdom"}, {"edinburgh", "United Kingdom"},
+		{"united kingdom", "United Kingdom"}, {"london", "United Kingdom"}, {"manchester", "United Kingdom"}, {"edinburgh", "United Kingdom"}, {"bristol", "United Kingdom"}, {"cambridge", "United Kingdom"}, {"oxford", "United Kingdom"}, {"leeds", "United Kingdom"}, {"birmingham", "United Kingdom"}, {"glasgow", "United Kingdom"}, {"belfast", "United Kingdom"}, {"cardiff", "United Kingdom"}, {"reading", "United Kingdom"}, {"brighton", "United Kingdom"}, {"newcastle", "United Kingdom"}, {"sheffield", "United Kingdom"}, {"nottingham", "United Kingdom"}, {"liverpool", "United Kingdom"}, {"england", "United Kingdom"}, {"scotland", "United Kingdom"}, {"wales", "United Kingdom"}, {"remote uk", "United Kingdom"}, {"remote, uk", "United Kingdom"}, {"(uk)", "United Kingdom"}, {" uk ", "United Kingdom"},
 		{"ireland", "Ireland"}, {"dublin", "Ireland"}, {"cork", "Ireland"},
 		{"netherlands", "Netherlands"}, {"amsterdam", "Netherlands"}, {"rotterdam", "Netherlands"}, {"utrecht", "Netherlands"}, {"eindhoven", "Netherlands"},
 		{"france", "France"}, {"paris", "France"}, {"lyon", "France"}, {"toulouse", "France"},

@@ -1266,6 +1266,29 @@ export class BrowserEngine {
 
       let verify = await inspectPostSubmit();
 
+      // Post-submit CAPTCHA guard: if an interactive reCAPTCHA/Turnstile/hCaptcha popup appeared upon submit,
+      // stop immediately and return challenge_detected=true for human approval (NEVER bypass or retry CAPTCHA!).
+      if (!verify.confirmed && !verify.duplicate && !verify.otpRequired && (await detectChallenge())) {
+        const shot = await this.saveScreenshot(page, "challenge_post_submit");
+        this.learnedSkill.recordOutcome(formHost, false, ["Post-submit interactive CAPTCHA/anti-bot challenge detected"]);
+        return {
+          ok: true,
+          submitted: false,
+          confirmed: false,
+          reference_number: "",
+          confirmation_text: "",
+          screenshot_path: shot,
+          final_url: page.url(),
+          strategy_used: strategy,
+          filled_fields: filledFields,
+          missing_fields: verify.missing,
+          validation_errors: ["Interactive CAPTCHA challenge presented on submit; paused for human action."],
+          challenge_detected: true,
+          legal_consent_required: false,
+          steps_completed: stepsCompleted,
+        };
+      }
+
       // SELF-LEARNING REPAIR PASS: if submission wasn't confirmed, run aggressive field/radio/select repair + alternate submit!
       if (!verify.confirmed && !verify.duplicate && !verify.otpRequired) {
         if (!(await detectChallenge())) {

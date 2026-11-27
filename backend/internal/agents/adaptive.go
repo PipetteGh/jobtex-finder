@@ -312,20 +312,26 @@ func AdaptiveStrategyPivot(
 		}
 	}
 
-	// Strategy 5: Region-Aware Broad Multi-Portal Expansion Scout (US vs Europe!)
+	// Strategy 5: Region-Aware Broad Multi-Portal Expansion Scout (US vs UK vs Europe!)
 	if !tried["broad_portal_expansion"] {
 		workerKey := fmt.Sprintf("auto_portal_expander_%s", short)
 		isUSGoal := false
+		isUKGoal := false
 		for _, c := range goal.Countries {
-			lc := strings.ToLower(c)
+			lc := strings.ToLower(strings.TrimSpace(c))
 			if strings.Contains(lc, "united states") || lc == "us" || lc == "usa" || strings.Contains(lc, "america") {
 				isUSGoal = true
-				break
+			}
+			if strings.Contains(lc, "united kingdom") || lc == "uk" || strings.Contains(lc, "britain") || strings.Contains(lc, "england") || strings.Contains(lc, "scotland") {
+				isUKGoal = true
 			}
 		}
 		var extraPortals []string
 		var regionLabel string
-		if isUSGoal {
+		if isUKGoal && !isUSGoal {
+			extraPortals = []string{"uk_ashby", "arbeitnow", "remotive", "remoteok", "smartrecruiters", "lever", "uk_greenhouse"}
+			regionLabel = "United Kingdom Direct ATS & Remote Tech Portals"
+		} else if isUSGoal {
 			extraPortals = []string{"us_ashby", "us_greenhouse", "remotive", "remoteok", "smartrecruiters", "lever"}
 			regionLabel = "United States Direct ATS & Remote Tech Portals"
 		} else {
