@@ -109,8 +109,8 @@ func New(cfg *config.Config, store *db.Store, vault *security.Vault, egressGuard
 		Engine:       engine,
 		Skills:       skillSvc,
 		MCP:          mcpSvc,
-		loginLimiter: security.NewRateLimiter(20, time.Minute),
-		apiLimiter:   security.NewRateLimiter(300, time.Minute),
+		loginLimiter: security.NewRateLimiter(60, time.Minute),
+		apiLimiter:   security.NewRateLimiter(3000, time.Minute),
 		mux:          http.NewServeMux(),
 	}
 	s.seedDefaultTaskTemplates(ctx)

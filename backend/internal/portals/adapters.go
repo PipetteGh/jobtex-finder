@@ -1326,9 +1326,6 @@ func (a *trDirectAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]Di
 }
 func (a *trDirectAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
 	maxHours := q.MaxAgeHours
-	if maxHours <= 0 {
-		maxHours = 72
-	}
 	var out []DiscoveredVacancy
 	seen := map[string]bool{}
 	push := func(v DiscoveredVacancy) {
