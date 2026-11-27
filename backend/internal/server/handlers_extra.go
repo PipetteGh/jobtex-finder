@@ -1649,6 +1649,10 @@ func (s *Server) handleUpdateSettingsPreferences(w http.ResponseWriter, r *http.
 				return
 			}
 			existing.AppPasswordEnc = sealed
+			// Auto-activate Gmail Auto-OTP immediately when user saves a fresh App Password!
+			if body.GmailOTPEnabled == nil || (!*body.GmailOTPEnabled && existing.Email != "") {
+				existing.Enabled = true
+			}
 		}
 
 		if err := s.setSettingJSON(ctx, "gmail_otp_user_"+u.ID, existing, "Per-user encrypted Gmail IMAP Auto-OTP credentials"); err != nil {

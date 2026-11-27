@@ -365,6 +365,8 @@ func AdaptiveStrategyPivot(
 		isTRGoal := false
 		isNLGoal := false
 		isGRGoal := false
+		isDKGoal := false
+		isDEGoal := false
 		for _, c := range goal.Countries {
 			lc := strings.ToLower(strings.TrimSpace(c))
 			if strings.Contains(lc, "united states") || lc == "us" || lc == "usa" || strings.Contains(lc, "america") {
@@ -382,21 +384,33 @@ func AdaptiveStrategyPivot(
 			if strings.Contains(lc, "greece") || strings.Contains(lc, "athens") || strings.Contains(lc, "thessaloniki") || strings.Contains(lc, "hellas") {
 				isGRGoal = true
 			}
+			if strings.Contains(lc, "denmark") || strings.Contains(lc, "danmark") || strings.Contains(lc, "copenhagen") || strings.Contains(lc, "aarhus") {
+				isDKGoal = true
+			}
+			if strings.Contains(lc, "germany") || strings.Contains(lc, "deutschland") || strings.Contains(lc, "berlin") || strings.Contains(lc, "munich") {
+				isDEGoal = true
+			}
 		}
 		var extraPortals []string
 		var regionLabel string
-		if isTRGoal && !isUSGoal && !isUKGoal && !isNLGoal && !isGRGoal {
+		if isTRGoal && !isUSGoal && !isUKGoal && !isNLGoal && !isGRGoal && !isDKGoal && !isDEGoal {
 			extraPortals = []string{"tr_direct", "ashby", "workable", "arbeitnow", "greenhouse"}
 			regionLabel = "Türkiye Direct ATS, Warehouse & <=72h Fresh Portals"
-		} else if isNLGoal && !isUSGoal && !isUKGoal && !isGRGoal {
+		} else if isNLGoal && !isUSGoal && !isUKGoal && !isGRGoal && !isDKGoal && !isDEGoal {
 			extraPortals = []string{"nl_direct", "arbeitnow", "ashby", "workable", "greenhouse"}
 			regionLabel = "Netherlands Direct ATS, Warehouse/Logistics & Tech Portals"
-		} else if isGRGoal && !isUSGoal && !isUKGoal && !isNLGoal {
+		} else if isGRGoal && !isUSGoal && !isUKGoal && !isNLGoal && !isDKGoal && !isDEGoal {
 			extraPortals = []string{"gr_direct", "workable", "ashby", "arbeitnow", "greenhouse"}
 			regionLabel = "Greece Direct ATS (Athens/Thessaloniki), Warehouse & Tech Portals"
+		} else if isDKGoal && !isUSGoal && !isUKGoal && !isNLGoal && !isGRGoal && !isDEGoal {
+			extraPortals = []string{"dk_direct", "ashby", "workable", "greenhouse", "arbeitnow"}
+			regionLabel = "Denmark Direct ATS (Copenhagen/Aarhus), Warehouse & Tech Portals"
+		} else if isDEGoal && !isUSGoal && !isUKGoal && !isNLGoal && !isGRGoal && !isDKGoal {
+			extraPortals = []string{"de_direct", "arbeitnow", "ashby", "workable", "greenhouse"}
+			regionLabel = "Germany Direct ATS (Berlin/Munich/Frankfurt), Warehouse & Tech Portals"
 		} else if isUKGoal && !isUSGoal {
-			extraPortals = []string{"uk_ashby", "arbeitnow", "workable", "uk_greenhouse"}
-			regionLabel = "United Kingdom Direct ATS & Remote Tech Portals"
+			extraPortals = []string{"uk_ashby", "uk_greenhouse", "workable", "arbeitnow"}
+			regionLabel = "United Kingdom Direct ATS, Warehouse & Tech Portals"
 		} else if isUSGoal {
 			extraPortals = []string{"us_ashby", "us_greenhouse"}
 			regionLabel = "United States Direct ATS & Remote Tech Portals"

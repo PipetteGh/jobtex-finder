@@ -57,3 +57,12 @@ func TestNormalizeGmailAppPassword(t *testing.T) {
 		t.Fatalf("got %q, want abcdefghijklmnop", got)
 	}
 }
+
+func TestScoreApplicationOTPEmail(t *testing.T) {
+	if s := scoreApplicationOTPEmail("support@link.com", "Your Link verification code: 539 496", "Adyen"); s != 0 {
+		t.Fatalf("expected non-job Stripe Link OTP to score 0, got %d", s)
+	}
+	if s := scoreApplicationOTPEmail("no-reply@us.greenhouse-mail.io", "Security code for your application to Adyen", "Adyen"); s < 2 {
+		t.Fatalf("expected Greenhouse Adyen OTP to score >= 2, got %d", s)
+	}
+}

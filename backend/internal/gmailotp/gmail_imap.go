@@ -207,10 +207,11 @@ func FetchLatestApplicationOTP(ctx context.Context, email, appPassword, employer
 		return "", "", nil
 	}
 
-	cutoff := since.Add(-2 * time.Minute)
+	cutoff := since.Add(-90 * time.Second)
 	start := len(seqNums) - 1
 	checked := 0
-	for i := start; i >= 0 && checked < 8; i-- {
+	var fallbackCode, fallbackSubject string
+	for i := start; i >= 0 && checked < 10; i-- {
 		checked++
 		seq := seqNums[i]
 		hdrLines, _, err := c.cmd(fmt.Sprintf("FETCH %d (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TRANSFER-ENCODING)])", seq))
@@ -224,7 +225,8 @@ func FetchLatestApplicationOTP(ctx context.Context, email, appPassword, employer
 				continue
 			}
 		}
-		if !isLikelyApplicationOTPEmail(from, subject, employerHint) {
+		score := scoreApplicationOTPEmail(from, subject, employerHint)
+		if score <= 0 {
 			continue
 		}
 		bodyLines, _, err := c.cmd(fmt.Sprintf("FETCH %d (BODY.PEEK[TEXT])", seq))
@@ -234,8 +236,18 @@ func FetchLatestApplicationOTP(ctx context.Context, email, appPassword, employer
 		rawBody := joinFetchPayload(bodyLines)
 		plainBody := decodeEmailBody(rawBody, cte)
 		if code := ExtractOTPCode(subject, plainBody); code != "" {
-			return code, subject, nil
+			// High-confidence employer or ATS match returns immediately; generic match saved as fallback.
+			if score >= 2 {
+				return code, subject, nil
+			}
+			if fallbackCode == "" {
+				fallbackCode = code
+				fallbackSubject = subject
+			}
 		}
+	}
+	if fallbackCode != "" {
+		return fallbackCode, fallbackSubject, nil
 	}
 	return "", "", nil
 }
@@ -275,29 +287,67 @@ func parseBasicHeaders(raw string) (from, subject, dateStr, cte string) {
 	return
 }
 
-func isLikelyApplicationOTPEmail(from, subject, employerHint string) bool {
+// scoreApplicationOTPEmail scores how strongly an email matches a job application OTP:
+// 0 = unrelated/non-job (e.g. Stripe Link, Google 2FA, banking), 1 = possible OTP, 2+ = explicit ATS or employer match.
+func scoreApplicationOTPEmail(from, subject, employerHint string) int {
 	hay := strings.ToLower(from + " " + subject)
-	otpKeywords := []string{
-		"verification code", "security code", "confirm your application",
-		"verify your email", "verify your identity", "one-time", "otp",
-		"passcode", "greenhouse", "ashby", "workable", "lever", "smartrecruiters",
-		"workday", "icims", "bamboohr", "application code", "application verification",
-		"security verification", "confirm you", "kod", "doğrulama", "bestätigungscode",
-	}
-	for _, kw := range otpKeywords {
-		if strings.Contains(hay, kw) {
-			return true
+	emp := strings.ToLower(strings.TrimSpace(employerHint))
+
+	// Exclude common non-job personal OTP senders (Stripe Link, Google Account, banking, PayPal) unless employer matches!
+	nonJobSenders := []string{"link.com", "your link verification", "accounts.google.com", "google verification", "paypal", "whatsapp", "instagram", "facebook", "bank", "binance", "coinbase account"}
+	for _, nj := range nonJobSenders {
+		if strings.Contains(hay, nj) && (emp == "" || !strings.Contains(emp, strings.Fields(nj)[0])) {
+			return 0
 		}
 	}
-	emp := strings.ToLower(strings.TrimSpace(employerHint))
+
+	score := 0
+	// Strong ATS / application-specific signals
+	strongSignals := []string{
+		"greenhouse", "security code for your application", "confirm your application",
+		"application verification", "application code", "ashby", "workable", "lever.co",
+		"smartrecruiters", "workday", "icims", "bamboohr", "recruitee", "teamtailor",
+		"careers", "recruiting", "talent", "hiring", "jobs@", "no-reply@us.greenhouse",
+		"no-reply@greenhouse", "no-reply@eu.greenhouse",
+	}
+	for _, kw := range strongSignals {
+		if strings.Contains(hay, kw) {
+			score += 2
+			break
+		}
+	}
+
+	// Employer name match
 	if len(emp) >= 3 {
 		firstWord := strings.Fields(emp)[0]
-		if len(firstWord) >= 3 && strings.Contains(hay, firstWord) &&
-			(strings.Contains(hay, "code") || strings.Contains(hay, "verif") || strings.Contains(hay, "confirm") || strings.Contains(hay, "application")) {
-			return true
+		if len(firstWord) >= 3 && strings.Contains(hay, firstWord) {
+			score += 2
 		}
 	}
-	return false
+
+	// General OTP subject keywords
+	otpKeywords := []string{
+		"verification code", "security code", "verify your email", "verify your identity",
+		"one-time", "otp", "passcode", "confirm you", "kod", "doğrulama", "bestätigungscode",
+	}
+	hasOTPWord := false
+	for _, kw := range otpKeywords {
+		if strings.Contains(hay, kw) {
+			hasOTPWord = true
+			break
+		}
+	}
+	if !hasOTPWord && score < 2 {
+		return 0
+	}
+	if hasOTPWord && score == 0 {
+		// Only accept generic OTP subject if it mentions application/job/apply/candidate
+		if strings.Contains(hay, "application") || strings.Contains(hay, "apply") || strings.Contains(hay, "candidate") || strings.Contains(hay, "job") {
+			return 2
+		}
+		return 1
+	}
+	return score
 }
 
 var (

@@ -341,10 +341,10 @@ export function inferFieldKeyFromLabel(label: string): string {
   const s = label.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
   if (!s || s.length > 420) return "";
   // 1. Screening yes/no & proficiency questions MUST be classified before generic city/country/location matches!
-  if (/by submitting my application|process my personal data|candidate privacy|privacy notice|data protection|gdpr|i hereby authorize|i acknowledge|i confirm/i.test(s)) return "affirmative_policy";
+  if (/by submitting my application|process my personal data|candidate privacy|privacy notice|data protection|gdpr|i hereby authorize|i acknowledge|i confirm|i am not an employee|not an employee|external applicant/i.test(s)) return "affirmative_policy";
   if (/willing to relocate|open to relocat|relocate to|taşınmaya|şehir değişikliğ|umzugsbereit|prêt à déménager|dispuesto a traslad/.test(s)) return "willing_to_relocate";
-  if (/require.*(visa|sponsorship|immigration)|work authorization|legally authorized|eligible to work|valid work permit|work permit|right to work|çalışma izni|vize|arbeitserlaubnis|permis de travail|permiso de trabajo|werkvergunning|arbetstillstånd/.test(s)) return "visa_sponsorship";
-  if (/currently (live|based|reside|located) in|are you (currently )?based in|şu anda .* yaşıyor|ikamet|wohnen sie|résidez-vous|reside en/.test(s)) return "currently_in_job_location";
+  if (/require.*(visa|sponsorship|immigration)|work authorization|legally authorized|authorized to work|authorised to work|eligible to work|valid work permit|work permit|right to (live and )?work|çalışma izni|vize|arbeitserlaubnis|permis de travail|permiso de trabajo|werkvergunning|arbetstillstånd|arbejdstilladelse|opholdstilladelse/.test(s)) return "visa_sponsorship";
+  if (/currently (live|based|reside|located) in|are you (currently )?based in|do you (currently )?(live|reside|located) in|reside in the country|şu anda .* yaşıyor|ikamet|wohnen sie|résidez-vous|reside en|bor du i/.test(s)) return "currently_in_job_location";
   if (/(level of|proficiency in|fluent in|speak|languages?|dil bilgisi|yabancı dil|sprachen|langues|idiomas)/.test(s) && /(\?|seviye|level|fluent|akıcı|proficiency)/.test(s)) return "language_question";
   if (/minimum of \d+ years|years of experience|how many years|kaç yıl|deneyim süresi|berufserfahrung|années d'expérience|años de experiencia/.test(s)) return "years_experience_question";
 
@@ -404,7 +404,7 @@ export function resolveTruthfulScreeningAnswer(fieldKey: string, label: string, 
         return /legally authorized|eligible to work|work permit|right to work|çalışma izni/.test(low) ? "Yes" : "No";
       }
       const needsVisa = (f.visa_sponsorship_req || "").toLowerCase() === "true" || (candCountry !== "" && !/germany|united states|usa|uk|united kingdom|sweden|netherlands|denmark|spain|france|uae/.test(candCountry));
-      if (/legally authorized|eligible to work|valid work permit|work permit|right to work/.test(low)) {
+      if (/legally authorized|authorized to work|authorised to work|eligible to work|valid work permit|work permit|right to (live and )?work/.test(low)) {
         return needsVisa ? "No" : "Yes";
       }
       return needsVisa ? "Yes" : "No";
@@ -417,7 +417,7 @@ export function resolveTruthfulScreeningAnswer(fieldKey: string, label: string, 
     }
     case "language_question": {
       const isLevelQ = /level of|proficiency|seviye/.test(low);
-      const knownCheck = ["english", "german", "deutsch", "french", "spanish", "turkish", "türkçe", "arabic", "dutch", "swedish", "italian", "portuguese", "polish", "japanese", "chinese"];
+      const knownCheck = ["english", "german", "deutsch", "french", "spanish", "turkish", "türkçe", "arabic", "dutch", "nederlands", "danish", "dansk", "greek", "ελληνικά", "swedish", "italian", "portuguese", "polish", "japanese", "chinese"];
       for (const lang of knownCheck) {
         if (low.includes(lang)) {
           const speaks = candLangs.includes(lang);

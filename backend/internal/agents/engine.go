@@ -48,10 +48,12 @@ type Engine struct {
 	skills    *skills.Service
 	vault     *security.Vault
 
-	mu          sync.Mutex
-	otpMu       sync.Mutex
-	otpInFlight string
-	runners     map[string]*taskRunner
+	mu           sync.Mutex
+	otpMu        sync.Mutex
+	gmailOTPMu   sync.Mutex
+	usedOTPCodes map[string]time.Time
+	otpInFlight  string
+	runners      map[string]*taskRunner
 	baseCtx  context.Context
 	baseStop context.CancelFunc
 }
@@ -148,6 +150,17 @@ func (e *Engine) tryAutoGmailOTP(ctx context.Context, appID, taskID, workerID, u
 	if !ok {
 		return nil, false
 	}
+	e.gmailOTPMu.Lock()
+	defer e.gmailOTPMu.Unlock()
+	if e.usedOTPCodes == nil {
+		e.usedOTPCodes = map[string]time.Time{}
+	}
+	// Prune consumed codes older than 2 hours
+	for k, ts := range e.usedOTPCodes {
+		if time.Since(ts) > 2*time.Hour {
+			delete(e.usedOTPCodes, k)
+		}
+	}
 	e.useSkill(ctx, "greenhouse-otp-coordinator", "browser_automation", taskID, "", "gmail-auto-otp:"+appID)
 	e.hub.Publish(ctx, ActivityEvent{
 		TaskID: taskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "gmail_auto_otp_polling", Severity: "info",
@@ -175,9 +188,14 @@ func (e *Engine) tryAutoGmailOTP(ctx context.Context, appID, taskID, workerID, u
 			log.Printf("[gmail-otp] poll #%d for %s @ %s failed: %v", attempt+1, pos, emp, err)
 			continue
 		}
-		if strings.TrimSpace(code) == "" {
+		code = strings.TrimSpace(code)
+		if code == "" {
 			continue
 		}
+		if _, alreadyUsed := e.usedOTPCodes[code]; alreadyUsed {
+			continue
+		}
+		e.usedOTPCodes[code] = time.Now()
 		e.hub.Publish(ctx, ActivityEvent{
 			TaskID: taskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "gmail_auto_otp_found", Severity: "success",
 			Message: fmt.Sprintf("Gmail Auto-OTP extracted verification code for %s @ %s (subject: %q) — submitting automatically!", pos, emp, subj),
@@ -219,6 +237,12 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) error {
 		WHERE status IN ('claimed','running')
 	`)
 	_, _ = e.store.Pool.Exec(ctx, `UPDATE workers SET status='idle', current_task_id=NULL, current_intent=NULL, updated_at=NOW()`)
+	// Expire any stale pending email_otp approvals from before restart (kept-alive browser pages do not survive restarts!)
+	_, _ = e.store.Pool.Exec(ctx, `
+		UPDATE approval_requests
+		SET status='expired', decision_note='Auto-expired stale OTP browser session on startup', decided_at=NOW()
+		WHERE request_type='email_otp' AND status='pending'
+	`)
 
 	rows, err := e.store.Pool.Query(ctx, `SELECT id FROM tasks WHERE status='running'`)
 	if err != nil {
@@ -1020,14 +1044,17 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		return map[string]any{"summary": "Queued assisted review", "waiting_approval": true}, nil, nil
 	}
 
-	// Step 1: Analyze the live form via Playwright (skip redundant second page load when operator already approved)
+	approvalMode := e.getSettingString(ctx, "approval_mode", "manual_review")
+	autoConsentAll := approvalMode == "auto_consent_all"
+
+	// Step 1: Analyze the live form via Playwright (skip redundant second page load when operator approved or auto_consent_all is active!)
 	e.hub.Publish(ctx, ActivityEvent{
 		TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "browser_open", Severity: "info",
 		Message: fmt.Sprintf("Browser Worker opened application page for %s at %s.", pos, emp),
 		Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "url": appURL},
 	})
 	analysis := &browserclient.FormAnalysisResult{}
-	if !operatorApproved {
+	if !operatorApproved && !autoConsentAll {
 		var aErr error
 		analysis, aErr = e.browser.AnalyzeForm(ctx, nil, &appID, &ci.TaskID, workerID, appURL)
 		if aErr != nil {
@@ -1120,12 +1147,8 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		}
 	}
 
-	// Determine global approval / consent preference from /settings ("manual_review" vs "auto_consent_all"):
-	// - When "auto_consent_all" is enabled, the user opted to auto-consent standard application/privacy declarations
-	//   and submit automatically (still ALWAYS pausing cleanly on interactive CAPTCHAs or login walls!).
-	// - When "manual_review" is enabled, legal/work-auth/diversity declarations require explicit operator approval.
-	approvalMode := e.getSettingString(ctx, "approval_mode", "manual_review")
-	autoConsentAll := approvalMode == "auto_consent_all"
+	// Determine submission authorization using global approval_mode ("manual_review" vs "auto_consent_all"):
+	// - When "auto_consent_all" is enabled, standard application/privacy declarations auto-submit (CAPTCHAs/login walls still pause cleanly!).
 	shouldSubmit := false
 	if operatorApproved || autoConsentAll {
 		shouldSubmit = true
@@ -1168,6 +1191,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 				_ = e.store.Pool.QueryRow(ctx, `
 					SELECT title FROM approval_requests
 					WHERE request_type='email_otp' AND status='pending' AND application_id <> $1
+					  AND created_at > NOW() - INTERVAL '15 minutes'
 					ORDER BY created_at DESC LIMIT 1
 				`, appID).Scan(&busyTitle)
 			}
@@ -1270,6 +1294,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	}
 
 	// Honor forced strategy when dispatched by the Self-Learning Recovery Planner (e.g. deep_hunt / field_repair / ats_web_search_fallback)
+	otpSearchSince := time.Now()
 	initialStrategy := "direct"
 	if rawFS, ok := ci.Payload["force_strategy"].(string); ok {
 		fs := strings.TrimSpace(rawFS)
@@ -1447,7 +1472,7 @@ Rules:
 			if strings.Contains(strings.ToLower(currentURL), "greenhouse.io") {
 				e.otpMu.Lock()
 				var activeOtpTitle string
-				_ = e.store.Pool.QueryRow(ctx, `SELECT title FROM approval_requests WHERE request_type='email_otp' AND status='pending' AND application_id <> $1 ORDER BY created_at DESC LIMIT 1`, appID).Scan(&activeOtpTitle)
+				_ = e.store.Pool.QueryRow(ctx, `SELECT title FROM approval_requests WHERE request_type='email_otp' AND status='pending' AND application_id <> $1 AND created_at > NOW() - INTERVAL '15 minutes' ORDER BY created_at DESC LIMIT 1`, appID).Scan(&activeOtpTitle)
 				e.otpMu.Unlock()
 				if activeOtpTitle != "" {
 					note := fmt.Sprintf("Discovered direct Greenhouse URL (%s); queued for serialized Email OTP behind %s.", currentURL, activeOtpTitle)
@@ -1490,9 +1515,8 @@ Rules:
 	}
 
 	if resp.OTPRequired && resp.OTPSessionID != "" {
-		otpTriggeredAt := time.Now()
 		// Automatic Gmail TLS IMAP OTP Retrieval (when user connected their Gmail App Password in /settings)
-		if autoResp, resolved := e.tryAutoGmailOTP(ctx, appID, ci.TaskID, workerID, prof.UserID, resp.OTPSessionID, emp, pos, otpTriggeredAt); resolved && autoResp != nil {
+		if autoResp, resolved := e.tryAutoGmailOTP(ctx, appID, ci.TaskID, workerID, prof.UserID, resp.OTPSessionID, emp, pos, otpSearchSince); resolved && autoResp != nil {
 			resp = autoResp
 		}
 	}
@@ -1521,24 +1545,34 @@ Rules:
 	if resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !effectiveApproved) {
 		_, _ = e.store.Pool.Exec(ctx, `
 			UPDATE applications SET status='pending_approval', form_snapshot=$2, updated_at=NOW() WHERE id=$1
-		`, appID, map[string]any{"filled_fields": resp.FilledFields, "missing_fields": resp.MissingFields, "screenshot": resp.ScreenshotPath, "legal_required": resp.LegalConsentRequired || analysis.HasLegalDeclarations})
-		e.recordAppEvent(ctx, appID, "ready_for_review", "pending_approval", workerID, "Application form filled and staged; awaiting operator authorization.")
+		`, appID, map[string]any{"filled_fields": resp.FilledFields, "missing_fields": resp.MissingFields, "screenshot": resp.ScreenshotPath, "challenge_detected": resp.ChallengeDetected, "legal_required": resp.LegalConsentRequired || analysis.HasLegalDeclarations})
 		reqType := "application_submission"
-		if resp.LegalConsentRequired || analysis.HasLegalDeclarations {
+		title := fmt.Sprintf("Authorize Submission: %s @ %s", pos, emp)
+		desc := "Review filled form snapshot, uploaded CV & cover letter, and declarations before submission."
+		evType := "approval_required"
+		evMsg := fmt.Sprintf("Application for %s at %s filled and awaiting authorization.", pos, emp)
+		if resp.ChallengeDetected {
+			reqType = "browser_challenge"
+			title = fmt.Sprintf("Human Assistance Needed (CAPTCHA): %s @ %s", pos, emp)
+			desc = "Employer presented an interactive CAPTCHA or anti-bot verification challenge — requires human completion."
+			evType = "challenge_paused"
+			evMsg = fmt.Sprintf("Browser Worker paused at %s (%s): interactive CAPTCHA detected — awaiting human assistance.", emp, pos)
+		} else if resp.LegalConsentRequired || analysis.HasLegalDeclarations {
 			reqType = "sensitive_declaration"
 		}
-		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, reqType, fmt.Sprintf("Authorize Submission: %s @ %s", pos, emp), "Review filled form snapshot, uploaded CV & cover letter, and declarations before submission.", map[string]any{
-			"url": appURL, "filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath,
+		e.recordAppEvent(ctx, appID, "ready_for_review", "pending_approval", workerID, desc)
+		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, reqType, title, desc, map[string]any{
+			"url": appURL, "filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath, "challenge_detected": resp.ChallengeDetected,
 		})
 		e.hub.Publish(ctx, ActivityEvent{
-			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "approval_required", Severity: "warning",
-			Message: fmt.Sprintf("Application for %s at %s filled and awaiting authorization.", pos, emp),
-			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID},
+			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: evType, Severity: "warning",
+			Message: evMsg,
+			Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "challenge_detected": resp.ChallengeDetected},
 		})
 		if e.notifier != nil {
-			e.notifier.Notify(ctx, &prof.UserID, "approval_required", "warning", "Application Approval Required", fmt.Sprintf("%s at %s is ready for your submission authorization.", pos, emp), map[string]any{"application_id": appID})
+			e.notifier.Notify(ctx, &prof.UserID, evType, "warning", title, evMsg, map[string]any{"application_id": appID})
 		}
-		return map[string]any{"summary": "Form filled; awaiting approval", "waiting_approval": true, "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
+		return map[string]any{"summary": desc, "waiting_approval": true, "challenge_detected": resp.ChallengeDetected, "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
 	}
 
 	// Step 2: Independent Application Verification & Auditor verification!

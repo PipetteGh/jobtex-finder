@@ -1057,6 +1057,42 @@ export class BrowserEngine {
       }
 
       activeFrame = foundFrame;
+
+      // IRONCLAD ZERO-PAYMENT / CHECKOUT PAYWALL GUARDRAIL:
+      // Never enter candidate info, emails, or OTPs on Stripe/PayPal/subscription paywalls (e.g. paid job boards like JobsInEnglish.dk)!
+      const paymentGateCheck = await safeEval(page, () => {
+        const u = (window.location.href || "").toLowerCase();
+        if (/checkout\.stripe\.com|pay\.stripe\.com|buy\.stripe\.com|paypal\.com\/checkout|paddle\.com|lemonsqueezy\.com|chargebee\.com|fastspring\.com|gumroad\.com/.test(u)) {
+          return "Payment checkout domain blocked (" + window.location.hostname + ")";
+        }
+        const txt = (document.body?.innerText || "").toLowerCase();
+        const hasCardField = Boolean(document.querySelector('input[autocomplete="cc-number"], input[name*="cardnumber" i], input[placeholder*="card number" i], input[placeholder*="mm / yy" i]'));
+        if (hasCardField || (/powered by stripe/.test(txt) && (/total due|payment method|card number|1-month plan|subtotal/.test(txt)))) {
+          return "Paid subscription / credit-card checkout paywall blocked";
+        }
+        return "";
+      }, "");
+      if (paymentGateCheck) {
+        const shot = await this.saveScreenshot(page, "payment_blocked");
+        return {
+          ok: false,
+          submitted: false,
+          confirmed: false,
+          reference_number: "",
+          confirmation_text: "",
+          screenshot_path: shot,
+          final_url: page.url(),
+          strategy_used: strategy,
+          filled_fields: [] as string[],
+          missing_fields: [] as string[],
+          validation_errors: [paymentGateCheck],
+          challenge_detected: false,
+          legal_consent_required: false,
+          steps_completed: 0,
+          error: paymentGateCheck,
+        };
+      }
+
       await dismissCookieBanner(activeFrame);
       const filledFields: string[] = [];
 
@@ -1499,6 +1535,59 @@ export class BrowserEngine {
           }
         }, f.country || "").catch(() => undefined);
 
+        // 3c. Conditional Field Re-Scan: Greenhouse/Ashby/Workable often mount NEW required fields
+        // (e.g. "If no, please identify your most recent country of citizenship*") AFTER radio/Yes-No clicks!
+        await page.waitForTimeout(260);
+        const conditionalFields = await safeEval(activeFrame, () => {
+          const out: Array<{ selector: string; label: string; tag: string; type: string; isCombobox: boolean }> = [];
+          const els = Array.from(document.querySelectorAll("input, textarea, select")) as Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>;
+          for (const el of els) {
+            const tag = el.tagName.toLowerCase();
+            const type = (el.getAttribute("type") || "text").toLowerCase();
+            if (["hidden", "submit", "button", "checkbox", "radio", "file", "password"].includes(type)) continue;
+            const role = (el.getAttribute("role") || "").toLowerCase();
+            const isCombobox = role === "combobox" || (el.getAttribute("aria-autocomplete") || "").length > 0 || (el.className || "").toString().toLowerCase().includes("select__input");
+            if (!isCombobox && (el as HTMLInputElement).value && (el as HTMLInputElement).value.trim().length > 0) continue;
+            if (isCombobox) {
+              const container = el.closest('[class*="select__control"], [class*="select-shell"], .select__value-container');
+              if (container && container.querySelector('[class*="single-value"], [class*="multi-value"]')) continue;
+            }
+            const rect = el.getBoundingClientRect();
+            if (rect.width === 0 || rect.height === 0) continue;
+            let label = "";
+            if (el.id) {
+              const lbl = document.querySelector(`label[for="${CSS.escape(el.id)}"]`);
+              if (lbl) label = (lbl.textContent || "").trim();
+            }
+            if (!label) {
+              const fieldWrap = el.closest('.field, .select, [class*="field"], [class*="question"], .form-group');
+              const lbl = fieldWrap?.querySelector("label");
+              if (lbl) label = (lbl.textContent || "").trim();
+            }
+            if (!label) label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || "";
+            let selector = "";
+            if (el.id) selector = `${tag}#${CSS.escape(el.id)}`;
+            else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
+            if (selector && label) {
+              out.push({ selector, label: label.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim().slice(0, 260), tag, type, isCombobox });
+            }
+          }
+          return out.slice(0, 15);
+        }, []);
+        for (const cf of conditionalFields) {
+          const cKey = inferFieldKeyFromLabel(cf.label);
+          let cVal = cKey ? resolveTruthfulScreeningAnswer(cKey, cf.label, f) : this.learnedSkill.resolveLearnedFixAnswer(formHost, cf.label, cf.type, f);
+          if (!cVal && /citizenship|nationality/i.test(cf.label)) cVal = f.citizenship || f.country || "";
+          if (!cVal && /visa|sponsorship|work permit/i.test(cf.label)) cVal = f.work_authorization || "Require sponsorship";
+          if (!cVal && /country/i.test(cf.label)) cVal = f.country || "";
+          if (!cVal) continue;
+          const loc = activeFrame.locator(cf.selector).first();
+          if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
+            const ok = await fillSmartControl(loc, cVal, cf.isCombobox);
+            if (ok) filledFields.push(`conditional:${cKey || "field"}`);
+          }
+        }
+
         // 4. Universal File Upload Handler (handles Ashby _systemfield_resume, iframes, async S3 upload wait, skips Autofill box safely!)
         // Always uploads with clean professional candidate filenames (CV_FirstName_LastName.pdf / Cover_Letter_FirstName_LastName.pdf)
         // instead of internal random IDs so employers & ATS filters see genuine human document names!
@@ -1818,16 +1907,17 @@ export class BrowserEngine {
       const inspectPostSubmit = async () => {
         const evalResult = await safeEval(activeFrame, () => {
           const text = (document.body?.innerText || "").trim();
+          const normText = text.replace(/[\u2018\u2019\u2032]/g, "'");
           const refEl = document.querySelector("#reference-number");
           let ref = refEl?.textContent?.trim() || "";
           if (!ref) {
-            const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
+            const m = normText.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
             if (m) ref = m[0];
           }
-          // 16-language European + Turkish + English confirmation verification!
-          const confirmed = /successfully submitted|thank you for applying|thank you for your application|thanks for applying|application received|application confirmed|application submitted|we have received your application|application has been sent|we've received your application|your application has been submitted|eingangsbestätigung|vielen dank für ihre bewerbung|vielen dank für deine bewerbung|bewerbung.*erfolgreich|wir haben ihre bewerbung erhalten|bewerbung eingegangen|erfolgreich gesendet|tack för din ansökan|din ansökan har skickats|ansökan mottagen|vi har tagit emot din ansökan|takk for din søknad|tak for din ansøgning|merci pour votre candidature|votre candidature a bien été envoyée|candidature enregistrée|bedankt voor je sollicitatie|sollicitatie ontvangen|děkujeme za vaši odpověď|ďakujeme za vašu reakciu|dziękujemy za aplikację|ευχαριστούμε για την αίτησή σας|kiitos hakemuksestasi|başvurunuz alınmıştır|başvurunuz başarıyla|başvurunuz iletildi|başvurunuz gönderildi|başvurunuz için teşekkür/i.test(text);
-          const duplicate = /duplicate application|already applied|already received|bereits beworben|redan ansökt/i.test(text);
-          const otpMatch = text.match(/(?:a verification code was sent[^\n.]{0,180}\.?|enter the \d+-character code[^\n.]{0,140}\.?|verification code[^\n.]{0,120})/i);
+          // 16-language European + Turkish + English confirmation verification (smart-quote safe!)
+          const confirmed = /successfully submitted|thank you for applying|thank you for your application|thank you for your interest in|thanks for applying|application received|application confirmed|application submitted|we have received your application|application has been sent|we've received your application|received your application|your application has been submitted|track your application|eingangsbestätigung|vielen dank für ihre bewerbung|vielen dank für deine bewerbung|bewerbung.*erfolgreich|wir haben ihre bewerbung erhalten|bewerbung eingegangen|erfolgreich gesendet|tack för din ansökan|din ansökan har skickats|ansökan mottagen|vi har tagit emot din ansökan|takk for din søknad|tak for din ansøgning|merci pour votre candidature|votre candidature a bien été envoyée|candidature enregistrée|bedankt voor je sollicitatie|sollicitatie ontvangen|děkujeme za vaši odpověď|ďakujeme za vašu reakciu|dziękujemy za aplikację|ευχαριστούμε για την αίτησή σας|kiitos hakemuksestasi|başvurunuz alınmıştır|başvurunuz başarıyla|başvurunuz iletildi|başvurunuz gönderildi|başvurunuz için teşekkür/i.test(normText);
+          const duplicate = /duplicate application|already applied|already received|bereits beworben|redan ansökt/i.test(normText);
+          const otpMatch = normText.match(/(?:a verification code was sent[^\n.]{0,180}\.?|enter the \d+-character code[^\n.]{0,140}\.?|verification code[^\n.]{0,120})/i);
           const hasOtpInputs = document.querySelectorAll('input[maxlength="1"], input[id*="security-input" i], input[name*="security_code" i], input[autocomplete="one-time-code"]').length > 0;
           const otpRequired = !confirmed && !duplicate && (hasOtpInputs || Boolean(otpMatch));
           const otpPrompt = otpMatch ? otpMatch[0].trim() : (hasOtpInputs ? "Email verification security code required — enter the code sent to your email." : "");
@@ -2172,11 +2262,12 @@ export class BrowserEngine {
       const evalVerify = async (t: Page | Frame) =>
         t.evaluate(() => {
           const text = (document.body?.innerText || "").trim();
+          const normText = text.replace(/[\u2018\u2019\u2032]/g, "'");
           let ref = "";
-          const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
+          const m = normText.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
           if (m) ref = m[0];
-          const confirmed = /successfully submitted|thank you for applying|thank you for your application|thanks for applying|application received|application confirmed|we have received your application|application has been sent|we've received your application|your application has been submitted|eingangsbestätigung|vielen dank für ihre bewerbung|tack för din ansökan/i.test(text);
-          const invalidCode = /invalid.*code|incorrect.*code|expired.*code|try again/i.test(text);
+          const confirmed = /successfully submitted|thank you for applying|thank you for your application|thank you for your interest in|thanks for applying|application received|application confirmed|we have received your application|application has been sent|we've received your application|received your application|your application has been submitted|track your application|eingangsbestätigung|vielen dank für ihre bewerbung|tack för din ansökan|tak for din ansøgning|bedankt voor je sollicitatie/i.test(normText);
+          const invalidCode = /invalid.*code|incorrect.*code|expired.*code|that code didn't work|try again/i.test(normText);
           return { text: text.slice(0, 1500), ref, confirmed, invalidCode };
         }).catch(() => ({ text: "", ref: "", confirmed: false, invalidCode: false }));
 

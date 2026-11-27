@@ -4,7 +4,7 @@ description: Zero-shot universal self-adapting web discovery and form automation
 license: MIT
 metadata:
   author: jobtex-self-learning
-  version: "2.0.0"
+  version: "2.1.0"
   category: universal-automation
 ---
 
@@ -14,15 +14,19 @@ metadata:
 Instead of writing brittle per-site scripts or creating separate skills for each new website, `universal-form-learner` adapts to **any brand-new unknown career site or ATS** automatically through a **7-phase zero-shot adaptive loop** backed by one unified persistent memory store (`data/learned_form_mappings.json` + `skills/learned-ats-form-mappings/SKILL.md`):
 
 1. **Zero-Shot Unknown-Site Discovery (`discoverVacancies`)**:
-   - Dismisses cookie banners across 25+ languages, auto-clicks unknown career splash triggers (`View open roles`, `Open positions`, `See all jobs`, `Açık Pozisyonlar`, `Offene Stellen`, `Load more`), and scrolls to mount lazy-loaded listings.
+   - Dismisses cookie banners across 25+ languages, auto-clicks unknown career splash triggers (`View open roles`, `Open positions`, `See all jobs`, `Açık Pozisyonlar`, `Offene Stellen`, `Ledige stillinger`, `Load more`), and scrolls to mount lazy-loaded listings.
+   - Filters out Cookiebot/tracker modal anchor links (`#`), broken hostnames, and `"0 Open Positions"` headers before saving vacancies so submission metrics stay accurate.
    - Traverses **Light DOM, open Shadow DOM roots (`shadowRoot`), AND embedded career `<iframe>`s**.
    - Runs a **Structural Repetition Detector** that identifies repeating sibling job cards even on completely unknown sites with obfuscated CSS classes and custom URL paths.
 2. **Multi-Hop Entry Discovery & Learned Click Replay**:
    - Replays any previously learned `dom_click_selectors` for the domain first, then follows query-string-safe canonical `URL.pathname` redirects (`arbeitnow.* -> /apply`, `recruitee.com -> /c/new`, `lever.co -> /apply`, `ashbyhq.com -> /application`, `workable.com -> /apply/`) and multilingual `<a>` / `<button>` / `[role="tab"]` triggers while excluding blog/policy/OAuth (`Apply with Indeed/LinkedIn/Xing`) traps.
+   - **Zero-Payment Checkout Guardrail**: Immediately aborts before entering any personal info or OTP on Stripe/PayPal/credit-card paywalls (`checkout.stripe.com`, `"Powered by stripe"`, `"Card number"`, `"Total due"`).
    - Re-checks visible interactive anti-bot & auth gates (reCAPTCHA, hCaptcha, Turnstile, FriendlyCaptcha, login modals like `Giriş Yap & Başvur`) after every click/hop and pauses cleanly without bypassing.
-3. **Self-Correcting Domain & Error-to-Skill Memory**:
+   - Under `approval_mode = auto_consent_all`, runs single-pass `FillOrSubmitApplication` (skipping redundant pre-analysis page load) to halve browser latency while still checking CAPTCHAs, logins, and payment gates on every page.
+3. **Self-Correcting Domain, Conditional-Field Re-Scan & Error-to-Skill Memory**:
    - Loads learned `(domain, selector, label, field_key)` rules, `dom_click_selectors`, `submit_selector`, and global/per-domain `error_fix_rules` from `data/learned_form_mappings.json`.
-   - Strips zero-width Unicode joiners (`\u2060`, `\u200B`, `\uFEFF`) before 20+ language label classification.
+   - Strips zero-width Unicode joiners (`\u2060`, `\u200B`, `\uFEFF`) before 25+ language label classification (EN/DE/TR/NL/EL/DA/SV/FR/ES/IT/PT/PL) including `"Do you reside in..."`, `"Are you authorized to work..."`, `"Arbejdstilladelse"`, `"What level of German/Dutch/Danish/Greek..."`, and required `"GitHub / Portfolio"` URLs.
+   - **Conditional-Field Post-Radio Re-Scan**: Immediately after answering radio groups and Ashby/Greenhouse Yes/No toggles, waits `260ms` and re-scans for newly revealed conditional required fields (e.g. `"If no, please identify your most recent country of citizenship*"`) and fills them dynamically from the logged-in candidate's profile before clicking Submit.
    - Whenever any form fails with `Missing required` / `Missing entry for required field`, `learnFromSubmissionErrors()` classifies the missing field into a truthful candidate-grounded strategy (`education_school`, `education_degree`, `education_discipline`, `education_year`, `citizenship`, `language_fluent`, `salary_numeric`, `current_employer`, `current_title`, `source_channel`, `date_or_immediate`, `affirmative_policy`, `negative_declaration`, `eeo_decline`, `location_city`) and immediately applies it in-session and across all future sites.
 4. **Universal Widget & Professional Document Handling**:
    - **Native `<select>`, React-Select, ARIA Combobox & `"Start typing..."` Async Autocompletes**: clicks → types value (with `Turkiye`/`Turkey` country aliasing and city-only fallback) → waits up to `1500ms` for `[role="option"] / [role="listbox"]` → if 0 options match, clears filter WITHOUT toggling an already-focused React-Select menu closed (uses `ArrowDown` / dropdown indicator fallback) and semantically picks the truthful match (`Fluent/C1` for English level, `None/A1` for German level, `I agree/confirm` for privacy policies, `Other/LinkedIn/Job Board` for source, `Decline` for Hispanic/EEO).

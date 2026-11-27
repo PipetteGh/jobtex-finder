@@ -322,11 +322,11 @@ export default function SettingsPage() {
                 onClick={() =>
                   savePreferences(
                     {
-                      gmail_otp_enabled: gmailEnabled,
+                      gmail_otp_enabled: gmailAppPassword.trim() ? true : gmailEnabled,
                       gmail_otp_email: gmailEmail,
                       ...(gmailAppPassword.trim() ? { gmail_otp_app_password: gmailAppPassword.trim() } : {}),
                     },
-                    "Gmail Auto-OTP settings encrypted and saved."
+                    "Gmail Auto-OTP settings encrypted, saved, and activated."
                   )
                 }
               >
