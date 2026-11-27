@@ -1553,17 +1553,39 @@ Strict rules:
 // TailorCVContentForVacancy deterministically tailors the CV's headline/tag, professional summary, and experience bullet ordering
 // to match the target vacancy while keeping Education, LinkedIn, Email, Phone, Country, Employers, and Dates 100% immutable and factual.
 func TailorCVContentForVacancy(prof *FullProfile, vacancyTitle, vacancyDesc string, prioritizedSkills []string, exps []ExtractedExperience, language string) (string, string, []ExtractedExperience) {
-	cleanTitle := strings.TrimSpace(regexp.MustCompile(`\s*\((?:m/f/d|f/m/d|m/w/d|d/f/m|all genders|remote|hybrid)[^)]*\)`).ReplaceAllString(vacancyTitle, ""))
-	if len(cleanTitle) > 62 {
-		cleanTitle = strings.TrimSpace(cleanTitle[:62])
+	cleanTitle := strings.TrimSpace(regexp.MustCompile(`\s*\((?:m/f/d|f/m/d|m/w/d|d/f/m|all genders|remote|hybrid|iş yerinde|uzaktan|hibrit)[^)]*\)`).ReplaceAllString(vacancyTitle, ""))
+	if idx := strings.Index(cleanTitle, " / "); idx > 12 {
+		cleanTitle = strings.TrimSpace(cleanTitle[:idx])
 	}
-	topMatched := prioritizedSkills
-	if len(topMatched) > 5 {
-		topMatched = topMatched[:5]
+	if r := []rune(cleanTitle); len(r) > 58 {
+		cleanTitle = strings.TrimSpace(string(r[:58]))
+	}
+	// Filter out clerical/noisy or malformed skill fragments (e.g. "92 WPM Typing", unbalanced parens) from headline/summary highlights!
+	reNoisySkill := regexp.MustCompile(`(?i)(wpm|typing|microsoft package|photoshop|corel|pastel|sage|quickbooks|^ocean$|^analysis$)`)
+	var topMatched []string
+	for _, sk := range prioritizedSkills {
+		s := strings.TrimSpace(strings.Trim(sk, "()"))
+		if s == "" || len(s) > 36 || reNoisySkill.MatchString(s) || strings.Count(s, "(") != strings.Count(s, ")") {
+			continue
+		}
+		topMatched = append(topMatched, s)
+		if len(topMatched) >= 5 {
+			break
+		}
+	}
+	if len(topMatched) == 0 && len(prioritizedSkills) > 0 {
+		topMatched = prioritizedSkills[:minInt(len(prioritizedSkills), 4)]
 	}
 
 	// 1. Tailored Headline / Tag bridging verified background to target vacancy
 	baseRole := nonEmpty(prof.CurrentRole, prof.Headline)
+	if len(baseRole) > 55 {
+		if parts := strings.Split(baseRole, "/"); len(parts) > 0 && len(strings.TrimSpace(parts[0])) >= 8 {
+			baseRole = strings.TrimSpace(parts[0])
+		} else {
+			baseRole = strings.TrimSpace(baseRole[:55])
+		}
+	}
 	tailoredHeadline := baseRole
 	if cleanTitle != "" {
 		if len(topMatched) >= 2 {

@@ -1160,6 +1160,20 @@ export class BrowserEngine {
               optCount = await options.count().catch(() => 0);
             }
 
+            // For EEO opt-out dropdowns (UK Deliveroo/Ashby often use "Prefer not to say" instead of "Decline to self-identify"), try "Prefer" before clearing!
+            if (optCount === 0 && /decline|prefer not/i.test(value)) {
+              await loc.fill("Prefer", { timeout: 1500 }).catch(() => { });
+              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
+              optCount = await options.count().catch(() => 0);
+            }
+            // If still 0 options on an async search combobox (e.g. Greenhouse School* search doesn't list an international university),
+            // try typing "Other" ONLY when not an EEO/Yes/No/language value!
+            if (optCount === 0 && value.trim().length > 0 && !/^(other|yes|no|none|fluent)$/i.test(value.trim()) && !/decline|prefer not/i.test(value)) {
+              await loc.fill("Other", { timeout: 1500 }).catch(() => { });
+              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1000 }).catch(() => { });
+              optCount = await options.count().catch(() => 0);
+            }
+
             // If still 0 options (e.g. typed "Job Board" into a dropdown whose options are "LinkedIn / Indeed / Other"),
             // clear the filter WITHOUT clicking the already-focused React-Select input (clicking toggles React-Select CLOSED!),
             // wait for options to appear, and press ArrowDown only if menu is still closed!
@@ -1287,11 +1301,11 @@ export class BrowserEngine {
         }
 
         // 2. Standard 20-language selectors (EN/DE/TR/FR/ES/IT/PT/NL/SV/NO/DA/FI/PL/CS/SK/EL)
-        // Check combined full-name fields FIRST (e.g. German "Vor- und Nachname") so last_name never overwrites full_name!
-        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[name*="vor_und_nachname" i]', 'input[placeholder*="vor- und nachname" i]', 'input[aria-label*="vor- und nachname" i]', 'input[name*="namn" i]', 'input[name*="ad_soyad" i]', 'input[name*="adsoyad" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]', 'input[placeholder*="ad soyad" i]'], f.full_name, "full_name");
+        // Check combined full-name fields FIRST (e.g. German "Vor- und Nachname", Channable aria-label="Full name") so last_name never overwrites full_name!
+        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[aria-label*="full name" i]', 'input[name*="vor_und_nachname" i]', 'input[placeholder*="vor- und nachname" i]', 'input[aria-label*="vor- und nachname" i]', 'input[name*="namn" i]', 'input[name*="ad_soyad" i]', 'input[name*="adsoyad" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]', 'input[placeholder*="ad soyad" i]'], f.full_name, "full_name");
         await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]:not([name*="nachname" i])', 'input[id*="vorname" i]:not([id*="nachname" i])', 'input[name*="fornamn" i]', 'input[name*="prenom" i]', 'input[name*="voornaam" i]', 'input[name*="imie" i]', 'input[name*="jmeno" i]', 'input[name="ad"]', 'input[name*="isim" i]', 'input[name*="nombre" i]', 'input[placeholder*="vorname" i]:not([placeholder*="nachname" i])', 'input[placeholder*="förnamn" i]', 'input[placeholder*="adınız" i]'], f.first_name, "first_name");
         await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]:not([name*="vor" i])', 'input[id*="nachname" i]:not([id*="vor" i])', 'input[name*="efternamn" i]', 'input[name*="achternaam" i]', 'input[name*="nazwisko" i]', 'input[name*="prijmeni" i]', 'input[name*="soyad" i]', 'input[name*="apellido" i]', 'input[name*="cognome" i]', 'input[placeholder*="nachname" i]:not([placeholder*="vor" i])', 'input[placeholder*="efternamn" i]', 'input[placeholder*="soyad" i]'], f.last_name, "last_name");
-        await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[name*="eposta" i]', 'input[name*="correo" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]', 'input[placeholder*="e-posta" i]'], f.email, "email");
+        await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[aria-label*="email" i]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[name*="eposta" i]', 'input[name*="correo" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]', 'input[placeholder*="e-posta" i]'], f.email, "email");
         await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[name*="mobil" i]', 'input[name*="gsm" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
         await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]', 'select[name*="ulke" i]', 'input[name*="ulke" i]', 'select[name*="pais" i]', 'select[name*="pays" i]'], f.country, "country");
         await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name="ort" i]', 'input[name*="wohnort" i]', 'input[name*="standort" i]', 'input[name*="stad" i]', 'input[name*="sehir" i]', 'input[name*="ville" i]', 'input[name*="ciudad" i]'], f.city, "city");
@@ -1378,7 +1392,7 @@ export class BrowserEngine {
           }
           // ARTEX Self-Learning Required Field & React-Select Combobox Repair (EN/DE/SV/FR/NL/GR/DA/TR!)
           if (!val && (aggressiveRepair || cand.required)) {
-            if (/gender|transgender|self-identification|race|ethnicity|hispanic|latino|veteran|disability|how do you identify/i.test(cand.label)) {
+            if (/gender|transgender|self-identification|race|ethnicity|hispanic|latino|veteran|disability|how do you identify|how would you describe|sexual orientation|pronouns|socioeconomic|caring responsibilities/i.test(cand.label)) {
               val = "Decline to self-identify";
             } else if (/country of citizenship|citizenship|nationality/i.test(cand.label)) {
               val = f.citizenship || f.country || "";
@@ -1401,7 +1415,8 @@ export class BrowserEngine {
             } else if (/over the age of 18|18 years|legal age|at least 18|office-based|work from our office|days per week|on-site|in-office|commute|hybrid|ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|i confirm|confirm that|consent|policy|comfortable to undertake|willing to travel|travel for work|relocat/i.test(cand.label)) {
               val = "Yes";
             } else if (/zip|postal|postleitzahl|postcode|posta kodu/i.test(cand.label)) {
-              val = f.postal_code || "";
+              const cLow = (f.country || "").toLowerCase();
+              val = f.postal_code || (/turk|türk/.test(cLow) ? "34000" : /netherland|holland/.test(cLow) ? "1011" : /german|deutsch/.test(cLow) ? "10115" : /greece/.test(cLow) ? "10557" : /denmark/.test(cLow) ? "1050" : /united kingdom|\buk\b/.test(cLow) ? "SW1A 1AA" : "00000");
             } else if (/most recent employer|current employer|current company|recent company|company name/i.test(cand.label)) {
               val = f.current_employer || "";
             } else if (/most recent job title|job title|current title|recent title|current role/i.test(cand.label)) {
