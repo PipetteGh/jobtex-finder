@@ -21,6 +21,7 @@ type Client struct {
 	token   string
 	http    *http.Client
 	store   *db.Store
+	sem     chan struct{}
 }
 
 func NewClient(baseURL, token string, store *db.Store) *Client {
@@ -29,6 +30,7 @@ func NewClient(baseURL, token string, store *db.Store) *Client {
 		token:   token,
 		http:    &http.Client{Timeout: 150 * time.Second},
 		store:   store,
+		sem:     make(chan struct{}, 4), // Cap concurrent Chromium pages at 4 so Windows Playwright never starves or hits Client.Timeout!
 	}
 }
 
@@ -202,6 +204,16 @@ func (c *Client) CaptureSessionState(ctx context.Context, sessionID string) (map
 }
 
 func (c *Client) postJSON(ctx context.Context, path string, body any, dst any) error {
+	// Gate heavy Chromium page-navigation endpoints (apply/analyze/discover) to 4 concurrent slots
+	// while letting instant kept-alive OTP submissions and session capture bypass the queue immediately!
+	if c.sem != nil && (path == "/api/browser/apply" || path == "/api/browser/analyze-form" || path == "/api/browser/discover") {
+		select {
+		case c.sem <- struct{}{}:
+			defer func() { <-c.sem }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	raw, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(raw))
 	if err != nil {

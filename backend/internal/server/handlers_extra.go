@@ -437,7 +437,7 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 	if len(ids) > 0 {
 		uidCopy := u.ID
 		go func(appIDs []string) {
-			sem := make(chan struct{}, 8)
+			sem := make(chan struct{}, 4)
 			for _, aid := range appIDs {
 				sem <- struct{}{}
 				go func(id string) {

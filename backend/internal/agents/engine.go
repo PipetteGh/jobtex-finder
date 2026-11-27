@@ -48,15 +48,17 @@ type Engine struct {
 	skills    *skills.Service
 	vault     *security.Vault
 
-	mu              sync.Mutex
-	otpMu           sync.Mutex
-	gmailOTPMu      sync.Mutex
-	gmailFollowUpMu sync.Mutex
-	usedOTPCodes    map[string]time.Time
-	otpInFlight  string
-	runners      map[string]*taskRunner
-	baseCtx  context.Context
-	baseStop context.CancelFunc
+	mu               sync.Mutex
+	otpMu            sync.Mutex
+	gmailOTPMu       sync.Mutex
+	gmailFollowUpMu  sync.Mutex
+	appApplyMu       sync.Mutex
+	appApplyInFlight map[string]bool
+	usedOTPCodes     map[string]time.Time
+	otpInFlight      string
+	runners          map[string]*taskRunner
+	baseCtx          context.Context
+	baseStop         context.CancelFunc
 }
 
 type taskRunner struct {
@@ -70,17 +72,18 @@ type taskRunner struct {
 func NewEngine(store *db.Store, router *llm.Router, candSvc *candidate.Service, portalSvc *portals.Service, browser *browserclient.Client, graphs *GraphService, hub *EventHub, notifier Notifier) *Engine {
 	ctx, stop := context.WithCancel(context.Background())
 	return &Engine{
-		store:     store,
-		router:    router,
-		candSvc:   candSvc,
-		portalSvc: portalSvc,
-		browser:   browser,
-		graphs:    graphs,
-		hub:       hub,
-		notifier:  notifier,
-		runners:   map[string]*taskRunner{},
-		baseCtx:   ctx,
-		baseStop:  stop,
+		store:            store,
+		router:           router,
+		candSvc:          candSvc,
+		portalSvc:        portalSvc,
+		browser:          browser,
+		graphs:           graphs,
+		hub:              hub,
+		notifier:         notifier,
+		appApplyInFlight: map[string]bool{},
+		runners:          map[string]*taskRunner{},
+		baseCtx:          ctx,
+		baseStop:         stop,
 	}
 }
 
@@ -243,6 +246,16 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) error {
 		UPDATE approval_requests
 		SET status='expired', decision_note='Auto-expired stale OTP browser session on startup', decided_at=NOW()
 		WHERE request_type='email_otp' AND status='pending'
+	`)
+	// Restore any previously verified submitted applications that were accidentally downgraded by an overlapping retry wave
+	_, _ = e.store.Pool.Exec(ctx, `
+		UPDATE applications
+		SET status='submitted', updated_at=NOW()
+		WHERE status <> 'submitted'
+		  AND (
+			submitted_at IS NOT NULL
+			OR EXISTS (SELECT 1 FROM application_events ae WHERE ae.application_id = applications.id AND ae.to_status = 'submitted')
+		  )
 	`)
 
 	rows, err := e.store.Pool.Query(ctx, `SELECT id FROM tasks WHERE status='running'`)
@@ -1265,17 +1278,38 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 }
 
 func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *claimedIntent, appID, cid, subPolicy string, operatorApproved bool) (map[string]any, map[string]any, error) {
-	var appURL, emp, pos, cvPDF, clPDF, clText string
+	// Per-application single-flight lock: prevents concurrent retry waves or task workers from double-applying or clobbering status!
+	e.appApplyMu.Lock()
+	if e.appApplyInFlight == nil {
+		e.appApplyInFlight = map[string]bool{}
+	}
+	if e.appApplyInFlight[appID] {
+		e.appApplyMu.Unlock()
+		return map[string]any{"summary": "Application already in flight on another worker; skipped duplicate execution", "skipped": true}, nil, nil
+	}
+	e.appApplyInFlight[appID] = true
+	e.appApplyMu.Unlock()
+	defer func() {
+		e.appApplyMu.Lock()
+		delete(e.appApplyInFlight, appID)
+		e.appApplyMu.Unlock()
+	}()
+
+	var curStatus, appURL, emp, pos, cvPDF, clPDF, clText string
 	err := e.store.Pool.QueryRow(ctx, `
-		SELECT a.application_url, a.employer_name, a.position_title,
+		SELECT COALESCE(a.status,''), a.application_url, a.employer_name, a.position_title,
 		       COALESCE(cv.pdf_path,''), COALESCE(cl.pdf_path,''), COALESCE(cl.content_text,'')
 		FROM applications a
 		LEFT JOIN cv_versions cv ON cv.id = a.cv_version_id
 		LEFT JOIN application_documents cl ON cl.id = a.cover_letter_doc_id
 		WHERE a.id=$1
-	`, appID).Scan(&appURL, &emp, &pos, &cvPDF, &clPDF, &clText)
+	`, appID).Scan(&curStatus, &appURL, &emp, &pos, &cvPDF, &clPDF, &clText)
 	if err != nil {
 		return nil, nil, err
+	}
+	// Immutable submitted guard: once verified submitted, NEVER re-apply or downgrade this application!
+	if curStatus == "submitted" {
+		return map[string]any{"summary": "Application already verified submitted; preserved immutable submitted status", "status": "submitted"}, nil, nil
 	}
 
 	// Ironclad cross-task / cross-portal duplicate-application guard: never apply twice to the same job!
@@ -1474,7 +1508,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 				e.otpMu.Unlock()
 			}()
 		}
-		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='submitting', updated_at=NOW() WHERE id=$1`, appID)
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='submitting', updated_at=NOW() WHERE id=$1 AND status <> 'submitted'`, appID)
 		e.recordAppEvent(ctx, appID, "pending_approval", "submitting", workerID, "Submitting authorized application via Playwright.")
 	}
 
@@ -1761,7 +1795,7 @@ Rules:
 	}
 
 	if lastErr != nil {
-		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='failed', notes=$2, updated_at=NOW() WHERE id=$1`, appID, fmt.Sprintf("[ARTEX tried: %s] %s", strings.Join(triedStrategies, " -> "), lastErr.Error()))
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='failed', notes=$2, updated_at=NOW() WHERE id=$1 AND status <> 'submitted'`, appID, fmt.Sprintf("[ARTEX tried: %s] %s", strings.Join(triedStrategies, " -> "), lastErr.Error()))
 		e.recordAppEvent(ctx, appID, "submitting", "failed", workerID, lastErr.Error())
 		return nil, nil, lastErr
 	}
@@ -1810,7 +1844,7 @@ Rules:
 		if resp.ChallengeDetected && autoConsentAll {
 			skipMsg := "Skipped automatically under Auto-Approve All: employer presented an interactive CAPTCHA/anti-bot verification gate (never bypassed)."
 			_, _ = e.store.Pool.Exec(ctx, `
-				UPDATE applications SET status='failed', notes=$2, auditor_notes=$2, form_snapshot=$3, updated_at=NOW() WHERE id=$1
+				UPDATE applications SET status='failed', notes=$2, auditor_notes=$2, form_snapshot=$3, updated_at=NOW() WHERE id=$1 AND status <> 'submitted'
 			`, appID, skipMsg, map[string]any{"filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath, "challenge_detected": true})
 			e.recordAppEvent(ctx, appID, "submitting", "failed", workerID, skipMsg)
 			e.hub.Publish(ctx, ActivityEvent{
@@ -1876,7 +1910,7 @@ Rules:
 			status=$2, application_reference=$3, auditor_verdict=$4, auditor_notes=$5, notes=$5,
 			submitted_at = CASE WHEN $2='submitted' THEN NOW() ELSE submitted_at END,
 			updated_at=NOW()
-		WHERE id=$1
+		WHERE id=$1 AND (status <> 'submitted' OR $2 = 'submitted')
 	`, appID, finalAppStatus, resp.ReferenceNumber, boolVerdict(verified), verdictNote)
 	e.recordAppEvent(ctx, appID, "submitting", finalAppStatus, "auditor", verdictNote)
 
@@ -1991,10 +2025,13 @@ func (e *Engine) SubmitApplicationOTP(ctx context.Context, appID, userID, otpSes
 // AuthorizeApplication approves a pending application and triggers immediate submission via the Engine
 // — even when a parent task is actively running with hundreds of queued discovery intents!
 func (e *Engine) AuthorizeApplication(ctx context.Context, appID, userID, note string) (map[string]any, error) {
-	var taskID, candID string
-	err := e.store.Pool.QueryRow(ctx, `SELECT COALESCE(task_id::text,''), candidate_id FROM applications WHERE id=$1`, appID).Scan(&taskID, &candID)
+	var taskID, candID, curStatus string
+	err := e.store.Pool.QueryRow(ctx, `SELECT COALESCE(task_id::text,''), candidate_id, COALESCE(status,'') FROM applications WHERE id=$1`, appID).Scan(&taskID, &candID, &curStatus)
 	if err != nil {
 		return nil, err
+	}
+	if curStatus == "submitted" {
+		return map[string]any{"summary": "Already verified submitted", "status": "submitted"}, nil
 	}
 	_, _ = e.store.Pool.Exec(ctx, `
 		UPDATE approval_requests SET status='approved', decided_by=$2, decision_source='human', decision_note=$3, decided_at=NOW()

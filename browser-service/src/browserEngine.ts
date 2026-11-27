@@ -531,7 +531,16 @@ export class BrowserEngine {
 
       const dismissCookieBanner = async (t: Page | Frame) => {
         await safeEval(t, () => {
-          const reConsent = /^(accept all|agree to all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|allen zustimmen|alle zulassen|alles zulassen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|tümünü kabul et|hepsini kabul et|kabul et|onayla|ok, got it|i agree)$/i;
+          const directBtns = document.querySelectorAll<HTMLElement>(
+            "#CybotCookiebotDialogBodyLevelButtonLevelOptinAllowAll, #CybotCookiebotDialogBodyButtonDecline, #onetrust-accept-btn-handler, button[data-testid='uc-accept-all-button']"
+          );
+          for (const db of Array.from(directBtns)) {
+            if (db.offsetParent !== null) {
+              try { db.click(); } catch { }
+              return;
+            }
+          }
+          const reConsent = /^(accept all|accept all cookies|agree to all|accept|agree|allow all|allow all cookies|allow necessary cookies only|alle akzeptieren|akzeptieren|zustimmen|allen zustimmen|alle zulassen|alles zulassen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|tümünü kabul et|hepsini kabul et|kabul et|onayla|ok, got it|i agree)$/i;
           for (const b of Array.from(document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]')) as HTMLElement[]) {
             const txt = (b.textContent || (b as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
             if (txt && reConsent.test(txt)) { try { b.click(); } catch { } break; }
@@ -653,19 +662,32 @@ export class BrowserEngine {
               }
               return out;
             };
+            const isVisibleEl = (el: Element): boolean => {
+              const st = window.getComputedStyle(el);
+              if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) return false;
+              const r = el.getBoundingClientRect();
+              return r.width > 0 && r.height > 0;
+            };
             const strong = queryAllDeep(
-              'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name*="fornamn" i], input[name*="efternamn" i], input[name*="namn" i], input[name*="prenom" i], input[name*="voornaam" i], input[name*="achternaam" i], input[name*="imie" i], input[name*="jmeno" i], input[name="full_name"], input[name="name"], input[id^="_systemfield_"], [class*="ashby-application-form"] input, input[id*="first_name" i], input[id*="vorname" i], input[type="file"], #next-step-btn, #submit-application-btn'
+              'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name*="fornamn" i], input[name*="efternamn" i], input[name*="namn" i], input[name*="prenom" i], input[name*="voornaam" i], input[name*="achternaam" i], input[name*="imie" i], input[name*="jmeno" i], input[name="full_name"], input[name="name"], input[name="candidate.name"], input[name="candidate.email"], input[id^="_systemfield_"], [class*="ashby-application-form"] input, input[id*="first_name" i], input[id*="vorname" i], #next-step-btn, #submit-application-btn'
             );
-            if (strong.length > 0) return true;
-            // Secondary check: any non-newsletter/non-login form with an email input + another visible input/textarea/contenteditable
+            if (strong.some((el) => isVisibleEl(el))) return true;
+            // Hidden file inputs inside a visible dropzone count ONLY if a visible email/text input also exists (prevents Recruitee job-details tab false positive!)
+            const hasVisibleFileWrap = queryAllDeep('input[type="file"]').some((el) => {
+              const wrap = el.closest("form, label, [class*='upload' i], [class*='dropzone' i], [class*='field' i]") || el.parentElement;
+              return Boolean(wrap && isVisibleEl(wrap));
+            });
+            const hasVisibleEmailOrText = queryAllDeep('input[type="email"], input[name*="email" i], input[name*="name" i]').some((el) => isVisibleEl(el));
+            if (hasVisibleFileWrap && hasVisibleEmailOrText) return true;
+            // Secondary check: any non-newsletter/non-login form with a visible email input + another visible input/textarea/contenteditable
             const forms = queryAllDeep("form");
             for (const form of forms) {
               const act = (form.getAttribute("action") || "").toLowerCase();
               if (/newsletter|subscribe|alert|login|signin|sign-in|search|cookie/.test(act)) continue;
               if (form.querySelector('input[type="password"]')) continue;
               const email = form.querySelector('input[type="email"], input[name*="email" i], input[name*="e-mail" i], input[name*="epost" i], input[name*="eposta" i]');
-              const others = form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]), textarea, select, [contenteditable="true"]');
-              if (email && others.length >= 2) return true;
+              const others = Array.from(form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]), textarea, select, [contenteditable="true"]')).filter((el) => isVisibleEl(el));
+              if (email && isVisibleEl(email) && others.length >= 2) return true;
             }
             return false;
           }, false);
@@ -766,13 +788,20 @@ export class BrowserEngine {
             continue;
           } catch { }
         }
-        if (curHost.includes("recruitee.com") && /\/o\/[^/?#]+/i.test(page.url()) && !/\/c\/new/i.test(page.url())) {
+        const isRecruiteePage =
+          curHost.includes("recruitee.com") ||
+          (await safeEval(
+            page,
+            () => Boolean(document.querySelector('a[href*="/c/new"], a[href*="recruitee.com"]')) || /hiring with.*recruitee/i.test(document.body?.innerText || ""),
+            false
+          ));
+        if (isRecruiteePage && /\/o\/[^/?#]+/i.test(page.url()) && !/\/c\/new/i.test(page.url())) {
           const recApply = appendPathSafe(page.url(), "/c/new");
           try {
             await validateBrowserURL(recApply);
             visitedUrls.add(recApply);
             await page.goto(recApply, { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => { });
-            await page.waitForSelector('input:not([type="hidden"]), form', { timeout: 7000 }).catch(() => { });
+            await page.waitForSelector('input[name="candidate.name"], input[type="email"], input:not([type="hidden"]), form', { timeout: 8000 }).catch(() => { });
             this.learnedSkill.recordApplyTrigger(curHost, "recruitee:/c/new");
             foundFrame = await findFormFrame();
             continue;
@@ -1133,106 +1162,125 @@ export class BrowserEngine {
         if (isComboControl) {
           try {
             await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
-            await loc.click({ timeout: 2000, force: true });
-            await page.waitForTimeout(180);
-            await loc.fill(value, { timeout: 2000 }).catch(async () => {
-              await page.keyboard.type(value, { delay: 20 }).catch(() => { });
-            });
-            const optSel = '[role="option"]:visible, .select__option:visible, [role="listbox"] li:visible, [role="listbox"] button:visible, [class*="autocomplete" i] li:visible, [class*="menu" i] [class*="option" i]:visible';
-            await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1500 }).catch(() => { });
-
+            const optSel = '[role="option"]:visible, .select__option:visible, [id^="react-select-"][id*="-option-"]:visible, [role="listbox"] li:visible, [role="listbox"] button:visible, [class*="autocomplete" i] li:visible, [class*="menu" i] [class*="option" i]:visible';
             const options = activeFrame.locator(optSel);
-            let optCount = await options.count().catch(() => 0);
+            const normText = (s: string) => s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").replace(/[\u2018\u2019\u2032]/g, "'").toLowerCase().trim();
+            const isAsyncSearch = /start typing|search location|search\.\.\./i.test(info.placeholder);
+            const isLocationVal = value.includes(",") || /istanbul|turkiye|turkey|türkiye/i.test(value);
 
-            // If "Turkiye" had 0 hits (many ATS country lists still spell it "Turkey"), try "Turkey"!
-            if (optCount === 0 && /turkiye|türkiye/i.test(value)) {
-              const altVal = value.replace(/t[uü]rkiye/gi, "Turkey");
-              await loc.fill(altVal, { timeout: 1500 }).catch(() => { });
-              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1200 }).catch(() => { });
-              optCount = await options.count().catch(() => 0);
-            }
+            let optCount = 0;
 
-            // If "Istanbul, Turkiye" had no autocomplete hit (e.g. Ashby Google Places expects "Istanbul"), retry with city only!
-            if (optCount === 0 && value.includes(",")) {
-              const shortVal = value.split(",")[0].trim();
-              await loc.fill(shortVal, { timeout: 1500 }).catch(() => { });
-              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1400 }).catch(() => { });
-              optCount = await options.count().catch(() => 0);
-            }
-
-            // For EEO opt-out dropdowns (UK Deliveroo/Ashby often use "Prefer not to say" instead of "Decline to self-identify"), try "Prefer" before clearing!
-            if (optCount === 0 && /decline|prefer not/i.test(value)) {
-              await loc.fill("Prefer", { timeout: 1500 }).catch(() => { });
-              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
-              optCount = await options.count().catch(() => 0);
-            }
-            // If still 0 options on an async search combobox (e.g. Greenhouse School* search doesn't list an international university),
-            // try typing "Other" ONLY when not an EEO/Yes/No/language value!
-            if (optCount === 0 && value.trim().length > 0 && !/^(other|yes|no|none|fluent)$/i.test(value.trim()) && !/decline|prefer not/i.test(value)) {
-              await loc.fill("Other", { timeout: 1500 }).catch(() => { });
-              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1000 }).catch(() => { });
-              optCount = await options.count().catch(() => 0);
-            }
-
-            // If still 0 options (e.g. typed "Job Board" into a dropdown whose options are "LinkedIn / Indeed / Other"),
-            // clear the filter WITHOUT clicking the already-focused React-Select input (clicking toggles React-Select CLOSED!),
-            // wait for options to appear, and press ArrowDown only if menu is still closed!
-            if (optCount === 0) {
-              await loc.fill("", { timeout: 1500 }).catch(() => { });
-              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 800 }).catch(() => { });
-              optCount = await options.count().catch(() => 0);
-              if (optCount === 0) {
-                await page.keyboard.press("ArrowDown").catch(() => { });
-                await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
+            // Step A: For static React-Select / Greenhouse / ARIA dropdowns, OPEN THE MENU FIRST without typing a filter!
+            // That way we inspect EVERY real option immediately (e.g. "I don't wish to answer", "Türkiye", "Yes, I need Cognite...", "C1 / Fluent")
+            // without accidentally filtering React-Select down to "No options".
+            if (!isAsyncSearch) {
+              const toggleBtn = loc.locator('xpath=ancestor::*[contains(@class,"select__control") or contains(@class,"select-shell") or @role="combobox"][1]//*[self::button[contains(@aria-label,"Toggle") or contains(@aria-label,"flyout") or contains(@aria-label,"Open")] or contains(@class,"dropdown-indicator")][last()]');
+              if ((await toggleBtn.count().catch(() => 0)) > 0) {
+                await toggleBtn.click({ timeout: 1500, force: true }).catch(() => { });
+                await options.first().waitFor({ state: "visible", timeout: 1000 }).catch(() => { });
                 optCount = await options.count().catch(() => 0);
               }
               if (optCount === 0) {
-                const ind = loc.locator('xpath=ancestor::*[contains(@class,"select__control") or contains(@class,"select-shell")][1]//*[contains(@class,"dropdown-indicator") or contains(@class,"indicator")][last()]');
-                if ((await ind.count().catch(() => 0)) > 0) {
-                  await ind.click({ timeout: 1500, force: true }).catch(() => { });
-                  await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
-                  optCount = await options.count().catch(() => 0);
-                }
+                await loc.click({ timeout: 1800, force: true }).catch(() => { });
+                await options.first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
+                optCount = await options.count().catch(() => 0);
+              }
+              if (optCount === 0) {
+                await page.keyboard.press("ArrowDown").catch(() => { });
+                await options.first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
+                optCount = await options.count().catch(() => 0);
+              }
+            }
+
+            // Step B: If menu didn't open statically (async search combobox like Ashby Location/Source or Greenhouse School* search), type to trigger options!
+            if (optCount === 0) {
+              await loc.click({ timeout: 1800, force: true }).catch(() => { });
+              await page.waitForTimeout(150);
+              const probes: string[] = [value];
+              if (/turkiye|türkiye/i.test(value)) {
+                probes.push(value.replace(/t[uü]rkiye/gi, "Türkiye"), value.replace(/t[uü]rkiye/gi, "Turkey"));
+              }
+              if (value.includes(",")) {
+                probes.push(value.split(",")[0].trim());
+              }
+              if (/decline|prefer not/i.test(value)) {
+                probes.push("Prefer", "wish", "Decline");
+              } else if (/job board/i.test(value)) {
+                probes.push("LinkedIn", "Job", "Online", "Other");
+              } else if (value.trim().length > 0 && !/^(other|yes|no|none|fluent)$/i.test(value.trim())) {
+                probes.push("Other");
+              }
+              for (const probe of Array.from(new Set(probes.filter(Boolean)))) {
+                await loc.fill(probe, { timeout: 1500 }).catch(async () => {
+                  await page.keyboard.type(probe, { delay: 15 }).catch(() => { });
+                });
+                await options.first().waitFor({ state: "visible", timeout: isLocationVal ? 2000 : 1200 }).catch(() => { });
+                optCount = await options.count().catch(() => 0);
+                if (optCount > 0) break;
               }
             }
 
             if (optCount > 0) {
-              const lowerVal = value.toLowerCase();
-              const allTexts: string[] = [];
-              for (let i = 0; i < Math.min(optCount, 30); i++) {
-                allTexts.push(((await options.nth(i).textContent().catch(() => "")) || "").trim());
+              const lowerVal = normText(value);
+              // Single Playwright IPC call reads 250+ country options in <15ms instead of 260 sequential round-trips!
+              const rawTexts = await options.allTextContents().catch(() => [] as string[]);
+              const allTexts = rawTexts.slice(0, 260).map((t) => (t || "").trim());
+              const normTexts = allTexts.map((t) => normText(t));
+              let pickIdx = normTexts.findIndex((t) => t === lowerVal);
+              if (pickIdx < 0) pickIdx = normTexts.findIndex((t) => t.startsWith(lowerVal));
+              if (pickIdx < 0) pickIdx = normTexts.findIndex((t) => t.includes(lowerVal));
+              if (pickIdx < 0 && /turkiye|turkey/i.test(lowerVal)) {
+                pickIdx = normTexts.findIndex((t) => /\bturkey\b|\bturkiye\b/i.test(t));
               }
-              let pickIdx = allTexts.findIndex((t) => t.toLowerCase() === lowerVal);
-              if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().startsWith(lowerVal));
-              if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().includes(lowerVal));
-              if (pickIdx < 0 && /turkiye|türkiye/i.test(lowerVal)) {
-                pickIdx = allTexts.findIndex((t) => /\bturkey\b|\btürkiye\b|\bturkiye\b/i.test(t));
+              if (pickIdx < 0 && value.includes(",")) {
+                const cityPart = normText(value.split(",")[0]);
+                if (cityPart) pickIdx = normTexts.findIndex((t) => t.includes(cityPart));
               }
               if (pickIdx < 0 && /fluent|c1|proficient/i.test(lowerVal)) {
-                pickIdx = allTexts.findIndex((t) => /\bfluent\b|\bc1\b|\bc2\b|proficient|advanced|full professional|native|bilingual/i.test(t));
+                pickIdx = normTexts.findIndex((t) => /\bfluent\b|\bc1\b|\bc2\b|proficient|advanced|full professional|native|bilingual|business/i.test(t));
               }
               if (pickIdx < 0 && /none|basic|a1/i.test(lowerVal)) {
-                pickIdx = allTexts.findIndex((t) => /\bnone\b|no knowledge|not applicable|no\s+(german|dutch|french|turkish|greek|spanish)|don['’]t speak|\ba1\b|\bbasic\b|beginner|elementary|zero/i.test(t));
+                pickIdx = normTexts.findIndex((t) => /\bnone\b|no knowledge|not applicable|no\s+(german|dutch|french|turkish|greek|spanish)|don't speak|do not speak|\ba1\b|\ba2\b|\bbasic\b|beginner|elementary|zero/i.test(t));
               }
               if (pickIdx < 0 && /job board/i.test(lowerVal)) {
-                pickIdx = allTexts.findIndex((t) => /job board|arbeitnow|linkedin|online|website|other|careers/i.test(t));
+                pickIdx = normTexts.findIndex((t) => /job board|arbeitnow|linkedin|online|website|other|careers|social media/i.test(t));
               }
               if (pickIdx < 0 && lowerVal === "yes") {
-                pickIdx = allTexts.findIndex((t) => /willing to relocate|open to relocat|relocat|i acknowledge|acknowledge|i agree|agree|i accept|accept|i confirm|confirm|yes|ja|oui|require/i.test(t));
+                pickIdx = normTexts.findIndex((t) => /^yes\b|willing to relocate|open to relocat|support.*relocat|relocat|i acknowledge|acknowledge|i agree|agree|i accept|accept|i confirm|confirm|i authorize|authorize|i consent|consent|i have read|^ja\b|^oui\b|require/i.test(t));
               }
               if (pickIdx < 0 && lowerVal === "no") {
-                pickIdx = allTexts.findIndex((t) => /\bno\b|\bnein\b|\bnej\b|not |do not|never|none|require sponsorship/i.test(t));
+                pickIdx = normTexts.findIndex((t) => /^no\b|^nein\b|^nej\b|require sponsorship|need sponsorship|not authorized|not eligible|do not have|don't have|not |do not|never|none/i.test(t));
               }
               if (pickIdx < 0 && /decline|prefer not/i.test(lowerVal)) {
-                pickIdx = allTexts.findIndex((t) => /decline|prefer not|don['’]t wish|do not wish|rather not|not to say|male/i.test(t));
+                pickIdx = normTexts.findIndex((t) => /decline|prefer not|don't wish|do not wish|rather not|not to say|not wish|undisclosed|choose not|none of the above/i.test(t));
+              }
+              if (pickIdx < 0 && /^\d+$/.test(lowerVal)) {
+                const num = parseInt(lowerVal, 10);
+                pickIdx = normTexts.findIndex((t) => {
+                  const rng = t.match(/(\d+)\s*[-–to]+\s*(\d+)/i);
+                  if (rng) return num >= parseInt(rng[1], 10) && num <= parseInt(rng[2], 10);
+                  const plus = t.match(/(\d+)\s*\+/);
+                  if (plus) return num >= parseInt(plus[1], 10);
+                  return false;
+                });
               }
               if (pickIdx < 0) {
-                pickIdx = allTexts.findIndex((t) => !/^(select|choose|--|please select|none)$/i.test(t.trim()));
+                // For Location autocomplete, NEVER pick an unrelated random city like "Boardman, Oregon"!
+                if (isLocationVal && isAsyncSearch) {
+                  await page.keyboard.press("Escape").catch(() => { });
+                  return false;
+                }
+                pickIdx = normTexts.findIndex((t) => !/^(select|choose|--|please select|no options)$/i.test(t));
                 if (pickIdx < 0) pickIdx = 0;
               }
-              await options.nth(pickIdx).click({ timeout: 1500, force: true }).catch(() => { });
-              await page.waitForTimeout(150);
+              await options.nth(pickIdx).scrollIntoViewIfNeeded({ timeout: 1200 }).catch(() => { });
+              await options.nth(pickIdx).click({ timeout: 1800, force: true }).catch(() => { });
+              await page.waitForTimeout(160);
               return true;
+            }
+            if (isLocationVal && isAsyncSearch) {
+              await page.keyboard.press("Escape").catch(() => { });
+              return false;
             }
             await page.keyboard.press("ArrowDown").catch(() => { });
             await page.waitForTimeout(100);
@@ -1300,13 +1348,13 @@ export class BrowserEngine {
           }
         }
 
-        // 2. Standard 20-language selectors (EN/DE/TR/FR/ES/IT/PT/NL/SV/NO/DA/FI/PL/CS/SK/EL)
-        // Check combined full-name fields FIRST (e.g. German "Vor- und Nachname", Channable aria-label="Full name") so last_name never overwrites full_name!
-        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[aria-label*="full name" i]', 'input[name*="vor_und_nachname" i]', 'input[placeholder*="vor- und nachname" i]', 'input[aria-label*="vor- und nachname" i]', 'input[name*="namn" i]', 'input[name*="ad_soyad" i]', 'input[name*="adsoyad" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]', 'input[placeholder*="ad soyad" i]'], f.full_name, "full_name");
+        // 2. Standard 20-language selectors (EN/DE/TR/FR/ES/IT/PT/NL/SV/NO/DA/FI/PL/CS/SK/EL + Recruitee candidate.*)
+        // Check combined full-name fields FIRST (e.g. German "Vor- und Nachname", Recruitee candidate.name, Channable aria-label="Full name") so last_name never overwrites full_name!
+        await tryFill(['input[name="candidate.name"]', 'input[name="full_name"]', 'input[name="name"]', 'input[aria-label*="full name" i]', 'input[name*="vor_und_nachname" i]', 'input[placeholder*="vor- und nachname" i]', 'input[aria-label*="vor- und nachname" i]', 'input[name*="namn" i]', 'input[name*="ad_soyad" i]', 'input[name*="adsoyad" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]', 'input[placeholder*="ad soyad" i]'], f.full_name, "full_name");
         await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]:not([name*="nachname" i])', 'input[id*="vorname" i]:not([id*="nachname" i])', 'input[name*="fornamn" i]', 'input[name*="prenom" i]', 'input[name*="voornaam" i]', 'input[name*="imie" i]', 'input[name*="jmeno" i]', 'input[name="ad"]', 'input[name*="isim" i]', 'input[name*="nombre" i]', 'input[placeholder*="vorname" i]:not([placeholder*="nachname" i])', 'input[placeholder*="förnamn" i]', 'input[placeholder*="adınız" i]'], f.first_name, "first_name");
         await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]:not([name*="vor" i])', 'input[id*="nachname" i]:not([id*="vor" i])', 'input[name*="efternamn" i]', 'input[name*="achternaam" i]', 'input[name*="nazwisko" i]', 'input[name*="prijmeni" i]', 'input[name*="soyad" i]', 'input[name*="apellido" i]', 'input[name*="cognome" i]', 'input[placeholder*="nachname" i]:not([placeholder*="vor" i])', 'input[placeholder*="efternamn" i]', 'input[placeholder*="soyad" i]'], f.last_name, "last_name");
-        await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[aria-label*="email" i]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[name*="eposta" i]', 'input[name*="correo" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]', 'input[placeholder*="e-posta" i]'], f.email, "email");
-        await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[name*="mobil" i]', 'input[name*="gsm" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
+        await tryFill(['input[name="candidate.email"]', 'form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[aria-label*="email" i]', 'input[aria-label*="e-mail" i]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[name*="eposta" i]', 'input[name*="correo" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]', 'input[placeholder*="e-posta" i]'], f.email, "email");
+        await tryFill(['input[name="candidate.phone"]', 'input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[name*="mobil" i]', 'input[name*="gsm" i]', 'input[placeholder*="telefon" i]', 'input[aria-label*="telefon" i]'], f.phone, "phone");
         await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]', 'select[name*="ulke" i]', 'input[name*="ulke" i]', 'select[name*="pais" i]', 'select[name*="pays" i]'], f.country, "country");
         await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name="ort" i]', 'input[name*="wohnort" i]', 'input[name*="standort" i]', 'input[name*="stad" i]', 'input[name*="sehir" i]', 'input[name*="ville" i]', 'input[name*="ciudad" i]'], f.city, "city");
         await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
@@ -1463,12 +1511,13 @@ export class BrowserEngine {
           } catch { }
         }
 
-        // Universal Radio Group, ARIA RadioGroup, US EEO Truthful Opt-Out & Ashby Yes/No Toggle Button Handler
+        // Universal Radio Group, ARIA RadioGroup, US/EU EEO Truthful Opt-Out & Ashby Yes/No Toggle Button Handler
         await activeFrame.evaluate((candCountry: string) => {
           const isUS = /united states|usa/i.test(candCountry || "");
           const isUK = /united kingdom|\buk\b|britain/i.test(candCountry || "");
           const isTR = /turk|türk/i.test(candCountry || "");
-          const reNegativeQ = /previously worked|former employee|worked at|employed by|ever been employed|now,\s*or have you ever|referred|convictions|cautions|criminal|felony|gaps? of|restrictive covenant|non-compete|non-solicitation|conflict of interest|active patient|pre-booked|planned time off|annual leave|upcoming vacation|ever been terminated|dismissed/i;
+          const reNegativeQ = /north korea|syria|iran|cuba|sanctioned|embargoed|ofac|export control|previously worked|former employee|ever worked|have you.*worked|worked at|worked for|employed by|ever been employed|currently working as a contract|contingent worker|now,\s*or have you ever|referred|convictions|cautions|criminal|felony|gaps? of|restrictive covenant|non-compete|non-solicitation|conflict of interest|active patient|pre-booked|planned time off|annual leave|upcoming vacation|ever been terminated|dismissed/i;
+          const reEeoQ = /gender|transgender|race|ethnicity|veteran|disability|self-identif|equal employment|eeo|hispanic|latino|sexual orientation|current age|age group|age range|your age|pronouns|diversity survey|caring responsibilities/i;
 
           // 1. Native radio button groups (Greenhouse, Ashby, Teamtailor, Workable)
           const groups = new Map<string, HTMLInputElement[]>();
@@ -1480,20 +1529,27 @@ export class BrowserEngine {
           });
           groups.forEach((radios) => {
             if (radios.some((r) => r.checked)) return;
-            const containerTxt = (radios[0].closest('fieldset, .field, .form-group, [class*="fieldEntry" i], [class*="field-entry" i], [class*="field"], [class*="question"], div')?.textContent || "").toLowerCase();
+            // NEVER match generic inner `div` around a single option — walk up to the real question fieldset/fieldEntry!
+            const qWrap =
+              radios[0].closest('fieldset, [role="radiogroup"], [class*="fieldEntry" i], [class*="field-entry" i], [class*="question" i], .field, .form-group') ||
+              radios[0].parentElement?.parentElement?.parentElement;
+            const containerTxt = (qWrap?.textContent || "").toLowerCase();
+            const isRequiredGroup = radios.some((r) => r.required) || /\*|required|erforderlich/i.test(containerTxt);
             if (/newsletter|marketing|cookie/.test(containerTxt)) return;
             const getLbl = (r: HTMLInputElement) =>
               ((r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "").trim();
 
             let pick: HTMLInputElement | undefined;
-            if (/gender|transgender|race|ethnicity|veteran|disability|self-identif|equal employment|eeo|hispanic|latino|sexual orientation/i.test(containerTxt)) {
-              pick = radios.find((r) => /decline|prefer not|do not wish|don['’]t wish|not a protected veteran|rather not/i.test(getLbl(r)));
+            if (reEeoQ.test(containerTxt)) {
+              pick = radios.find((r) => /decline|prefer not|do not wish|don['’]t wish|not a protected veteran|rather not|not to say|undisclosed/i.test(getLbl(r)));
+              // If optional diversity survey has no opt-out option, leave untouched (never select random Age/Race/Gender!)
+              if (!pick && !isRequiredGroup) return;
             } else if (/english.*(level|proficiency)|level.*english/i.test(containerTxt)) {
               pick = radios.find((r) => /fluent|proficient|advanced|c1|c2|native|bilingual/i.test(getLbl(r)));
             } else if (/text message|sms|promotional/i.test(containerTxt)) {
               pick = radios.find((r) => /\bno\b|do not consent/i.test(getLbl(r)));
             } else if (reNegativeQ.test(containerTxt)) {
-              pick = radios.find((r) => /^(no|nein|nej|non|hayır|false|0)\b/i.test(getLbl(r)));
+              pick = radios.find((r) => /^(no|nein|nej|non|hayır|false|0)\b|never worked|not a current/i.test(getLbl(r)));
             } else if (/legally authori[sz]ed|work authorization|right to work/i.test(containerTxt)) {
               const matchesLocal = (isUS && /\b(us|u\.s\.|united states)\b/i.test(containerTxt)) || (isUK && /\b(uk|united kingdom)\b/i.test(containerTxt)) || (isTR && /turk|türk/i.test(containerTxt));
               if (!matchesLocal) {
@@ -1508,7 +1564,8 @@ export class BrowserEngine {
               pick = radios.find((r) => (matchesLocal ? /^(yes|true|1)\b/i : /^(no|nein|nej|non|false|0)\b/i).test(getLbl(r)));
             }
             if (!pick) {
-              pick = radios.find((r) => /^(yes|ja|oui|evet|mr\.?|herr|true|1)\b/i.test(getLbl(r))) || radios[0];
+              if (!isRequiredGroup && /diversity|optional/i.test(containerTxt)) return;
+              pick = radios.find((r) => /^(yes|ja|oui|evet|true|1)\b/i.test(getLbl(r))) || radios[0];
             }
             if (pick) {
               try {
@@ -1803,7 +1860,10 @@ export class BrowserEngine {
             if (cbs.some((c) => c.checked)) return;
             const qText = (grp.textContent || "").toLowerCase();
             let pick: HTMLInputElement | undefined;
-            if (/how did you hear|where did you hear|source/i.test(qText)) {
+            if (/ethnicity|race|gender|current age|diversity|disability|veteran|sexual orientation|pronoun/i.test(qText)) {
+              pick = cbs.find((c) => /prefer not|decline|don['’]t wish|do not wish|rather not|not to say/i.test(getCbLabel(c)));
+              if (!pick) return; // Never check an arbitrary ethnicity/gender/age checkbox!
+            } else if (/how did you hear|where did you hear|source/i.test(qText)) {
               pick = cbs.find((c) => /job board|other job|linkedin|career|online/i.test(getCbLabel(c))) || cbs[0];
             } else if (/language|fluent/i.test(qText)) {
               pick = cbs.find((c) => /\benglish\b/i.test(getCbLabel(c))) || cbs[0];
@@ -1990,9 +2050,10 @@ export class BrowserEngine {
 
       let verify = await inspectPostSubmit();
 
-      // Post-submit CAPTCHA guard: if an interactive reCAPTCHA/Turnstile/hCaptcha popup appeared upon submit,
-      // stop immediately and return challenge_detected=true for human approval (NEVER bypass or retry CAPTCHA!).
-      if (!verify.confirmed && !verify.duplicate && !verify.otpRequired && (await detectChallenge())) {
+      // Post-submit CAPTCHA guard: if an interactive reCAPTCHA/Turnstile/hCaptcha popup OR Ashby CAPTCHA verification error toast appeared upon submit,
+      // stop immediately and return challenge_detected=true (NEVER bypass or retry CAPTCHA!).
+      const hasCaptchaToast = verify.errors.some((e) => /verifying this submission with captcha|captcha.*failed|complete the captcha|complete the verification challenge|please complete.*challenge/i.test(e)) || /problem verifying this submission with captcha|please complete the verification challenge/i.test(verify.text || "");
+      if (!verify.confirmed && !verify.duplicate && !verify.otpRequired && (hasCaptchaToast || (await detectChallenge()))) {
         const shot = await this.saveScreenshot(page, "challenge_post_submit");
         this.learnedSkill.recordOutcome(formHost, false, ["Post-submit interactive CAPTCHA/anti-bot challenge detected"]);
         return {
