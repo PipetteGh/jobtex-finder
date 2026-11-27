@@ -1034,11 +1034,51 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 
 	// ============================================================================
 	// ARTEX PER-APPLICATION ADAPTIVE SELF-PLANNING LOOP (Plan -> Execute -> Diagnose -> Pivot -> Retry)
-	// Never give up on first failure: inspect outcome, pivot technique across up to 4 distinct approaches!
+	// Never give up on first failure: canonicalize wrapper URLs, inspect outcome, learn & pivot across 5 approaches!
 	// ============================================================================
 	e.useSkill(ctx, "artex-adaptive-application-loop", "browser_automation", ci.TaskID, ci.ID, appID)
 
-	currentURL := appURL
+	canonicalizeDirectATS := func(rawURL, employer string) string {
+		u := strings.TrimSpace(rawURL)
+		lu := strings.ToLower(u)
+		// 1. Rewrite embedded ?gh_jid=<id> marketing wrappers (Stripe, Okta, Cloudflare, Datadog, etc.) -> clean Greenhouse embed form!
+		if strings.Contains(lu, "gh_jid=") {
+			if parsed, pErr := url.Parse(u); pErr == nil {
+				jid := strings.TrimSpace(parsed.Query().Get("gh_jid"))
+				if jid != "" {
+					slug := strings.ToLower(strings.NewReplacer(" ", "", "-", "", ".", "").Replace(strings.TrimSpace(employer)))
+					if slug == "" {
+						parts := strings.Split(strings.TrimPrefix(strings.ToLower(parsed.Hostname()), "www."), ".")
+						if len(parts) > 0 {
+							slug = parts[0]
+						}
+					}
+					if slug != "" {
+						return fmt.Sprintf("https://job-boards.greenhouse.io/embed/job_app?for=%s&token=%s", url.QueryEscape(slug), url.QueryEscape(jid))
+					}
+				}
+			}
+		}
+		// 2. Canonical Ashby /application direct URL
+		if strings.Contains(lu, "jobs.ashbyhq.com/") && !strings.Contains(lu, "/application") {
+			return strings.TrimRight(u, "/") + "/application"
+		}
+		// 3. Canonical Lever /apply direct URL
+		if strings.Contains(lu, "lever.co/") && !strings.Contains(lu, "/apply") {
+			return strings.TrimRight(u, "/") + "/apply"
+		}
+		// 4. Canonical Workable /apply/ direct URL
+		if strings.Contains(lu, "apply.workable.com/") && strings.Contains(lu, "/j/") && !strings.Contains(lu, "/apply") {
+			return strings.TrimRight(u, "/") + "/apply/"
+		}
+		return u
+	}
+
+	currentURL := canonicalizeDirectATS(appURL, emp)
+	if currentURL != appURL {
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET application_url=$2, updated_at=NOW() WHERE id=$1`, appID, currentURL)
+		e.recordAppEvent(ctx, appID, "submitting", "submitting", "artex_planner", "Canonicalized wrapper URL to direct ATS form: "+currentURL)
+	}
 	triedStrategies := []string{}
 	var resp *browserclient.ApplyResponse
 	var lastErr error
@@ -1056,11 +1096,18 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		})
 	}
 
-	// Attempt 1: Standard direct strategy (now with iframe + popup + 15-language EU confirmation!)
-	resp, lastErr = runAttempt("direct", currentURL)
+	// Honor forced strategy when dispatched by the Self-Learning Recovery Planner (e.g. deep_hunt / field_repair / ats_web_search_fallback)
+	initialStrategy := "direct"
+	if rawFS, ok := ci.Payload["force_strategy"].(string); ok {
+		fs := strings.TrimSpace(rawFS)
+		if fs == "deep_hunt" || fs == "field_repair" {
+			initialStrategy = fs
+		}
+	}
+	resp, lastErr = runAttempt(initialStrategy, currentURL)
 
-	// ARTEX Replanning Loop: if NOT confirmed/OTP/challenge/staged-approval, diagnose & pivot up to 3 more approaches!
-	for step := 0; step < 3; step++ {
+	// ARTEX Replanning Loop: if NOT confirmed/OTP/challenge/staged-approval, diagnose & pivot up to 4 more approaches!
+	for step := 0; step < 4; step++ {
 		if lastErr == nil && resp != nil {
 			// Terminal clean outcomes that must NEVER be retried automatically:
 			if resp.Confirmed || resp.OTPRequired || resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !operatorApproved) {
@@ -1070,8 +1117,9 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			if strings.TrimSpace(resp.MailtoAddress) != "" {
 				break
 			}
-			// If employer reported duplicate application, stop cleanly
-			if len(resp.ValidationErrors) > 0 && strings.Contains(strings.ToLower(strings.Join(resp.ValidationErrors, " ")), "duplicate") {
+			// If employer reported duplicate application or account login wall, stop cleanly
+			joinedErr := strings.ToLower(resp.Error + " " + strings.Join(resp.ValidationErrors, " "))
+			if strings.Contains(joinedErr, "duplicate") || strings.Contains(joinedErr, "requires login") || strings.Contains(joinedErr, "login required") {
 				break
 			}
 		}

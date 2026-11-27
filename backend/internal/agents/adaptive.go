@@ -145,23 +145,25 @@ func AdaptiveStrategyPivot(
 		}
 	}
 
-	// Strategy 2: Multi-Round Self-Learning Failure Diagnosis & Adaptive Submission Recovery (up to 3 learning rounds!)
-	// Runs FIRST whenever failed/submission_uncertain applications exist so the agent learns from every error and retries immediately.
+	// Strategy 2: Multi-Round Self-Learning Failure Diagnosis & Adaptive Submission Recovery (up to 5 learning rounds x 35 apps!)
+	// Runs FIRST whenever failed/submission_uncertain applications exist so the agent learns from every error and retries with a NEW strategy.
 	if candID != "" {
-		for round := 1; round <= 3; round++ {
+		for round := 1; round <= 5; round++ {
 			stratKey := fmt.Sprintf("self_learning_recovery_r%d", round)
 			if tried[stratKey] {
 				continue
 			}
 			var retryApps []struct{ id, title, emp, reason string }
 			if rows, err := store.Pool.Query(ctx, `
-				SELECT id, position_title, employer_name, COALESCE(verification_notes,'')
+				SELECT id, position_title, employer_name, COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')
 				FROM applications
 				WHERE task_id=$1 AND status IN ('failed','submission_uncertain')
-				  AND LOWER(COALESCE(verification_notes,'')) NOT LIKE '%captcha%'
-				  AND LOWER(COALESCE(verification_notes,'')) NOT LIKE '%turnstile%'
-				  AND LOWER(COALESCE(verification_notes,'')) NOT LIKE '%login%'
-				ORDER BY updated_at ASC LIMIT 25
+				  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%captcha%'
+				  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%turnstile%'
+				  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%temporarily restricted%'
+				  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%requires login%'
+				  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%duplicate%'
+				ORDER BY updated_at ASC LIMIT 35
 			`, taskID); err == nil {
 				for rows.Next() {
 					var r struct{ id, title, emp, reason string }
@@ -173,18 +175,25 @@ func AdaptiveStrategyPivot(
 			}
 			if len(retryApps) > 0 {
 				workerKey := fmt.Sprintf("auto_learner_r%d_%s", round, short)
-				modeLabel := "field_repair"
-				if round == 2 {
+				modeLabel := "deep_hunt"
+				switch round {
+				case 1:
 					modeLabel = "deep_hunt"
-				} else if round == 3 {
+				case 2:
+					modeLabel = "field_repair"
+				case 3:
 					modeLabel = "ats_web_search_fallback"
+				case 4:
+					modeLabel = "deep_hunt"
+				default:
+					modeLabel = "field_repair"
 				}
-				rationale := fmt.Sprintf("Self-Learning Cycle #%d: diagnosed %d failed/uncertain submission(s); applying updated learned DOM rules & %s strategy to recover and re-submit toward the goal.", round, len(retryApps), modeLabel)
+				rationale := fmt.Sprintf("Self-Learning Cycle #%d: diagnosed %d unsubmitted/uncertain application(s) (e.g. SPA hydration/no-form/missing-field); pivoting to %s with canonical ATS URL rewrite & learned DOM rules to submit them.", round, len(retryApps), modeLabel)
 				registerAutoWorker(ctx, store, workerKey, fmt.Sprintf("Self-Learning Recovery Worker (Round %d)", round), rationale, stratKey, taskID, `["playwright_analyze_form","playwright_fill_submit","verification_auditor"]`)
 				added := 0
 				for _, ra := range retryApps {
 					_, _ = store.Pool.Exec(ctx, `UPDATE applications SET status='ready_for_review', updated_at=NOW() WHERE id=$1`, ra.id)
-					if enqueueIntent("browser_apply", workerKey, fmt.Sprintf("self_learn_r%d:%s", round, ra.id), fmt.Sprintf("[Self-Learning R%d / %s] Re-attempt %s @ %s", round, modeLabel, ra.title, ra.emp), 74, nil, map[string]any{
+					if enqueueIntent("browser_apply", workerKey, fmt.Sprintf("self_learn_r%d:%s", round, ra.id), fmt.Sprintf("[Self-Learning R%d / %s] Re-tackle %s @ %s", round, modeLabel, ra.title, ra.emp), 90, nil, map[string]any{
 						"application_id":    ra.id,
 						"candidate_id":      candID,
 						"submission_policy": subPolicy,
@@ -194,12 +203,11 @@ func AdaptiveStrategyPivot(
 						added++
 					}
 				}
-				recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, stratKey, fmt.Sprintf("Self-Learning Submission Recovery (Round %d)", round), rationale, workerKey, added, spawnWorker)
+				recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, stratKey, fmt.Sprintf("Self-Learning Submission Recovery (Round %d -> %s)", round, modeLabel), rationale, workerKey, added, spawnWorker)
 				if added > 0 {
 					return adaptivePivotResult{Pivoted: true, StrategyKey: stratKey, SpawnedWorkerKey: workerKey, IntentsAdded: added}
 				}
 			}
-			// Only check the next unexecuted round when failures actually exist
 			break
 		}
 	}

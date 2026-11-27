@@ -390,7 +390,11 @@ export class BrowserEngine {
       await this.attachEgressFilter(page);
       attachPageListeners(page);
       await page.goto(req.url, { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => { });
-      await page.waitForLoadState("networkidle", { timeout: 3500 }).catch(() => { });
+      await page.waitForLoadState("networkidle", { timeout: strategy === "deep_hunt" ? 7000 : 4500 }).catch(() => { });
+      // Explicitly wait for React/Angular/Vue SPA forms (Ashby, Greenhouse, Lever, Workable, Techcareer) to mount inputs before scanning!
+      await page.waitForSelector('input:not([type="hidden"]), textarea, select, [class*="ashby-application-form"], form, iframe', {
+        timeout: strategy === "deep_hunt" ? 10000 : 6000,
+      }).catch(() => { });
 
       const safeEval = async <T>(target: Page | Frame, fn: () => T, fallback: T): Promise<T> => {
         for (let attempt = 0; attempt < 2; attempt++) {
@@ -430,7 +434,7 @@ export class BrowserEngine {
               if (src.includes("size=invisible") || src.includes("badge=")) return false;
               return isVisibleChallenge(el);
             });
-            const hasExplicitChallengeText = /verify you are human|complete the captcha|solve the captcha|i am not a robot|i'm not a robot|cloudflare turnstile|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter|checking your browser before accessing/i.test(txt);
+            const hasExplicitChallengeText = /verify you are human|complete the captcha|solve the captcha|i am not a robot|i'm not a robot|cloudflare turnstile|friendlycaptcha|anti-roboter-verifizierung|ich bin kein roboter|checking your browser before accessing|access is temporarily restricted|unusual activity from your device or network|automated \(bot\) activity/i.test(txt);
             return hasVisibleWidget || hasExplicitChallengeText;
           }, false);
         if (await checkTarget(page)) return true;
@@ -500,26 +504,48 @@ export class BrowserEngine {
       await dismissCookieBanner(page);
 
       let foundFrame = await findFormFrame();
-      const maxHops = strategy === "deep_hunt" ? 5 : 3;
+      const maxHops = strategy === "deep_hunt" ? 6 : 3;
       const visitedUrls = new Set<string>([page.url()]);
 
       for (let hop = 0; hop < maxHops && !foundFrame; hop++) {
         await dismissCookieBanner(page);
         const curHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
 
-        // Fast-path for Lever job description URLs -> /apply
+        // Fast-path canonical ATS redirects: Lever -> /apply, Ashby -> /application, Workable -> /apply/
         if (curHost.includes("lever.co") && !page.url().includes("/apply")) {
           const leverApply = page.url().replace(/\/?$/, "/apply");
           try {
             await validateBrowserURL(leverApply);
             await page.goto(leverApply, { waitUntil: "domcontentloaded", timeout: 25000 });
+            await page.waitForSelector('input:not([type="hidden"]), form', { timeout: 7000 }).catch(() => { });
             this.learnedSkill.recordApplyTrigger(curHost, "lever:/apply");
-            await page.waitForTimeout(700);
             if (await detectChallenge()) {
               const shot = await this.saveScreenshot(page, "challenge");
               this.learnedSkill.recordOutcome(curHost, false, ["CAPTCHA/challenge after /apply"]);
               return { ok: true, submitted: false, confirmed: false, challenge_detected: true, screenshot_path: shot, final_url: page.url(), strategy_used: strategy, filled_fields: [] as string[], missing_fields: [] as string[], validation_errors: [] as string[], steps_completed: 0 };
             }
+            foundFrame = await findFormFrame();
+            continue;
+          } catch { }
+        }
+        if (curHost.includes("ashbyhq.com") && !page.url().includes("/application")) {
+          const ashbyApply = page.url().replace(/\/?$/, "/application");
+          try {
+            await validateBrowserURL(ashbyApply);
+            await page.goto(ashbyApply, { waitUntil: "domcontentloaded", timeout: 25000 });
+            await page.waitForSelector('[class*="ashby-application-form"] input, input[type="email"]', { timeout: 9000 }).catch(() => { });
+            this.learnedSkill.recordApplyTrigger(curHost, "ashby:/application");
+            foundFrame = await findFormFrame();
+            continue;
+          } catch { }
+        }
+        if (curHost.includes("workable.com") && !page.url().includes("/apply")) {
+          const wkApply = page.url().replace(/\/?$/, "/apply/");
+          try {
+            await validateBrowserURL(wkApply);
+            await page.goto(wkApply, { waitUntil: "domcontentloaded", timeout: 25000 });
+            await page.waitForSelector('input[name="firstname"], input[type="email"], form', { timeout: 8000 }).catch(() => { });
+            this.learnedSkill.recordApplyTrigger(curHost, "workable:/apply/");
             foundFrame = await findFormFrame();
             continue;
           } catch { }
@@ -655,6 +681,32 @@ export class BrowserEngine {
       }
 
       if (!foundFrame) {
+        // Detect if the employer portal explicitly requires account login (so planner logs login_required cleanly instead of "no form")
+        const isLoginWall = await safeEval(page, () => {
+          const txt = (document.body?.innerText || "").toLowerCase();
+          const hasPw = Boolean(document.querySelector('input[type="password"]'));
+          return hasPw && /sign in|log in|login|giriş yap|üye girişi|create an account|oturum aç/i.test(txt);
+        }, false);
+        if (isLoginWall) {
+          const shot = await this.saveScreenshot(page, "login_required");
+          return {
+            ok: false,
+            submitted: false,
+            confirmed: false,
+            reference_number: "",
+            confirmation_text: "",
+            screenshot_path: shot,
+            final_url: page.url(),
+            strategy_used: strategy,
+            filled_fields: [] as string[],
+            missing_fields: [] as string[],
+            validation_errors: ["Portal requires account login to apply; paused cleanly."],
+            challenge_detected: false,
+            legal_consent_required: false,
+            steps_completed: 0,
+            error: "Portal requires login/authentication to apply",
+          };
+        }
         // Check if employer accepts email applications (mailto:), strictly ignoring job-board footer emails!
         const mailtoAddr = await safeEval(page, () => {
           const isPortalFooter = (addr: string) => /@(jobs\.ch|jobup\.ch|jobscout24\.ch|softgarden\.de|karriere\.at|stepstone\.|indeed\.|jooble\.|arbeitnow\.|jobted\.|profesia\.|jobs\.cz|cvbankas\.|jobfind\.|kariera\.|eures\.|europa\.eu)/i.test(addr) || /^(info|support|privacy|datenschutz|noreply|no-reply|impressum|help|contact|legal|abuse|press|marketing)@/i.test(addr);

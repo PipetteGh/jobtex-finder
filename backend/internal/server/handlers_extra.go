@@ -393,8 +393,15 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 	rows, err := s.Store.Pool.Query(r.Context(), fmt.Sprintf(`
 		SELECT id FROM applications
 		WHERE %s AND COALESCE(application_url,'') <> ''
+		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%temporarily restricted%%'
+		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%requires login%%'
+		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%duplicate%%'
 		ORDER BY
-			CASE WHEN application_url ~* '(greenhouse|lever|smartrecruiters|softgarden|personio|teamtailor|reachmee|visma|zerolime|ponty|ashby|workable|recruitee|arbeitnow|jobs\.ch|karriere\.at|veritaz|thalamus|aplitrak)' THEN 0 ELSE 1 END,
+			CASE
+				WHEN application_url ~* '(arbeitnow|workable|ashby|lever|teamtailor|personio|softgarden|recruitee|jobs\.ch|karriere\.at)' THEN 0
+				WHEN application_url ~* '(greenhouse|gh_jid|stripe\.com|datadoghq\.com|sumup\.com)' THEN 1
+				ELSE 2
+			END,
 			updated_at DESC
 		LIMIT $1
 	`, statusFilter), body.Limit)
