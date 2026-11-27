@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math"
@@ -16,22 +17,74 @@ import (
 	"github.com/jobtex-finder/backend/internal/portals"
 )
 
+func (s *Server) userTaskIDSet(ctx context.Context, userID string) map[string]bool {
+	out := map[string]bool{}
+	if rows, err := s.Store.Pool.Query(ctx, `SELECT id::text FROM tasks WHERE user_id=$1`, userID); err == nil {
+		defer rows.Close()
+		for rows.Next() {
+			var tid string
+			if rows.Scan(&tid) == nil && tid != "" {
+				out[tid] = true
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) filterEventsForUser(ctx context.Context, userID string, limit int) []agents.ActivityEvent {
+	taskIDs := s.userTaskIDSet(ctx, userID)
+	raw := s.Hub.Recent(limit * 3)
+	out := make([]agents.ActivityEvent, 0, limit)
+	for _, ev := range raw {
+		if ev.TaskID != "" && taskIDs[ev.TaskID] {
+			out = append(out, ev)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out
+}
+
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	var discovered, analyzed, suitable, prepared, submitted, unsubmittedApps, pendingApprovals, failedApps, runningTasks, activeWorkers int
 	var avgMatch float64
 
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies`).Scan(&discovered)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies WHERE status <> 'discovered'`).Scan(&analyzed)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM job_matches WHERE overall_score >= 65`).Scan(&suitable)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE status IN ('ready_for_review','pending_approval','submitting','submitted')`).Scan(&prepared)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE status='submitted'`).Scan(&submitted)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE status NOT IN ('submitted','withdrawn')`).Scan(&unsubmittedApps)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM approval_requests WHERE status='pending'`).Scan(&pendingApprovals)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE status IN ('failed','submission_uncertain')`).Scan(&failedApps)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COALESCE(ROUND(AVG(overall_score),1), 0) FROM job_matches`).Scan(&avgMatch)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE status='running'`).Scan(&runningTasks)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM workers WHERE status <> 'idle'`).Scan(&activeWorkers)
+	_ = s.Store.Pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM vacancies v
+		WHERE v.task_id IN (SELECT id FROM tasks WHERE user_id=$1)
+		   OR EXISTS (SELECT 1 FROM job_matches jm WHERE jm.vacancy_id = v.id AND jm.candidate_id=$2)
+	`, u.ID, cid).Scan(&discovered)
+	_ = s.Store.Pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM vacancies v
+		WHERE v.status <> 'discovered'
+		  AND (v.task_id IN (SELECT id FROM tasks WHERE user_id=$1)
+		       OR EXISTS (SELECT 1 FROM job_matches jm WHERE jm.vacancy_id = v.id AND jm.candidate_id=$2))
+	`, u.ID, cid).Scan(&analyzed)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM job_matches WHERE candidate_id=$1 AND overall_score >= 65`, cid).Scan(&suitable)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE candidate_id=$1 AND status IN ('ready_for_review','pending_approval','submitting','submitted')`, cid).Scan(&prepared)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE candidate_id=$1 AND status='submitted'`, cid).Scan(&submitted)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE candidate_id=$1 AND status NOT IN ('submitted','withdrawn')`, cid).Scan(&unsubmittedApps)
+	_ = s.Store.Pool.QueryRow(ctx, `
+		SELECT COUNT(*) FROM approval_requests ar
+		WHERE ar.status='pending'
+		  AND (
+			ar.application_id IN (SELECT id FROM applications WHERE candidate_id=$1)
+			OR ar.task_id IN (SELECT id FROM tasks WHERE user_id=$2)
+			OR (ar.request_type='skill_install' AND $3 = 'admin')
+		  )
+	`, cid, u.ID, u.Role).Scan(&pendingApprovals)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE candidate_id=$1 AND status IN ('failed','submission_uncertain')`, cid).Scan(&failedApps)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COALESCE(ROUND(AVG(overall_score),1), 0) FROM job_matches WHERE candidate_id=$1`, cid).Scan(&avgMatch)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE user_id=$1 AND status='running'`, u.ID).Scan(&runningTasks)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM workers WHERE status <> 'idle' AND current_task_id IN (SELECT id FROM tasks WHERE user_id=$1)`, u.ID).Scan(&activeWorkers)
 
 	totalApps := submitted + unsubmittedApps
 	submissionSuccessRate := 0.0
@@ -40,9 +93,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	usage, _ := s.LLM.GetUsageSummary(ctx)
-	perf := agents.GetPerformanceIntelligence(ctx, s.Store)
+	perf := agents.GetPerformanceIntelligenceForCandidate(ctx, s.Store, cid)
 
-	// Score distribution histogram for Recharts
+	// Score distribution histogram for Recharts (strictly scoped to current user's candidate profile)
 	scoreBuckets := []map[string]any{}
 	if rows, err := s.Store.Pool.Query(ctx, `
 		SELECT tier, COUNT(*) FROM (
@@ -52,8 +105,9 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 				WHEN overall_score >= 55 THEN '55-69%'
 				ELSE '<55%' END AS tier
 			FROM job_matches
+			WHERE candidate_id=$1
 		) sub GROUP BY tier ORDER BY tier DESC
-	`); err == nil {
+	`, cid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var tier string
@@ -66,26 +120,26 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"kpis": map[string]any{
-			"total_jobs_discovered": discovered,
-			"total_jobs_analyzed":   analyzed,
-			"suitable_jobs":         suitable,
+			"total_jobs_discovered":    discovered,
+			"total_jobs_analyzed":      analyzed,
+			"suitable_jobs":            suitable,
 			"applications_prepared":    prepared,
 			"applications_submitted":   submitted,
 			"unsubmitted_applications": unsubmittedApps,
 			"total_applications":       totalApps,
 			"submission_success_rate":  submissionSuccessRate,
 			"pending_approvals":        pendingApprovals,
-			"failed_applications":   failedApps,
-			"average_match_score":   avgMatch,
-			"running_tasks":         runningTasks,
-			"active_workers":        activeWorkers,
-			"ai_tokens_used":        usage.TotalTokensIn + usage.TotalTokensOut,
-			"estimated_ai_cost_usd": usage.TotalCostUSD,
+			"failed_applications":      failedApps,
+			"average_match_score":      avgMatch,
+			"running_tasks":            runningTasks,
+			"active_workers":           activeWorkers,
+			"ai_tokens_used":           usage.TotalTokensIn + usage.TotalTokensOut,
+			"estimated_ai_cost_usd":    usage.TotalCostUSD,
 		},
-		"llm_usage":    usage,
-		"score_chart":  scoreBuckets,
-		"performance":  perf,
-		"recent_events": s.Hub.Recent(15),
+		"llm_usage":     usage,
+		"score_chart":   scoreBuckets,
+		"performance":   perf,
+		"recent_events": s.filterEventsForUser(ctx, u.ID, 15),
 	})
 }
 
@@ -211,6 +265,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
 	archivedFilter := r.URL.Query().Get("archived")
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, name, instruction, status, submission_policy, target_applications, unlimited_target,
@@ -218,9 +273,9 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 		       custom_urls, selected_portals, progress_summary, last_error, archived, category,
 		       started_at, completed_at, created_at, updated_at
 		FROM tasks
-		WHERE ($1 = '' OR archived = ($1 = 'true'))
+		WHERE user_id = $1 AND ($2 = '' OR archived = ($2 = 'true'))
 		ORDER BY created_at DESC LIMIT 100
-	`, archivedFilter)
+	`, u.ID, archivedFilter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -254,6 +309,7 @@ func (s *Server) handleListTasks(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	u := currentUser(r)
 	id := r.PathValue("id")
 	var name, instr, st, pol, lastErr, sched string
 	var target, conc, maxDur int
@@ -268,8 +324,8 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		       worker_concurrency, max_token_budget, max_spend_usd, max_duration_minutes,
 		       tokens_used, spend_usd, llm_profile_chain, llm_rotate, custom_urls, selected_portals,
 		       schedule_cron, checkpoint_state, progress_summary, last_error, created_at, updated_at
-		FROM tasks WHERE id=$1
-	`, id).Scan(&name, &instr, &st, &pol, &target, &unlim, &conc, &maxTok, &maxSpend, &maxDur,
+		FROM tasks WHERE id=$1 AND user_id=$2
+	`, id, u.ID).Scan(&name, &instr, &st, &pol, &target, &unlim, &conc, &maxTok, &maxSpend, &maxDur,
 		&tokUsed, &spend, &chain, &rot, &urls, &ports, &sched, &ckpt, &prog, &lastErr, &createdAt, &updatedAt)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "task not found")
@@ -309,6 +365,27 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	traces, _ := s.Graphs.SearchWorkerTraces(ctx, id, "", 50)
+	checkpoints := []map[string]any{}
+	if cpRows, cpErr := s.Store.Pool.Query(ctx, `
+		SELECT scope_type, scope_id, stage, status, last_error, attempt_count, retry_after, state_json, updated_at
+		FROM execution_checkpoints WHERE task_id=$1 ORDER BY updated_at DESC LIMIT 40
+	`, id); cpErr == nil {
+		defer cpRows.Close()
+		for cpRows.Next() {
+			var stype, sid, stage, st, lerr string
+			var attempts int
+			var retryAt *time.Time
+			var sjson map[string]any
+			var uAt time.Time
+			if cpRows.Scan(&stype, &sid, &stage, &st, &lerr, &attempts, &retryAt, &sjson, &uAt) == nil {
+				checkpoints = append(checkpoints, map[string]any{
+					"scope_type": stype, "scope_id": sid, "stage": stage, "status": st,
+					"last_error": lerr, "attempt_count": attempts, "retry_after": retryAt,
+					"state": sjson, "updated_at": uAt,
+				})
+			}
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"task": map[string]any{
 			"id": id, "name": name, "instruction": instr, "status": st, "submission_policy": pol,
@@ -319,10 +396,11 @@ func (s *Server) handleGetTask(w http.ResponseWriter, r *http.Request) {
 			"checkpoint_state": ckpt, "progress_summary": prog, "last_error": lastErr,
 			"created_at": createdAt, "updated_at": updatedAt,
 		},
-		"goal":    goal,
-		"todo":    todoItems,
-		"intents": intents,
-		"traces":  traces,
+		"goal":        goal,
+		"todo":        todoItems,
+		"intents":     intents,
+		"traces":      traces,
+		"checkpoints": checkpoints,
 	})
 }
 
@@ -359,9 +437,9 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 			custom_urls = CASE WHEN $11::jsonb IS NOT NULL THEN $11::jsonb ELSE custom_urls END,
 			selected_portals = CASE WHEN $12::jsonb IS NOT NULL THEN $12::jsonb ELSE selected_portals END,
 			updated_at = NOW()
-		WHERE id=$1
+		WHERE id=$1 AND user_id=$13
 	`, id, body.Name, body.Instruction, body.SubmissionPolicy, body.TargetApplications, body.WorkerConcurrency,
-		body.MaxTokenBudget, body.MaxSpendUSD, body.LLMProfileChain, body.LLMRotate, body.CustomURLs, body.SelectedPortals)
+		body.MaxTokenBudget, body.MaxSpendUSD, body.LLMProfileChain, body.LLMRotate, body.CustomURLs, body.SelectedPortals, currentUser(r).ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -369,10 +447,20 @@ func (s *Server) handleUpdateTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
+func (s *Server) assertTaskOwner(r *http.Request, taskID string) bool {
+	var ok bool
+	_ = s.Store.Pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND user_id=$2)`, taskID, currentUser(r).ID).Scan(&ok)
+	return ok
+}
+
 func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if !s.assertTaskOwner(r, id) {
+		writeErr(w, http.StatusNotFound, "task not found")
+		return
+	}
 	_ = s.Engine.CancelTask(r.Context(), id)
-	_, err := s.Store.Pool.Exec(r.Context(), `DELETE FROM tasks WHERE id=$1`, id)
+	_, err := s.Store.Pool.Exec(r.Context(), `DELETE FROM tasks WHERE id=$1 AND user_id=$2`, id, currentUser(r).ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -382,6 +470,10 @@ func (s *Server) handleDeleteTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStartTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if !s.assertTaskOwner(r, id) {
+		writeErr(w, http.StatusNotFound, "task not found")
+		return
+	}
 	if err := s.Engine.StartTask(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -391,6 +483,10 @@ func (s *Server) handleStartTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handlePauseTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if !s.assertTaskOwner(r, id) {
+		writeErr(w, http.StatusNotFound, "task not found")
+		return
+	}
 	if err := s.Engine.PauseTask(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -400,6 +496,10 @@ func (s *Server) handlePauseTask(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCancelTask(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if !s.assertTaskOwner(r, id) {
+		writeErr(w, http.StatusNotFound, "task not found")
+		return
+	}
 	if err := s.Engine.CancelTask(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -524,7 +624,7 @@ func (s *Server) handleSearchTraces(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRecentEvents(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"events": s.Hub.Recent(100)})
+	writeJSON(w, http.StatusOK, map[string]any{"events": s.filterEventsForUser(r.Context(), currentUser(r).ID, 100)})
 }
 
 // ============================================================================
@@ -532,6 +632,12 @@ func (s *Server) handleRecentEvents(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	country := strings.TrimSpace(r.URL.Query().Get("country"))
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
@@ -548,15 +654,16 @@ func (s *Server) handleListJobs(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN job_portals jp ON jp.id = v.portal_id
 		LEFT JOIN LATERAL (
 			SELECT overall_score, suitability_tier, salary_fit_note, visa_fit_note, recommendation
-			FROM job_matches WHERE vacancy_id = v.id ORDER BY updated_at DESC LIMIT 1
+			FROM job_matches WHERE vacancy_id = v.id AND candidate_id = $6 ORDER BY updated_at DESC LIMIT 1
 		) jm ON TRUE
-		WHERE ($1 = '' OR v.title ILIKE '%' || $1 || '%' OR v.employer_name ILIKE '%' || $1 || '%' OR v.description_raw ILIKE '%' || $1 || '%')
+		WHERE (v.task_id IN (SELECT id FROM tasks WHERE user_id = $5) OR EXISTS (SELECT 1 FROM job_matches jm2 WHERE jm2.vacancy_id = v.id AND jm2.candidate_id = $6))
+		  AND ($1 = '' OR v.title ILIKE '%' || $1 || '%' OR v.employer_name ILIKE '%' || $1 || '%' OR v.description_raw ILIKE '%' || $1 || '%')
 		  AND ($2 = '' OR v.country ILIKE '%' || $2 || '%')
 		  AND ($3 = '' OR v.status = $3)
 		  AND ($4 <= 0 OR COALESCE(jm.overall_score, 0) >= $4)
 		ORDER BY COALESCE(jm.overall_score, 0) DESC, v.discovered_at DESC
 		LIMIT 200
-	`, q, country, status, minScore)
+	`, q, country, status, minScore, u.ID, cid)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

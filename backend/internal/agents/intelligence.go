@@ -88,14 +88,21 @@ func GenerateInterviewPrep(ctx context.Context, store *db.Store, router *llm.Rou
 
 // GetPerformanceIntelligence computes §27 #5 analytics across CV versions, countries, and portals.
 func GetPerformanceIntelligence(ctx context.Context, store *db.Store) map[string]any {
+	return GetPerformanceIntelligenceForCandidate(ctx, store, "")
+}
+
+// GetPerformanceIntelligenceForCandidate computes per-user isolated analytics scoped strictly to candidateID.
+func GetPerformanceIntelligenceForCandidate(ctx context.Context, store *db.Store, candidateID string) map[string]any {
 	byCountry := []map[string]any{}
 	if rows, err := store.Pool.Query(ctx, `
 		SELECT COALESCE(NULLIF(country,''),'Global'), COUNT(*),
 		       COUNT(*) FILTER (WHERE status='submitted'),
 		       COUNT(*) FILTER (WHERE status IN ('interview','offer')),
 		       COALESCE(ROUND(AVG(match_score),1), 0)
-		FROM applications GROUP BY 1 ORDER BY 2 DESC LIMIT 12
-	`); err == nil {
+		FROM applications
+		WHERE ($1 = '' OR candidate_id::text = $1)
+		GROUP BY 1 ORDER BY 2 DESC LIMIT 12
+	`, candidateID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var c string
@@ -111,8 +118,10 @@ func GetPerformanceIntelligence(ctx context.Context, store *db.Store) map[string
 		SELECT COALESCE(NULLIF(source_portal,''),'Custom'), COUNT(*),
 		       COUNT(*) FILTER (WHERE status='submitted'),
 		       COALESCE(ROUND(AVG(match_score),1), 0)
-		FROM applications GROUP BY 1 ORDER BY 2 DESC LIMIT 12
-	`); err == nil {
+		FROM applications
+		WHERE ($1 = '' OR candidate_id::text = $1)
+		GROUP BY 1 ORDER BY 2 DESC LIMIT 12
+	`, candidateID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var p string
@@ -129,8 +138,9 @@ func GetPerformanceIntelligence(ctx context.Context, store *db.Store) map[string
 		       COUNT(a.id) FILTER (WHERE a.status IN ('interview','offer')),
 		       COALESCE(ROUND(AVG(a.match_score),1), 0)
 		FROM applications a LEFT JOIN cv_versions cv ON cv.id = a.cv_version_id
+		WHERE ($1 = '' OR a.candidate_id::text = $1)
 		GROUP BY 1 ORDER BY 2 DESC LIMIT 10
-	`); err == nil {
+	`, candidateID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var role string

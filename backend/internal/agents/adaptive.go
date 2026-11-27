@@ -367,6 +367,10 @@ func AdaptiveStrategyPivot(
 		isGRGoal := false
 		isDKGoal := false
 		isDEGoal := false
+		isCAGoal := false
+		isITGoal := false
+		isLUGoal := false
+		isJOGoal := false
 		for _, c := range goal.Countries {
 			lc := strings.ToLower(strings.TrimSpace(c))
 			if strings.Contains(lc, "united states") || lc == "us" || lc == "usa" || strings.Contains(lc, "america") {
@@ -390,10 +394,34 @@ func AdaptiveStrategyPivot(
 			if strings.Contains(lc, "germany") || strings.Contains(lc, "deutschland") || strings.Contains(lc, "berlin") || strings.Contains(lc, "munich") {
 				isDEGoal = true
 			}
+			if strings.Contains(lc, "canada") || strings.Contains(lc, "toronto") || strings.Contains(lc, "vancouver") || strings.Contains(lc, "montreal") {
+				isCAGoal = true
+			}
+			if strings.Contains(lc, "italy") || strings.Contains(lc, "italia") || strings.Contains(lc, "milan") || strings.Contains(lc, "rome") {
+				isITGoal = true
+			}
+			if strings.Contains(lc, "luxembourg") || strings.Contains(lc, "luxemburg") {
+				isLUGoal = true
+			}
+			if strings.Contains(lc, "jordan") || strings.Contains(lc, "amman") {
+				isJOGoal = true
+			}
 		}
 		var extraPortals []string
 		var regionLabel string
-		if isTRGoal && !isUSGoal && !isUKGoal && !isNLGoal && !isGRGoal && !isDKGoal && !isDEGoal {
+		if isCAGoal && !isUSGoal && !isUKGoal && !isDEGoal {
+			extraPortals = []string{"ca_direct", "greenhouse", "ashby", "workable", "remotive"}
+			regionLabel = "Canada Direct ATS (Toronto/Vancouver/Montreal) & North America Portals"
+		} else if isITGoal && !isUSGoal && !isUKGoal && !isDEGoal {
+			extraPortals = []string{"it_direct", "greenhouse", "workable", "ashby", "arbeitnow"}
+			regionLabel = "Italy Direct ATS (Milan/Rome/Turin) & European Portals"
+		} else if isLUGoal && !isUSGoal && !isUKGoal && !isDEGoal {
+			extraPortals = []string{"lu_direct", "greenhouse", "ashby", "workable", "arbeitnow"}
+			regionLabel = "Luxembourg Direct ATS (Kirchberg/Esch) & Benelux/EU Portals"
+		} else if isJOGoal && !isUSGoal && !isUKGoal && !isDEGoal {
+			extraPortals = []string{"jo_direct", "workable", "greenhouse", "ashby", "remotive"}
+			regionLabel = "Jordan Direct ATS (Amman) & MENA/Remote Portals"
+		} else if isTRGoal && !isUSGoal && !isUKGoal && !isNLGoal && !isGRGoal && !isDKGoal && !isDEGoal {
 			extraPortals = []string{"tr_direct", "ashby", "workable", "arbeitnow", "greenhouse"}
 			regionLabel = "Türkiye Direct ATS, Warehouse & <=72h Fresh Portals"
 		} else if isNLGoal && !isUSGoal && !isUKGoal && !isGRGoal && !isDKGoal && !isDEGoal {

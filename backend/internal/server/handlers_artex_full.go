@@ -216,11 +216,14 @@ func (s *Server) handleArchiveTask(w http.ResponseWriter, r *http.Request) {
 // MULTI-CONVERSATION CHAT (/chat)
 // ============================================================================
 func (s *Server) handleListChatConversations(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT c.id, c.title, c.agent_key, COALESCE(c.task_id::text,''), c.created_at, c.updated_at,
 		       (SELECT COUNT(*) FROM chat_messages m WHERE m.conversation_id = c.id)
-		FROM chat_conversations c ORDER BY c.updated_at DESC LIMIT 80
-	`)
+		FROM chat_conversations c
+		WHERE c.user_id = $1
+		ORDER BY c.updated_at DESC LIMIT 80
+	`, u.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

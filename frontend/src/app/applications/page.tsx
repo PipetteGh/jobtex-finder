@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Download, ExternalLink, FileCheck2, MessageSquarePlus, ShieldCheck, XCircle } from "lucide-react";
+import { Ban, CheckCircle2, CheckSquare, Download, FileCheck2, MessageSquarePlus, RotateCcw, ShieldCheck, Square, Trash2, XCircle } from "lucide-react";
 import { CardGridSkeleton, SmartPreloader } from "@/components/Skeletons";
 import { emitToast } from "@/components/ToastCenter";
 import { apiFetch, exportReportURL, formatDateTime, statusColor } from "@/lib/api";
@@ -9,6 +9,7 @@ import { apiFetch, exportReportURL, formatDateTime, statusColor } from "@/lib/ap
 export default function ApplicationsPage() {
   const [apps, setApps] = useState<any[]>([]);
   const [approvals, setApprovals] = useState<any[]>([]);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [detail, setDetail] = useState<any>(null);
   const [prep, setPrep] = useState<any>(null);
   const [filter, setFilter] = useState("");
@@ -24,8 +25,12 @@ export default function ApplicationsPage() {
         apiFetch<{ applications: any[] }>(`/api/applications${filter ? `?status=${filter}` : ""}`).catch(() => ({ applications: [] })),
         apiFetch<{ approvals: any[] }>("/api/approvals?status=pending").catch(() => ({ approvals: [] })),
       ]);
-      setApps(aRes.applications || []);
+      const list = aRes.applications || [];
+      setApps(list);
       setApprovals(apRes.approvals || []);
+      // Keep selection restricted to currently visible applications
+      const visible = new Set(list.map((x) => x.id));
+      setSelectedIds((prev) => new Set(Array.from(prev).filter((id) => visible.has(id))));
     } finally {
       setLoading(false);
     }
@@ -35,6 +40,76 @@ export default function ApplicationsPage() {
     setLoading(true);
     load();
   }, [filter]);
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const allSelected = apps.length > 0 && selectedIds.size === apps.length;
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      setSelectedIds(new Set());
+    } else {
+      setSelectedIds(new Set(apps.map((a) => a.id)));
+    }
+  };
+
+  const runBulkAction = async (action: "retry" | "withdraw" | "delete") => {
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    if (action === "delete" && !window.confirm(`Permanently delete ${ids.length} selected application(s)?`)) {
+      return;
+    }
+    setNotice("");
+    setBusyLabel(
+      action === "delete"
+        ? `Deleting ${ids.length} application(s)…`
+        : action === "retry"
+          ? `Retrying ${ids.length} application(s)…`
+          : `Withdrawing ${ids.length} application(s)…`
+    );
+    setBusySub(
+      action === "retry"
+        ? "Dispatching selected applications into the 4-slot Playwright & Gmail Auto-OTP recovery engine"
+        : "Updating your private applications ledger"
+    );
+    setBusy(true);
+    try {
+      const res = await apiFetch<any>("/api/applications/bulk", {
+        method: "POST",
+        body: JSON.stringify({ action, application_ids: ids }),
+      });
+      const count = res?.affected ?? res?.queued ?? ids.length;
+      const msg =
+        action === "delete"
+          ? `Deleted ${count} application(s).`
+          : action === "retry"
+            ? `Queued ${count} application(s) for live retry & verification.`
+            : `Marked ${count} application(s) as withdrawn.`;
+      setNotice(msg);
+      emitToast({
+        title: action === "delete" ? "Applications Deleted" : action === "retry" ? "Retry Dispatched" : "Applications Withdrawn",
+        message: msg,
+        variant: action === "delete" ? "warning" : "success",
+      });
+      if (action === "delete" && detail?.application?.id && selectedIds.has(detail.application.id)) {
+        setDetail(null);
+        setPrep(null);
+      }
+      setSelectedIds(new Set());
+      await load();
+    } catch (err: any) {
+      setNotice(`Bulk action error: ${err.message}`);
+      emitToast({ title: "Bulk Action Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const inspect = async (id: string) => {
     setPrep(null);
@@ -47,7 +122,7 @@ export default function ApplicationsPage() {
   const approveAndSubmit = async (appId: string) => {
     setNotice("");
     setBusyLabel("Submitting Authorized Application…");
-    setBusySub("Playwright is attaching your CV, completing the form, and running the Verification Auditor");
+    setBusySub("Playwright is attaching your tailored CV, completing the form, and running the Verification Auditor");
     setBusy(true);
     try {
       const res = await apiFetch<any>(`/api/applications/${appId}/approve`, { method: "POST", body: JSON.stringify({ note: "Approved via dashboard" }) });
@@ -65,6 +140,26 @@ export default function ApplicationsPage() {
     } catch (err: any) {
       setNotice(`Error: ${err.message}`);
       emitToast({ title: "Submission Failed", message: err.message, variant: "error" });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const deleteSingle = async (appId: string) => {
+    if (!window.confirm("Delete this application record?")) return;
+    setBusyLabel("Deleting Application…");
+    setBusySub("Removing application from your account");
+    setBusy(true);
+    try {
+      await apiFetch(`/api/applications/${appId}`, { method: "DELETE" });
+      if (detail?.application?.id === appId) {
+        setDetail(null);
+        setPrep(null);
+      }
+      emitToast({ title: "Application Deleted", message: "Removed from your applications list.", variant: "warning" });
+      await load();
+    } catch (err: any) {
+      emitToast({ title: "Delete Failed", message: err.message, variant: "error" });
     } finally {
       setBusy(false);
     }
@@ -114,7 +209,7 @@ export default function ApplicationsPage() {
         <div>
           <h1 className="text-2xl font-bold">Applications & Approval Gates</h1>
           <p className="text-sm text-[var(--fg-muted)]">
-            Verifiable submission tracking with duplicate prevention, Auditor confirmation receipts, and interview preparation.
+            Verifiable submission tracking with multi-select bulk retry/withdraw/delete, Auditor receipts, and interview prep.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -165,32 +260,106 @@ export default function ApplicationsPage() {
         </div>
       )}
 
+      {/* Multi-Select Bulk Action Toolbar */}
+      {apps.length > 0 && (
+        <div className="card p-3 flex flex-wrap items-center justify-between gap-3 bg-[var(--surface)]">
+          <div className="flex items-center gap-2.5 text-xs">
+            <button
+              type="button"
+              onClick={toggleSelectAll}
+              className="btn-secondary !py-1 !px-2.5 text-xs flex items-center gap-1.5"
+            >
+              {allSelected ? <CheckSquare className="w-3.5 h-3.5 text-teal-500" /> : <Square className="w-3.5 h-3.5" />}
+              {allSelected ? "Deselect All" : `Select All (${apps.length})`}
+            </button>
+            <span className="text-[var(--fg-muted)]">
+              {selectedIds.size > 0 ? <strong>{selectedIds.size} selected</strong> : "Select applications to retry, withdraw, or delete"}
+            </span>
+          </div>
+          {selectedIds.size > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => runBulkAction("retry")}
+                className="btn-primary !py-1 !px-2.5 text-xs flex items-center gap-1"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Retry Selected ({selectedIds.size})
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => runBulkAction("withdraw")}
+                className="btn-secondary !py-1 !px-2.5 text-xs flex items-center gap-1"
+              >
+                <Ban className="w-3.5 h-3.5" /> Withdraw
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => runBulkAction("delete")}
+                className="btn-secondary !py-1 !px-2.5 text-xs text-rose-500 border-rose-500/30 hover:bg-rose-500/10 flex items-center gap-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" /> Delete ({selectedIds.size})
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2 space-y-2.5">
           {loading ? (
             <CardGridSkeleton count={5} />
           ) : apps.length === 0 ? (
-            <div className="card p-8 text-center text-sm text-[var(--fg-muted)]">No applications recorded yet.</div>
+            <div className="card p-8 text-center text-sm text-[var(--fg-muted)]">No applications recorded yet for your account.</div>
           ) : (
-            apps.map((a) => (
-              <div key={a.id} onClick={() => inspect(a.id)} className={`card p-4 cursor-pointer hover:border-teal-500 transition ${detail?.application?.id === a.id ? "border-teal-500" : ""}`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-sm">{a.position_title} — {a.employer_name}</div>
-                    <div className="text-xs text-[var(--fg-muted)] mt-0.5">
-                      {a.country || "Global"} · Portal: {a.source_portal} · Match: <strong>{a.match_score}%</strong>
-                      {a.application_reference && <> · Ref: <span className="font-mono text-emerald-500">{a.application_reference}</span></>}
+            apps.map((a) => {
+              const checked = selectedIds.has(a.id);
+              return (
+                <div
+                  key={a.id}
+                  onClick={() => inspect(a.id)}
+                  className={`card p-4 cursor-pointer hover:border-teal-500 transition ${detail?.application?.id === a.id ? "border-teal-500" : ""} ${checked ? "ring-1 ring-teal-500/60 bg-teal-500/5" : ""}`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleSelect(a.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        aria-label={`Select ${a.position_title}`}
+                        className="mt-1 h-4 w-4 rounded border-border accent-teal-600 cursor-pointer"
+                      />
+                      <div>
+                        <div className="font-semibold text-sm">{a.position_title} — {a.employer_name}</div>
+                        <div className="text-xs text-[var(--fg-muted)] mt-0.5">
+                          {a.country || "Global"} · Portal: {a.source_portal} · Match: <strong>{a.match_score}%</strong>
+                          {a.application_reference && <> · Ref: <span className="font-mono text-emerald-500">{a.application_reference}</span></>}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                      <span className={`badge ${statusColor(a.status)}`}>{a.status}</span>
+                      {(a.status === "ready_for_review" || a.status === "pending_approval" || a.status === "failed" || a.status === "submission_uncertain") && (
+                        <button onClick={() => approveAndSubmit(a.id)} className="btn-primary !px-2.5 !py-1 text-xs flex items-center gap-1">
+                          <RotateCcw className="w-3 h-3" /> {a.status === "failed" || a.status === "submission_uncertain" ? "Retry" : "Submit"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => deleteSingle(a.id)}
+                        title="Delete application"
+                        className="p-1.5 rounded hover:bg-rose-500/10 text-[var(--fg-muted)] hover:text-rose-500 transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                    <span className={`badge ${statusColor(a.status)}`}>{a.status}</span>
-                    {(a.status === "ready_for_review" || a.status === "pending_approval") && (
-                      <button onClick={() => approveAndSubmit(a.id)} className="btn-primary !px-2.5 !py-1 text-xs">Authorize & Submit</button>
-                    )}
-                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
 

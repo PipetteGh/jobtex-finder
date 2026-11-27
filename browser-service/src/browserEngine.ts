@@ -1138,15 +1138,32 @@ export class BrowserEngine {
         })).catch(() => ({ tag: "input", role: "", autoComplete: "", cls: "", hasPopup: "", placeholder: "" }));
 
         if (info.tag === "select") {
-          await loc.selectOption({ label: value }, { timeout: 1500 }).catch(async () => {
-            await loc.selectOption({ value }, { timeout: 1500 }).catch(async () => {
-              await loc.selectOption({ label: "Other / International" }, { timeout: 800 }).catch(async () => {
-                await loc.selectOption({ label: "Other" }, { timeout: 800 }).catch(async () => {
-                  await loc.selectOption({ index: 1 }, { timeout: 600 }).catch(() => { });
-                });
-              });
-            });
-          });
+          const picked = await loc.evaluate((sel, targetVal) => {
+            const sEl = sel as HTMLSelectElement;
+            const opts = Array.from(sEl.options || []);
+            const low = (targetVal || "").toLowerCase();
+            const isPlaceholder = (o: HTMLOptionElement) => !o.value || /^(select|choose|please|bitte|--|wähl)/i.test((o.text || "").trim());
+            let match = opts.find((o) => !isPlaceholder(o) && ((o.text || "").trim().toLowerCase() === low || (o.value || "").trim().toLowerCase() === low));
+            if (!match && /^mx\.?$/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(divers|diverse|keine angabe|mr\.?|herr|frau|neutral|other)\b/i.test((o.text || "") + " " + (o.value || "")));
+            }
+            if (!match) {
+              match = opts.find((o) => !isPlaceholder(o) && (o.text || "").toLowerCase().includes(low));
+            }
+            if (!match) {
+              match = opts.find((o) => !isPlaceholder(o));
+            }
+            if (match) {
+              sEl.value = match.value;
+              sEl.dispatchEvent(new Event("input", { bubbles: true }));
+              sEl.dispatchEvent(new Event("change", { bubbles: true }));
+              return true;
+            }
+            return false;
+          }, value).catch(() => false);
+          if (!picked) {
+            await loc.selectOption({ index: 1 }, { timeout: 600 }).catch(() => { });
+          }
           return true;
         }
 
@@ -1253,6 +1270,9 @@ export class BrowserEngine {
               }
               if (pickIdx < 0 && /decline|prefer not/i.test(lowerVal)) {
                 pickIdx = normTexts.findIndex((t) => /decline|prefer not|don't wish|do not wish|rather not|not to say|not wish|undisclosed|choose not|none of the above/i.test(t));
+              }
+              if (pickIdx < 0 && /^mx\.?$/i.test(lowerVal)) {
+                pickIdx = normTexts.findIndex((t) => /\b(divers|diverse|keine angabe|mr\.?|herr|frau|other)\b/i.test(t));
               }
               if (pickIdx < 0 && /^\d+$/.test(lowerVal)) {
                 const num = parseInt(lowerVal, 10);

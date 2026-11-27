@@ -129,6 +129,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/setup/status", s.handleSetupStatus)
 	s.mux.HandleFunc("POST /api/setup/complete", s.handleSetupComplete)
 	s.mux.HandleFunc("GET /api/auth/registration-status", s.handleRegistrationStatus)
+	s.mux.HandleFunc("POST /api/auth/register/send-otp", s.handleSendRegistrationOTP)
+	s.mux.HandleFunc("POST /api/auth/register/verify-otp", s.handleRegister)
 	s.mux.HandleFunc("POST /api/auth/register", s.handleRegister)
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
@@ -201,8 +203,10 @@ func (s *Server) registerRoutes() {
 	// Applications, Approvals & Interview Prep
 	s.mux.HandleFunc("GET /api/applications", s.requireAuth(s.handleListApplications))
 	s.mux.HandleFunc("POST /api/applications/retry-uncertain", s.requireAuth(s.handleRetryUncertainApplications))
+	s.mux.HandleFunc("POST /api/applications/bulk", s.requireAuth(s.handleBulkApplicationsAction))
 	s.mux.HandleFunc("GET /api/applications/{id}", s.requireAuth(s.handleGetApplication))
 	s.mux.HandleFunc("PUT /api/applications/{id}", s.requireAuth(s.handleUpdateApplication))
+	s.mux.HandleFunc("DELETE /api/applications/{id}", s.requireAuth(s.handleDeleteApplication))
 	s.mux.HandleFunc("POST /api/applications/{id}/prepare", s.requireAuth(s.handlePrepareApplication))
 	s.mux.HandleFunc("POST /api/applications/{id}/approve", s.requireAuth(s.handleApproveApplication))
 	s.mux.HandleFunc("POST /api/applications/{id}/submit", s.requireAuth(s.handleApproveApplication))
@@ -606,13 +610,14 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "streaming unsupported")
 		return
 	}
+	u := currentUser(r)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	// Send recent backlog first so reconnecting dashboards immediately hydrate
-	for _, ev := range s.Hub.Recent(30) {
+	// Send ONLY this user's recent task events (strict multi-tenant isolation)
+	for _, ev := range s.filterEventsForUser(r.Context(), u.ID, 30) {
 		b, _ := json.Marshal(ev)
 		fmt.Fprintf(w, "event: activity\ndata: %s\n\n", b)
 	}
@@ -633,6 +638,9 @@ func (s *Server) handleEventStream(w http.ResponseWriter, r *http.Request) {
 		case ev, ok := <-ch:
 			if !ok {
 				return
+			}
+			if ev.TaskID == "" || !s.userTaskIDSet(r.Context(), u.ID)[ev.TaskID] {
+				continue
 			}
 			b, _ := json.Marshal(ev)
 			fmt.Fprintf(w, "event: activity\ndata: %s\n\n", b)

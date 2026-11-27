@@ -27,17 +27,24 @@ import (
 // APPLICATIONS, EVIDENCE, APPROVALS & INTERVIEW PREP
 // ============================================================================
 func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	rows, err := s.Store.Pool.Query(r.Context(), `
+	rows, err := s.Store.Pool.Query(ctx, `
 		SELECT a.id, a.vacancy_id, COALESCE(a.task_id::text,''), a.employer_name, a.position_title, a.country,
 		       a.application_url, a.source_portal, a.match_score, COALESCE(a.cv_version_id::text,''),
 		       COALESCE(a.cover_letter_doc_id::text,''), a.status, a.application_reference,
 		       a.worker_responsible, a.auditor_verdict, a.auditor_notes, a.notes,
 		       a.discovered_at, a.prepared_at, a.submitted_at, a.updated_at
 		FROM applications a
-		WHERE ($1 = '' OR a.status = $1)
+		WHERE a.candidate_id = $1 AND ($2 = '' OR a.status = $2)
 		ORDER BY a.updated_at DESC LIMIT 200
-	`, status)
+	`, cid, status)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -65,16 +72,22 @@ func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleGetApplication(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	id := r.PathValue("id")
 	var vid, emp, pos, ctry, url, portal, st, ref, wrk, av, an, notes string
 	var score float64
 	var formSnap map[string]any
-	err := s.Store.Pool.QueryRow(ctx, `
+	err = s.Store.Pool.QueryRow(ctx, `
 		SELECT vacancy_id, employer_name, position_title, country, application_url, source_portal,
 		       match_score, status, application_reference, worker_responsible, auditor_verdict, auditor_notes,
 		       form_snapshot, notes
-		FROM applications WHERE id=$1
-	`, id).Scan(&vid, &emp, &pos, &ctry, &url, &portal, &score, &st, &ref, &wrk, &av, &an, &formSnap, &notes)
+		FROM applications WHERE id=$1 AND candidate_id=$2
+	`, id, cid).Scan(&vid, &emp, &pos, &ctry, &url, &portal, &score, &st, &ref, &wrk, &av, &an, &formSnap, &notes)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "application not found")
 		return
@@ -114,6 +127,13 @@ func (s *Server) handleGetApplication(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateApplication(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	id := r.PathValue("id")
 	var body struct {
 		Status string `json:"status"`
@@ -123,18 +143,114 @@ func (s *Server) handleUpdateApplication(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "invalid payload")
 		return
 	}
-	_, err := s.Store.Pool.Exec(r.Context(), `
+	_, err = s.Store.Pool.Exec(ctx, `
 		UPDATE applications SET
 			status = COALESCE(NULLIF($2,''), status),
 			notes = COALESCE(NULLIF($3,''), notes),
 			updated_at = NOW()
-		WHERE id=$1
-	`, id, body.Status, body.Notes)
+		WHERE id=$1 AND candidate_id=$4
+	`, id, body.Status, body.Notes, cid)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleDeleteApplication(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	tag, err := s.Store.Pool.Exec(ctx, `DELETE FROM applications WHERE id=$1 AND candidate_id=$2`, id, cid)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeErr(w, http.StatusNotFound, "application not found")
+		return
+	}
+	s.Store.RecordAudit(ctx, &u.ID, u.Email, "application.delete", "application", id, clientIP(r), "success", nil)
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
+}
+
+func (s *Server) handleBulkApplicationsAction(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	var body struct {
+		Action         string   `json:"action"` // delete, retry, withdraw
+		ApplicationIDs []string `json:"application_ids"`
+	}
+	if err := decodeJSON(r, &body); err != nil || len(body.ApplicationIDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "action and non-empty application_ids are required")
+		return
+	}
+	action := strings.ToLower(strings.TrimSpace(body.Action))
+	switch action {
+	case "delete":
+		tag, err := s.Store.Pool.Exec(ctx, `DELETE FROM applications WHERE candidate_id=$1 AND id::text = ANY($2)`, cid, body.ApplicationIDs)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_delete", "applications", "", clientIP(r), "success", map[string]any{"count": tag.RowsAffected()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "delete", "affected": tag.RowsAffected()})
+	case "withdraw":
+		tag, err := s.Store.Pool.Exec(ctx, `
+			UPDATE applications SET status='withdrawn', notes='Withdrawn via bulk action', updated_at=NOW()
+			WHERE candidate_id=$1 AND id::text = ANY($2) AND status <> 'submitted'
+		`, cid, body.ApplicationIDs)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_withdraw", "applications", "", clientIP(r), "success", map[string]any{"count": tag.RowsAffected()})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "withdraw", "affected": tag.RowsAffected()})
+	case "retry":
+		rows, err := s.Store.Pool.Query(ctx, `
+			SELECT id FROM applications
+			WHERE candidate_id=$1 AND id::text = ANY($2) AND status <> 'submitted' AND COALESCE(application_url,'') <> ''
+		`, cid, body.ApplicationIDs)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		var retryIDs []string
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil {
+				retryIDs = append(retryIDs, id)
+			}
+		}
+		rows.Close()
+		if len(retryIDs) > 0 {
+			uidCopy := u.ID
+			go func(ids []string) {
+				sem := make(chan struct{}, 4)
+				for _, aid := range ids {
+					sem <- struct{}{}
+					go func(id string) {
+						defer func() { <-sem }()
+						_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "Manual bulk retry from Applications list")
+					}(aid)
+				}
+			}(retryIDs)
+		}
+		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_retry", "applications", "", clientIP(r), "success", map[string]any{"queued": len(retryIDs)})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "retry", "affected": len(retryIDs), "queued": len(retryIDs)})
+	default:
+		writeErr(w, http.StatusBadRequest, "action must be one of: delete, retry, withdraw")
+	}
 }
 
 func (s *Server) handlePrepareApplication(w http.ResponseWriter, r *http.Request) {
@@ -383,6 +499,11 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 		incFailed = *body.IncludeFailed
 	}
 	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(r.Context(), u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	_, _ = s.Skills.InvokeSkill(r.Context(), "universal-form-learner", "browser_automation", nil, nil, "batch-zero-shot-self-learning")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "artex-adaptive-application-loop", "browser_automation", nil, nil, "batch-adaptive-recovery")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "uncertain-submission-recovery", "browser_automation", nil, nil, "batch-retry")
@@ -408,7 +529,7 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 				ROW_NUMBER() OVER (PARTITION BY LOWER(COALESCE(employer_name, '')) ORDER BY updated_at ASC) AS emp_seq,
 				updated_at
 			FROM applications
-			WHERE %s AND COALESCE(application_url,'') <> ''
+			WHERE candidate_id = $2 AND %s AND COALESCE(application_url,'') <> ''
 			  AND NOT EXISTS(SELECT 1 FROM approval_requests ar WHERE ar.application_id = applications.id AND ar.request_type = 'email_otp' AND ar.status = 'pending')
 			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%temporarily restricted%%'
 			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%requires login%%'
@@ -420,7 +541,7 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 		SELECT id FROM ranked
 		ORDER BY tier ASC, emp_seq ASC, updated_at ASC
 		LIMIT $1
-	`, statusFilter), body.Limit)
+	`, statusFilter), body.Limit, cid)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -485,16 +606,29 @@ func (s *Server) handleGetInterviewPrep(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleListApprovals(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	status := r.URL.Query().Get("status")
 	if status == "" {
 		status = "pending"
 	}
-	rows, err := s.Store.Pool.Query(r.Context(), `
+	rows, err := s.Store.Pool.Query(ctx, `
 		SELECT id, COALESCE(task_id::text,''), COALESCE(application_id::text,''), COALESCE(skill_id::text,''),
 		       request_type, title, description, payload, status, decision_source, decision_note, decided_at, created_at
-		FROM approval_requests WHERE ($1='all' OR status=$1)
+		FROM approval_requests
+		WHERE ($1='all' OR status=$1)
+		  AND (
+			application_id IN (SELECT id FROM applications WHERE candidate_id=$2)
+			OR task_id IN (SELECT id FROM tasks WHERE user_id=$3)
+			OR (request_type='skill_install' AND $4='admin')
+		  )
 		ORDER BY CASE WHEN request_type='email_otp' AND status='pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 100
-	`, status)
+	`, status, cid, u.ID, u.Role)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -583,6 +717,7 @@ func (s *Server) handleDecideAllApprovals(w http.ResponseWriter, r *http.Request
 		return
 	}
 	u := currentUser(r)
+	cid, _ := s.Candidate.EnsureProfileForUser(r.Context(), u.ID)
 	note := strings.TrimSpace(body.Note)
 	if note == "" {
 		note = fmt.Sprintf("Bulk %s all pending approvals by operator", body.Decision)
@@ -592,8 +727,13 @@ func (s *Server) handleDecideAllApprovals(w http.ResponseWriter, r *http.Request
 		UPDATE approval_requests
 		SET status=$1, decided_by=$2, decision_source='human', decision_note=$3, decided_at=NOW()
 		WHERE status='pending' AND ($4='' OR task_id::text=$4)
+		  AND (
+			application_id IN (SELECT id FROM applications WHERE candidate_id=$5)
+			OR task_id IN (SELECT id FROM tasks WHERE user_id=$2)
+			OR (request_type='skill_install' AND $6='admin')
+		  )
 		RETURNING id, COALESCE(application_id::text,''), COALESCE(skill_id::text,''), request_type
-	`, body.Decision, u.ID, note, strings.TrimSpace(body.TaskID))
+	`, body.Decision, u.ID, note, strings.TrimSpace(body.TaskID), cid, u.Role)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1113,7 +1253,8 @@ func (s *Server) handleMemoryGraph(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMemoryOverview(w http.ResponseWriter, r *http.Request) {
 	cid, _ := s.Candidate.EnsureProfileForUser(r.Context(), currentUser(r).ID)
-	writeJSON(w, http.StatusOK, s.Graphs.GetMemoryOverview(r.Context(), cid))
+	taskID := r.URL.Query().Get("task_id")
+	writeJSON(w, http.StatusOK, s.Graphs.GetMemoryOverview(r.Context(), cid, taskID))
 }
 
 func (s *Server) handleListBrowserSessions(w http.ResponseWriter, r *http.Request) {
@@ -1224,10 +1365,13 @@ func (s *Server) handleBrowserScreenshot(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, event_type, severity, title, body, channel, is_read, metadata, created_at
-		FROM notifications ORDER BY created_at DESC LIMIT 80
-	`)
+		FROM notifications
+		WHERE user_id = $1
+		ORDER BY created_at DESC LIMIT 80
+	`, u.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1454,8 +1598,8 @@ func (s *Server) handleRegistrationStatus(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// handleRegister allows self-service account creation ONLY when admin enabled allow_registration in /settings.
-func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+// handleSendRegistrationOTP sends a 6-digit email verification code before allowing public self-registration.
+func (s *Server) handleSendRegistrationOTP(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ip := clientIP(r)
 	if !s.loginLimiter.Allow(ip) {
@@ -1489,6 +1633,123 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "password must be at least 8 characters")
 		return
 	}
+	var exists bool
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(email)=LOWER($1))`, body.Email).Scan(&exists)
+	if exists {
+		writeErr(w, http.StatusConflict, "An account with this email already exists.")
+		return
+	}
+
+	code, err := gmailotp.GenerateSixDigitOTP()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to generate verification code")
+		return
+	}
+	senderEmail := s.getSettingRaw(ctx, "gmail_otp_email")
+	senderPass := ""
+	if enc := s.getSettingRaw(ctx, "gmail_otp_app_password_enc"); enc != "" && s.Vault != nil {
+		if plain, decErr := s.Vault.Open(enc, "gmail.otp"); decErr == nil {
+			senderPass = plain
+		}
+	}
+
+	sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := gmailotp.SendRegistrationOTPEmail(sendCtx, senderEmail, senderPass, body.Email, body.FullName, code); err != nil {
+		writeErr(w, http.StatusBadGateway, "Could not send verification email: "+err.Error())
+		return
+	}
+
+	codeHash := gmailotp.HashOTP(body.Email, code)
+	_, err = s.Store.Pool.Exec(ctx, `
+		INSERT INTO registration_otps (email, full_name, code_hash, expires_at)
+		VALUES ($1, $2, $3, NOW() + INTERVAL '10 minutes')
+	`, body.Email, body.FullName, codeHash)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to store verification code")
+		return
+	}
+
+	s.Store.RecordAudit(ctx, nil, body.Email, "auth.register_otp_sent", "registration_otp", body.Email, ip, "success", map[string]any{"email": body.Email})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                 true,
+		"otp_required":       true,
+		"email":              body.Email,
+		"expires_in_seconds": 600,
+		"message":            fmt.Sprintf("A 6-digit verification code has been sent to %s. Enter it below to complete registration.", body.Email),
+	})
+}
+
+// handleRegister allows self-service account creation ONLY when admin enabled allow_registration in /settings
+// AND after verifying the 6-digit email OTP code sent to the user's email address.
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	ip := clientIP(r)
+	if !s.loginLimiter.Allow(ip) {
+		writeErr(w, http.StatusTooManyRequests, "too many attempts; please try again shortly")
+		return
+	}
+	if !s.isRegistrationAllowed(ctx) {
+		writeErr(w, http.StatusForbidden, "Public registration is currently disabled by the administrator.")
+		return
+	}
+	var body struct {
+		FullName string `json:"full_name"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+		OTPCode  string `json:"otp_code"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid registration payload")
+		return
+	}
+	body.FullName = strings.TrimSpace(body.FullName)
+	body.Email = strings.ToLower(strings.TrimSpace(body.Email))
+	body.OTPCode = strings.ReplaceAll(strings.TrimSpace(body.OTPCode), " ", "")
+	if body.FullName == "" {
+		writeErr(w, http.StatusBadRequest, "full name is required")
+		return
+	}
+	if body.Email == "" || !strings.Contains(body.Email, "@") {
+		writeErr(w, http.StatusBadRequest, "valid email address is required")
+		return
+	}
+	if len(body.Password) < 8 {
+		writeErr(w, http.StatusBadRequest, "password must be at least 8 characters")
+		return
+	}
+	if len(body.OTPCode) != 6 {
+		writeErr(w, http.StatusBadRequest, "A 6-digit email verification OTP code is required to complete registration.")
+		return
+	}
+
+	var otpID, storedHash string
+	var attempts int
+	var expiresAt time.Time
+	err := s.Store.Pool.QueryRow(ctx, `
+		SELECT id, code_hash, attempts, expires_at
+		FROM registration_otps
+		WHERE LOWER(email)=LOWER($1) AND verified_at IS NULL
+		ORDER BY created_at DESC LIMIT 1
+	`, body.Email).Scan(&otpID, &storedHash, &attempts, &expiresAt)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "No active verification code found for this email. Please request a new code.")
+		return
+	}
+	if time.Now().After(expiresAt) {
+		writeErr(w, http.StatusBadRequest, "Verification code expired. Please request a new 6-digit code.")
+		return
+	}
+	if attempts >= 5 {
+		writeErr(w, http.StatusTooManyRequests, "Too many invalid verification attempts. Please request a new code.")
+		return
+	}
+	if gmailotp.HashOTP(body.Email, body.OTPCode) != storedHash {
+		_, _ = s.Store.Pool.Exec(ctx, `UPDATE registration_otps SET attempts = attempts + 1 WHERE id=$1`, otpID)
+		writeErr(w, http.StatusBadRequest, "Invalid 6-digit verification code. Please check your email and try again.")
+		return
+	}
+	_, _ = s.Store.Pool.Exec(ctx, `UPDATE registration_otps SET verified_at = NOW() WHERE id=$1`, otpID)
 
 	u, err := s.Auth.CreateUser(ctx, body.Email, body.FullName, body.Password, "operator")
 	if err != nil {
@@ -1499,6 +1760,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Pre-create this user's own clean isolated candidate profile
+	_, _ = s.Candidate.EnsureProfileForUser(ctx, u.ID)
 
 	// Mark onboarding as pending for newly registered users so the shadcn/ui onboarding flow opens immediately!
 	_ = s.setSettingJSON(ctx, "onboarding_user_"+u.ID, map[string]any{
@@ -1511,12 +1774,13 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "account created, please sign in")
 		return
 	}
-	s.Store.RecordAudit(ctx, &u.ID, u.Email, "auth.register", "user", u.ID, ip, "success", map[string]any{"role": u.Role})
+	s.Store.RecordAudit(ctx, &u.ID, u.Email, "auth.register", "user", u.ID, ip, "success", map[string]any{"role": u.Role, "email_verified": true})
 	s.setSessionCookie(w, tok)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"user":                 loggedInUser,
 		"token":                tok,
 		"onboarding_completed": false,
+		"email_verified":       true,
 	})
 }
 

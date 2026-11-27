@@ -20,13 +20,15 @@
 
 ---
 
-Jobtex-Finder is a **self-hosted, persistent multi-agent recruitment automation platform** designed for serious job seekers and technical candidates targeting roles across Europe, DACH, remote-first hubs, and global career boards. Rather than a single-prompt chat wrapper, Jobtex-Finder runs a genuine PostgreSQL-backed closed-loop engine—coordinating a **Main Brain**, **Goal Agent**, **Planner**, **N concurrent Worker goroutines**, **Playwright Chromium browser microservice**, and an **independent Verification Auditor** that requires concrete proof before marking any application submitted.
+Jobtex-Finder is a **self-hosted, multi-tenant autonomous multi-agent recruitment automation platform** designed for job seekers across **all professions, industries, and countries worldwide** (Canada, Germany, UK, Netherlands, Italy, Luxembourg, Denmark, Greece, Jordan, Türkiye, Europe, North America, MENA, and global remote hubs). Rather than a single-prompt chat wrapper, Jobtex-Finder runs a genuine PostgreSQL-backed closed-loop engine—coordinating a **Main Brain**, **Goal Agent**, **Planner**, **N concurrent Worker goroutines**, an isolated **4-slot Playwright Chromium browser microservice**, **Gmail TLS IMAP Auto-OTP & Follow-Up Completion**, and an **independent Verification Auditor** that requires concrete proof before marking any application submitted.
 
-- **Verifiable receipts, not chat logs** — Every prepared package includes downloadable ATS-friendly PDF & DOCX tailored CVs and localized EN/DE cover letters; every submission is audited for employer confirmation text, reference numbers (e.g. `APP-2026-...`), and browser screenshots, or explicitly flagged `submission_uncertain`.
-- **Dual-Graph Memory across candidates & campaigns** — A durable **Candidate & Opportunity Graph** links verified skills, employers, vacancies, and portals, while per-task **Exploration Graphs** record observations, facts, errors, and cross-graph anchors across restarts.
-- **CV + first-class LinkedIn intelligence (never silent overwrites)** — Upload PDF/DOCX/DOC/TXT CVs and official LinkedIn PDF/JSON exports side by side; conflicts surface in an interactive reconciliation queue with field-level provenance tracking.
-- **Multi-provider AI router & local Ollama privacy** — Route Ollama (local), Anthropic Claude, OpenAI, DeepSeek, Google Gemini, or OpenAI-compatible relays per agent role with automatic failover, round-robin rotation, wire-level call records, and explicit private-CV cloud consent enforcement.
-- **Operator control without slowing down** — Pause, resume, retry, cancel, or **mid-flight steer** individual worker intents; ask read-only **`/btw` side questions** without halting workers; dial outbound portal politeness (`off | quiet | balanced | aggressive`) live; and export verified Markdown, CSV, or JSON reports.
+- **True Multi-Tenant User Isolation + Public Registration with 6-Digit Email OTP** — Each account owns strictly isolated tasks, dashboard KPIs, applications, approvals, vacancies, notifications, chat conversations, SSE live activity streams, and candidate profiles. When an admin enables **Allow Registration** in Settings, new users verify their email with a 6-digit TLS SMTP OTP code and step through an interactive **5-step `shadcn/ui` Onboarding Wizard**.
+- **Connected Gmail Auto-OTP & Post-Application Follow-Up Completion** — Connect a Gmail App Password (AES-256-GCM encrypted) so Greenhouse/ATS verification security codes are automatically matched strictly to the target employer over TLS IMAP (`BODY.PEEK`, zero cross-employer theft) and submitted into the kept-alive browser session, while a background watcher automatically opens and completes employer follow-up continuation links using the exact position's tailored CV & Cover Letter.
+- **Hands-Free `Auto-Approve & Consent All` or Manual Review Mode** — Switch seamlessly between human-in-the-loop review and hands-free auto-consent mode (with zero pending approval clutter, ironclad zero-payment checkout guardrails, and clean CAPTCHA logging without ever bypassing anti-bot gates).
+- **Grounded Per-Vacancy CV, Work Experience & Cover Letter Tailoring** — Dynamically tailors the headline/tag, professional summary, verified skill order, **work-experience role framing & vacancy-aligned task bullets**, and EN/DE cover letters per job while keeping Education, LinkedIn, Email, Phone, Country, Company Names, and Employment Dates 100% immutable and factual—always uploaded with professional dynamic filenames (`CV_<FirstName>_<LastName>.pdf` & `Cover_Letter_<FirstName>_<LastName>.pdf`).
+- **650+ Default-Seeded Global Portals & Live Direct ATS Feeds** — Ships out of the box with **651+ curated portals** seeded automatically into PostgreSQL on every fresh startup (including Canada, Italy, Luxembourg, Jordan, Germany, UK, Netherlands, Denmark, Greece, Türkiye, Europe, and Global remote boards) plus live direct ATS adapters (`ca_direct`, `it_direct`, `lu_direct`, `jo_direct`, `de_direct`, `nl_direct`, `dk_direct`, `gr_direct`, `tr_direct`, `uk_ashby`, `uk_greenhouse`, `ashby`, `greenhouse`, `lever`, `workable`, `arbeitnow`, `remotive`, `remoteok`, `smartrecruiters`).
+- **Persistent Execution Checkpointing & Auto-Resume Watchdog** — Records durable checkpoints (`execution_checkpoints`) across tasks, workers, and applications; if the system restarts, network drops, or an LLM disconnects, the Resilience Watchdog automatically resumes from the exact saved checkpoint until the goal is achieved.
+- **Verifiable Receipts, Bulk Actions & Task-Scoped ARTEX Graph Explorer** — Applications transition to `submitted` (immutable in PostgreSQL) **only** with concrete employer confirmation proof; manage applications with multi-select bulk **Retry / Withdraw / Delete**; and inspect per-task ARTEX Exploration Graphs + universal profession-agnostic self-learning `SKILL.md` playbooks (`universal-job-application-learner`, `universal-form-learner`, `greenhouse-otp-coordinator`, `gmail-application-followup`).
 
 ---
 
@@ -89,32 +91,32 @@ Jobtex-Finder lets you mix local open-weights models and frontier cloud APIs acr
 
 All screenshots below were captured directly from a running full-stack Jobtex-Finder deployment (real PostgreSQL 16 + Go Orchestration Engine + Playwright Chromium Microservice + Next.js 15 `shadcn/ui` AI SDK Dashboard) executing a live autonomous campaign.
 
-| Overview Dashboard (12 KPIs, Recharts & Live Traces) | AI Agents Studio (`@shadcn/helpers/ai-sdk` + Approvals) |
+| Overview Dashboard (Multi-Tenant KPIs, Recharts & Live Traces) | Applications (Multi-Select Bulk Retry/Delete & Verified Receipts) |
 | --- | --- |
-| ![Overview Dashboard](screenshots/overview.png) | ![AI Agents Studio](screenshots/agents-studio.png) |
-| **Autonomous Tasks (Templates, Intent Steering & `/btw`)** | **Applications, Approval Gates & Verified Receipts** |
-| ![Tasks & Steering](screenshots/tasks.png) | ![Applications & Evidence](screenshots/applications.png) |
+| ![Overview Dashboard](screenshots/overview.png) | ![Applications & Bulk Actions](screenshots/applications.png) |
+| **Task-Scoped ARTEX Exploration Graph Explorer** | **Settings (Gmail Auto-OTP, Follow-Ups, Auto-Approve All & Registration)** |
+| ![Task Graph Explorer](screenshots/graph-explorer.png) | ![Settings & Gmail Auto-OTP](screenshots/settings.png) |
 
 <details>
-<summary><strong>View 12 More Live Light-Mode Screenshots (Chat, Candidate & LinkedIn, Dual-Graph Explorer, Jobs, Portals, Providers, Skills, Tools, Guardrails, Executions, Live Activity, Settings)</strong></summary>
+<summary><strong>View 13 More Live Screenshots (2-Step Registration OTP, Tasks & Checkpoints, 651+ Global Portals, Universal Self-Learning Skills, Candidate & LinkedIn, Jobs, AI Agents Studio, Chat, Providers, LLM Records, Tools, Guardrails, Executions, Live Activity)</strong></summary>
 
 <br />
 
-| Multi-Agent Chat (Built-In, Custom & Auto-Spawned) | Candidate Profile, CV & LinkedIn Reconciliation |
+| Public Self-Registration with 6-Digit Email OTP | Autonomous Tasks (Templates, Checkpoints & `/btw`) |
 | --- | --- |
-| ![Multi-Agent Chat](screenshots/chat.png) | ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) |
-| **Dual-Graph Memory Explorer (React Flow Light Mode)** | **Job Opportunities & Weighted Match Breakdown** |
-| ![Dual-Graph Explorer](screenshots/graph-explorer.png) | ![Job Opportunities](screenshots/jobs.png) |
-| **266-Portal Global Directory & Capability Tiers** | **Multi-LLM Provider Router & Role Routing** |
-| ![Global Portal Directory](screenshots/portals.png) | ![Multi-LLM Providers](screenshots/providers.png) |
-| **Token Usage, Cache-Hit Rate & LLM Wire Records** | **12-Skill Library, Editor & Runtime Metering** |
-| ![Token Usage & LLM Records](screenshots/llm-records.png) | ![Skills Library](screenshots/skills-mcp.png) |
+| ![Registration Email OTP](screenshots/register-otp.png) | ![Tasks & Steering](screenshots/tasks.png) |
+| **651+ Default-Seeded Global Portals (CA, IT, LU, JO, DE, UK, NL, DK, GR, TR)** | **Universal Self-Learning Skills (`universal-form-learner`, `gmail-followup`)** |
+| ![Global Portal Directory](screenshots/portals.png) | ![Skills Library](screenshots/skills-mcp.png) |
+| **Candidate Profile, CV & Work Experience Tailoring** | **AI Agents Studio (`@shadcn/helpers/ai-sdk`)** |
+| ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) | ![AI Agents Studio](screenshots/agents-studio.png) |
+| **Multi-Agent Chat (Per-User Isolated)** | **Job Opportunities & 8-Factor Weighted Match Breakdown** |
+| ![Multi-Agent Chat](screenshots/chat.png) | ![Job Opportunities](screenshots/jobs.png) |
+| **Multi-LLM Provider Router & Role Routing** | **Token Usage, Cache-Hit Rate & LLM Wire Records** |
+| ![Multi-LLM Providers](screenshots/providers.png) | ![Token Usage & LLM Records](screenshots/llm-records.png) |
 | **Tools Governance & Live Invocation Counts** | **Guardrails & Interception Policy Rules** |
 | ![Tools Governance](screenshots/tools.png) | ![Guardrails Rules](screenshots/guardrails.png) |
 | **Unified Tool Execution Ledger** | **Live SSE Activity Stream & Shared Traces** |
 | ![Tool Execution Ledger](screenshots/executions.png) | ![Live Activity Stream](screenshots/live-activity.png) |
-| **Settings, Egress Governor & Live Logs** | |
-| ![Settings & Egress Governor](screenshots/settings.png) | |
 
 </details>
 
@@ -210,10 +212,16 @@ sequenceDiagram
 - **First-Class LinkedIn Ingestion**: Validates LinkedIn URLs, imports official LinkedIn PDF exports and LinkedIn Data Archive JSON (supporting **LinkedIn-only** candidates with no uploaded CV), and reconciles differences against uploaded CVs with explicit user approval.
 - **Truthful Document Generation**: Generates ATS-friendly downloadable **PDF** and editable **OOXML DOCX** Master CVs, vacancy-tailored CVs, and localized **English / German (*Anschreiben*)** cover letters strictly grounded in approved candidate facts.
 
-### 266-Portal Ecosystem & Custom Website Discovery
-- **266 Curated Portals**: Worldwide, European, DACH, remote-first, cybersecurity, startup, government, and academic boards with honest capability tiers (`live_api`, `browser_assisted`, `manual_assisted`).
-- **Live Built-In Adapters**: Arbeitnow, Remotive, Remote OK, Greenhouse, Lever, SmartRecruiters, Mode A arbitrary custom URL discovery (Playwright + Schema.org `JobPosting` JSON-LD), and an isolated local Mock Employer lab for deterministic E2E testing.
-- **8-Factor Weighted Matching**: Configurable scoring (Tech 25%, Experience 20%, Responsibilities 15%, Education 10%, Certifications 10%, Languages 10%, Location 5%, Seniority 5%) distinguishing mandatory vs. preferred requirements plus salary & visa sponsorship intelligence.
+### 651+ Default-Seeded Portal Ecosystem & Live Country Direct ATS Feeds
+- **651+ Curated Portals Seeded Automatically on Fresh Install**: Worldwide, North America (**Canada — 23 portals**), Europe (**Germany — 57**, **UK — 80**, **Netherlands — 36**, **Greece — 33**, **Denmark — 27**, **Italy — 17**, **Luxembourg — 12**), **Türkiye — 72**, and MENA (**Jordan — 12**) seeded directly from `registry_seed.go` into PostgreSQL on startup so every new deployment gets the identical complete global directory.
+- **Live Direct ATS & Open-Menu Playwright Automation**: Built-in live adapters (`ca_direct`, `it_direct`, `lu_direct`, `jo_direct`, `de_direct`, `nl_direct`, `dk_direct`, `gr_direct`, `tr_direct`, `uk_ashby`, `uk_greenhouse`, `arbeitnow`, `remotive`, `remoteok`, `greenhouse`, `lever`, `workable`, `ashby`, `smartrecruiters`) paired with Open-Menu-First React-Select dropdown handling, custom-domain Tellent Recruitee `/c/new` detection, Cookiebot dismissal, a 4-slot concurrency gate, and immutable `submitted` receipts.
+- **8-Factor Weighted Matching (All Professions)**: Configurable scoring (Tech/Skills 25%, Experience 20%, Responsibilities 15%, Education 10%, Certifications 10%, Languages 10%, Location 5%, Seniority 5%) that adapts dynamically to any profession or industry.
+
+### Multi-Tenant Isolation, Email OTP Registration & Resilient Checkpointing
+- **Strict Per-User Isolation**: Every registered account gets its own private candidate profile, dashboard KPIs, tasks, applications, approvals, notifications, chat threads, SSE live activity stream, and task-scoped Exploration Graph.
+- **Public Self-Registration with 6-Digit Email OTP + `shadcn/ui` Onboarding**: Admin toggle (`Allow Registration`, default OFF) gates `/register`, which sends a 6-digit SHA-256-hashed 10-minute OTP via TLS SMTP before activating the account and launching the 5-step onboarding wizard.
+- **Gmail Auto-OTP & Post-Application Follow-Up Skill**: Strict employer-matched TLS IMAP OTP polling (`excludeCodes` skipping, zero cross-employer theft, zero pending approvals under `auto_consent_all`) plus a 3-minute background watcher that opens employer continuation emails and completes remaining forms using that position's tailored CV & Cover Letter.
+- **Persistent Execution Checkpoints & Auto-Resume Watchdog**: Stores durable `execution_checkpoints` in PostgreSQL; automatically detects transient network, browser, or LLM outages and resumes interrupted steps from their exact saved checkpoint every 30s until the goal is achieved.
 
 ### Platform, `skills.sh` Sandbox & MCP
 - **`shadcn/ui` AI SDK Studio**: Built with `@shadcn/helpers/ai-sdk`, `@ai-sdk/react`, and official shadcn AI Elements (`Message`, `MessageScroller`, `Trace`, `Card`, `Tabs`, `Badge`) supporting streaming reasoning traces and interactive tool approvals.

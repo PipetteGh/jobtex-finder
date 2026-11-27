@@ -68,7 +68,7 @@ export default function GraphExplorerPage() {
   const [tasks, setTasks] = useState<any[]>([]);
   const [taskId, setTaskId] = useState("");
   const [selectedNode, setSelectedNode] = useState<any>(null);
-  const [graphFilter, setGraphFilter] = useState<"all" | "candidate" | "exploration">("all");
+  const [graphFilter, setGraphFilter] = useState<"exploration" | "all" | "candidate">("exploration");
   const [isDark, setIsDark] = useState(false);
 
   useEffect(() => {
@@ -82,13 +82,16 @@ export default function GraphExplorerPage() {
   const load = async (tid?: string) => {
     const q = tid ? `?task_id=${tid}` : "";
     const [g, ov, ts] = await Promise.all([
-      apiFetch(`/api/memory/graph${q}`).catch(() => null),
-      apiFetch("/api/memory/overview").catch(() => null),
+      apiFetch<any>(`/api/memory/graph${q}`).catch(() => null),
+      apiFetch<any>(`/api/memory/overview${q}`).catch(() => null),
       apiFetch<{ tasks: any[] }>("/api/tasks").catch(() => ({ tasks: [] })),
     ]);
     setGraph(g);
     setOverview(ov);
     setTasks(ts.tasks || []);
+    if (!tid && g?.task_id) {
+      setTaskId(g.task_id);
+    }
   };
 
   useEffect(() => {
@@ -197,32 +200,35 @@ export default function GraphExplorerPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-semibold tracking-tight flex items-center gap-2">
-            <Network className="w-5 h-5" /> Dual-Graph Memory Explorer
+            <Network className="w-5 h-5" /> Task Exploration Graph Explorer (ARTEX)
           </h1>
           <p className="text-sm text-muted-foreground">
-            Teal = Candidate &amp; Opportunity Graph · Indigo = Task Exploration Graph · Purple = Adaptive Strategy Pivots · Amber dashed = Cross-Graph Anchors.
+            Scoped to the selected task: Indigo = Exploration Graph (Goal → Observations → Facts → Applications → Evidence) · Purple = Adaptive Strategy Pivots · Teal = Task-Anchored Candidate Entities.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-lg border border-border bg-muted/50 p-0.5 text-xs">
-            {(["all", "candidate", "exploration"] as const).map((f) => (
+            {(["exploration", "all", "candidate"] as const).map((f) => (
               <button
                 key={f}
                 type="button"
                 onClick={() => setGraphFilter(f)}
-                className={`px-2.5 py-1 rounded-md capitalize transition ${
+                className={`px-2.5 py-1 rounded-md transition ${
                   graphFilter === f ? "bg-background font-medium shadow-xs" : "text-muted-foreground hover:text-foreground"
                 }`}
               >
-                {f === "all" ? "Both Graphs" : f === "candidate" ? "Candidate" : "Exploration"}
+                {f === "exploration" ? "Task Exploration" : f === "all" ? "Task + Anchors" : "Anchored Entities"}
               </button>
             ))}
           </div>
           <select className="input-field !w-64 text-xs" value={taskId} onChange={(e) => setTaskId(e.target.value)}>
-            <option value="">Latest Task Exploration Graph</option>
-            {tasks.map((t) => (
-              <option key={t.id} value={t.id}>{t.name} ({t.status})</option>
-            ))}
+            {tasks.length === 0 ? (
+              <option value="">No tasks created yet</option>
+            ) : (
+              tasks.map((t) => (
+                <option key={t.id} value={t.id}>{t.name} ({t.status})</option>
+              ))
+            )}
           </select>
           <Button variant="outline" size="sm" onClick={() => load(taskId)}>
             <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Refresh

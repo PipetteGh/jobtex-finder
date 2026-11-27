@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React, { useEffect, useState } from "react";
-import { ArrowLeft, Lock, UserPlus } from "lucide-react";
+import { ArrowLeft, KeyRound, Lock, MailCheck, RefreshCw, UserPlus } from "lucide-react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -20,10 +20,13 @@ import { apiFetch, setStoredToken } from "@/lib/api";
 export default function RegisterPage() {
   const router = useRouter();
   const [allowRegistration, setAllowRegistration] = useState<boolean | null>(null);
+  const [step, setStep] = useState<"details" | "otp">("details");
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [infoMessage, setInfoMessage] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -39,9 +42,10 @@ export default function RegisterPage() {
       .catch(() => setAllowRegistration(false));
   }, [router]);
 
-  const submit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const sendOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     setError("");
+    setInfoMessage("");
     if (password.length < 8) {
       setError("Password must be at least 8 characters long.");
       return;
@@ -52,7 +56,7 @@ export default function RegisterPage() {
     }
     setLoading(true);
     try {
-      const res = await apiFetch<{ token: string }>("/api/auth/register", {
+      const res = await apiFetch<{ message: string }>("/api/auth/register/send-otp", {
         method: "POST",
         body: JSON.stringify({
           full_name: fullName.trim(),
@@ -60,10 +64,38 @@ export default function RegisterPage() {
           password,
         }),
       });
+      setInfoMessage(res.message || `We sent a 6-digit verification code to ${email.trim()}.`);
+      setStep("otp");
+    } catch (err: any) {
+      setError(err.message || "Could not send verification code");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const verifyAndRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    const cleanedOtp = otpCode.replace(/\s+/g, "").trim();
+    if (cleanedOtp.length !== 6) {
+      setError("Please enter the 6-digit verification code sent to your email.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await apiFetch<{ token: string }>("/api/auth/register/verify-otp", {
+        method: "POST",
+        body: JSON.stringify({
+          full_name: fullName.trim(),
+          email: email.trim(),
+          password,
+          otp_code: cleanedOtp,
+        }),
+      });
       setStoredToken(res.token);
       router.replace("/?onboarding=1");
     } catch (err: any) {
-      setError(err.message || "Registration failed");
+      setError(err.message || "Verification failed");
     } finally {
       setLoading(false);
     }
@@ -77,10 +109,20 @@ export default function RegisterPage() {
             JF
           </div>
           <CardTitle className="text-xl flex items-center gap-2">
-            <UserPlus className="w-5 h-5 text-teal-500" /> Create Your Jobtex-Finder Account
+            {step === "details" ? (
+              <>
+                <UserPlus className="w-5 h-5 text-teal-500" /> Create Your Jobtex-Finder Account
+              </>
+            ) : (
+              <>
+                <MailCheck className="w-5 h-5 text-teal-500" /> Verify Your Email Address
+              </>
+            )}
           </CardTitle>
           <CardDescription>
-            Each registered account gets its own isolated candidate profile, dynamic CV/cover letter naming, and autonomous job search workspace.
+            {step === "details"
+              ? "Each registered account gets its own isolated candidate profile, private dashboard & tasks, and email OTP verification."
+              : `Enter the 6-digit OTP code sent to ${email} to activate your private workspace.`}
           </CardDescription>
         </CardHeader>
 
@@ -101,54 +143,108 @@ export default function RegisterPage() {
             <>
               {error && (
                 <Alert variant="destructive">
-                  <AlertTitle>Unable to register</AlertTitle>
+                  <AlertTitle>Unable to continue</AlertTitle>
                   <AlertDescription>{error}</AlertDescription>
                 </Alert>
               )}
-              <form onSubmit={submit} className="space-y-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Full Name</label>
-                  <Input
-                    value={fullName}
-                    onChange={(e) => setFullName(e.target.value)}
-                    placeholder="e.g. Alex Morgan"
-                    required
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Email Address</label>
-                  <Input
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    required
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Password (min 8 characters)</label>
-                  <Input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    minLength={8}
-                    required
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-medium">Confirm Password</label>
-                  <Input
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    minLength={8}
-                    required
-                  />
-                </div>
-                <Button type="submit" disabled={loading} className="w-full bg-teal-600 hover:bg-teal-700 text-white">
-                  {loading ? "Creating account…" : "Create Account & Start Onboarding"}
-                </Button>
-              </form>
+              {infoMessage && (
+                <Alert>
+                  <MailCheck className="w-4 h-4 text-teal-500" />
+                  <AlertTitle>Verification Code Sent</AlertTitle>
+                  <AlertDescription>{infoMessage}</AlertDescription>
+                </Alert>
+              )}
+
+              {step === "details" ? (
+                <form onSubmit={sendOtp} className="space-y-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Full Name</label>
+                    <Input
+                      value={fullName}
+                      onChange={(e) => setFullName(e.target.value)}
+                      placeholder="e.g. Alex Morgan"
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Email Address</label>
+                    <Input
+                      type="email"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      placeholder="you@example.com"
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Password (min 8 characters)</label>
+                    <Input
+                      type="password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      minLength={8}
+                      required
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium">Confirm Password</label>
+                    <Input
+                      type="password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      minLength={8}
+                      required
+                    />
+                  </div>
+                  <Button type="submit" disabled={loading} className="w-full bg-teal-600 hover:bg-teal-700 text-white">
+                    {loading ? "Sending 6-digit OTP code…" : "Send Verification OTP Code"}
+                  </Button>
+                </form>
+              ) : (
+                <form onSubmit={verifyAndRegister} className="space-y-3">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium flex items-center gap-1.5">
+                      <KeyRound className="w-3.5 h-3.5 text-teal-500" /> 6-Digit Email OTP Code
+                    </label>
+                    <Input
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/[^\d]/g, "").slice(0, 6))}
+                      placeholder="123456"
+                      inputMode="numeric"
+                      maxLength={6}
+                      className="text-center font-mono text-lg tracking-[0.4em]"
+                      required
+                    />
+                  </div>
+                  <Button type="submit" disabled={loading} className="w-full bg-teal-600 hover:bg-teal-700 text-white">
+                    {loading ? "Verifying & Creating Account…" : "Verify Code & Start Onboarding"}
+                  </Button>
+                  <div className="flex items-center justify-between pt-1">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={loading}
+                      onClick={() => {
+                        setStep("details");
+                        setOtpCode("");
+                        setError("");
+                      }}
+                    >
+                      Edit Email
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={loading}
+                      onClick={() => sendOtp()}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 mr-1.5" /> Resend Code
+                    </Button>
+                  </div>
+                </form>
+              )}
             </>
           )}
         </CardContent>

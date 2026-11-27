@@ -300,6 +300,8 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) error {
 	}
 	// Start lightweight background Gmail Follow-Up Continuation Link watcher (runs every 3 min when Gmail is connected!)
 	go e.runGmailFollowUpWatcher()
+	// Start persistent Execution Checkpoint & Auto-Resume Watchdog (recovers from network/LLM/browser outages every 30s!)
+	go e.runResilienceWatchdog()
 	return nil
 }
 
@@ -993,6 +995,12 @@ func (e *Engine) runWorkerLoop(ctx context.Context, r *taskRunner, workerID stri
 
 		if execErr != nil {
 			nextRetry := ci.RetryCount + 1
+			if IsTransientOutageError(execErr) {
+				retryAt := time.Now().Add(45 * time.Second)
+				e.SaveCheckpoint(context.Background(), r.taskID, "intent", ci.ID, ci.IntentType, "paused_transient", execErr.Error(), &retryAt, map[string]any{
+					"title": ci.Title, "worker_id": workerID, "retry": nextRetry,
+				})
+			}
 			if nextRetry >= ci.MaxRetries {
 				_, _ = e.store.Pool.Exec(context.Background(), `
 					UPDATE task_intents SET status='dead_letter', retry_count=$2, error_message=$3, updated_at=NOW() WHERE id=$1
@@ -1011,6 +1019,9 @@ func (e *Engine) runWorkerLoop(ctx context.Context, r *taskRunner, workerID stri
 				Data:    map[string]any{"intent_id": ci.ID},
 			})
 		} else {
+			e.SaveCheckpoint(context.Background(), r.taskID, "intent", ci.ID, ci.IntentType, "completed", "", nil, map[string]any{
+				"title": ci.Title, "worker_id": workerID,
+			})
 			finalStatus := "completed"
 			if waiting, _ := result["waiting_approval"].(bool); waiting {
 				finalStatus = "waiting_approval"

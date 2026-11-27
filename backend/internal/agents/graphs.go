@@ -115,7 +115,7 @@ func (g *GraphService) SearchWorkerTraces(ctx context.Context, taskID, query str
 	return out, rows.Err()
 }
 
-// GetDualGraph returns both graphs plus persistent cross-graph anchors for the React Flow visual explorer.
+// GetDualGraph returns the ARTEX task-scoped Exploration Graph plus ONLY the Candidate Graph entities anchored to that specific task.
 func (g *GraphService) GetDualGraph(ctx context.Context, candidateID, taskID string) (map[string]any, error) {
 	candNodes := []map[string]any{}
 	candEdges := []map[string]any{}
@@ -123,32 +123,21 @@ func (g *GraphService) GetDualGraph(ctx context.Context, candidateID, taskID str
 	expEdges := []map[string]any{}
 	anchors := []map[string]any{}
 
-	if candidateID != "" {
-		if rows, err := g.store.Pool.Query(ctx, `SELECT id, node_type, entity_ref_id, label, properties FROM candidate_graph_nodes WHERE candidate_id=$1 ORDER BY node_type, label LIMIT 250`, candidateID); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var id, nt, ref, lbl string
-				var props map[string]any
-				if rows.Scan(&id, &nt, &ref, &lbl, &props) == nil {
-					candNodes = append(candNodes, map[string]any{"id": id, "graph": "candidate", "node_type": nt, "entity_ref_id": ref, "label": lbl, "properties": props})
-				}
-			}
-		}
-		if rows, err := g.store.Pool.Query(ctx, `SELECT id, source_node_id, target_node_id, relation FROM candidate_graph_edges WHERE candidate_id=$1 LIMIT 400`, candidateID); err == nil {
-			defer rows.Close()
-			for rows.Next() {
-				var id, s, t, r string
-				if rows.Scan(&id, &s, &t, &r) == nil {
-					candEdges = append(candEdges, map[string]any{"id": id, "source": s, "target": t, "label": r})
-				}
-			}
+	// Resolve taskID strictly within the current candidate's own tasks (multi-tenant isolation!)
+	if taskID == "" && candidateID != "" {
+		_ = g.store.Pool.QueryRow(ctx, `SELECT id FROM tasks WHERE candidate_id=$1 ORDER BY updated_at DESC LIMIT 1`, candidateID).Scan(&taskID)
+	} else if taskID != "" && candidateID != "" {
+		var owned bool
+		_ = g.store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND candidate_id=$2)`, taskID, candidateID).Scan(&owned)
+		if !owned {
+			taskID = ""
 		}
 	}
 
-	if taskID == "" {
-		_ = g.store.Pool.QueryRow(ctx, `SELECT id FROM tasks ORDER BY updated_at DESC LIMIT 1`).Scan(&taskID)
-	}
+	var taskTitle, taskStatus string
 	if taskID != "" {
+		_ = g.store.Pool.QueryRow(ctx, `SELECT name, status FROM tasks WHERE id=$1`, taskID).Scan(&taskTitle, &taskStatus)
+
 		if rows, err := g.store.Pool.Query(ctx, `SELECT id, node_type, entity_ref_id, label, status, worker_id, properties FROM exploration_nodes WHERE task_id=$1 ORDER BY created_at ASC LIMIT 250`, taskID); err == nil {
 			defer rows.Close()
 			for rows.Next() {
@@ -164,7 +153,7 @@ func (g *GraphService) GetDualGraph(ctx context.Context, candidateID, taskID str
 			for rows.Next() {
 				var id, s, t, r string
 				if rows.Scan(&id, &s, &t, &r) == nil {
-					expEdges = append(expEdges, map[string]any{"id": id, "source": s, "target": t, "label": r})
+					expEdges = append(expEdges, map[string]any{"id": id, "source": s, "target": t, "relation": r, "label": r})
 				}
 			}
 		}
@@ -173,7 +162,46 @@ func (g *GraphService) GetDualGraph(ctx context.Context, candidateID, taskID str
 			for rows.Next() {
 				var id, eID, cID, at string
 				if rows.Scan(&id, &eID, &cID, &at) == nil {
-					anchors = append(anchors, map[string]any{"id": id, "source": eID, "target": cID, "label": at})
+					anchors = append(anchors, map[string]any{
+						"id": id, "source": eID, "target": cID,
+						"exploration_node_id": eID, "candidate_node_id": cID,
+						"anchor_type": at, "label": at,
+					})
+				}
+			}
+		}
+		// Include ONLY candidate graph nodes anchored to THIS specific task (never dump global unrelated applications!)
+		if candidateID != "" {
+			if rows, err := g.store.Pool.Query(ctx, `
+				SELECT id, node_type, entity_ref_id, label, properties
+				FROM candidate_graph_nodes
+				WHERE candidate_id=$1
+				  AND (id IN (SELECT candidate_node_id FROM exploration_anchors WHERE task_id=$2) OR node_type='Candidate')
+				ORDER BY node_type, label LIMIT 120
+			`, candidateID, taskID); err == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var id, nt, ref, lbl string
+					var props map[string]any
+					if rows.Scan(&id, &nt, &ref, &lbl, &props) == nil {
+						candNodes = append(candNodes, map[string]any{"id": id, "graph": "candidate", "node_type": nt, "entity_ref_id": ref, "label": lbl, "properties": props})
+					}
+				}
+			}
+			if rows, err := g.store.Pool.Query(ctx, `
+				SELECT id, source_node_id, target_node_id, relation
+				FROM candidate_graph_edges
+				WHERE candidate_id=$1
+				  AND source_node_id IN (SELECT candidate_node_id FROM exploration_anchors WHERE task_id=$2 UNION SELECT id FROM candidate_graph_nodes WHERE candidate_id=$1 AND node_type='Candidate')
+				  AND target_node_id IN (SELECT candidate_node_id FROM exploration_anchors WHERE task_id=$2 UNION SELECT id FROM candidate_graph_nodes WHERE candidate_id=$1 AND node_type='Candidate')
+				LIMIT 250
+			`, candidateID, taskID); err == nil {
+				defer rows.Close()
+				for rows.Next() {
+					var id, s, t, r string
+					if rows.Scan(&id, &s, &t, &r) == nil {
+						candEdges = append(candEdges, map[string]any{"id": id, "source": s, "target": t, "relation": r, "label": r})
+					}
 				}
 			}
 		}
@@ -181,6 +209,8 @@ func (g *GraphService) GetDualGraph(ctx context.Context, candidateID, taskID str
 
 	return map[string]any{
 		"task_id":           taskID,
+		"task_name":         taskTitle,
+		"task_status":       taskStatus,
 		"candidate_id":      candidateID,
 		"candidate_nodes":   candNodes,
 		"candidate_edges":   candEdges,
@@ -190,23 +220,32 @@ func (g *GraphService) GetDualGraph(ctx context.Context, candidateID, taskID str
 	}, nil
 }
 
-// GetMemoryOverview returns summary counts for both graphs and long-term agent memory.
-func (g *GraphService) GetMemoryOverview(ctx context.Context, candidateID string) map[string]any {
+// GetMemoryOverview returns task-scoped summary counts strictly isolated to the current user's candidate & selected task.
+func (g *GraphService) GetMemoryOverview(ctx context.Context, candidateID, taskID string) map[string]any {
+	if taskID == "" && candidateID != "" {
+		_ = g.store.Pool.QueryRow(ctx, `SELECT id FROM tasks WHERE candidate_id=$1 ORDER BY updated_at DESC LIMIT 1`, candidateID).Scan(&taskID)
+	}
 	var cNodes, cEdges, eNodes, eEdges, anchorCnt, memCnt, traceCnt int
-	_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM candidate_graph_nodes WHERE ($1='' OR candidate_id::text=$1)`, candidateID).Scan(&cNodes)
-	_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM candidate_graph_edges WHERE ($1='' OR candidate_id::text=$1)`, candidateID).Scan(&cEdges)
-	_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM exploration_nodes`).Scan(&eNodes)
-	_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM exploration_edges`).Scan(&eEdges)
-	_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM exploration_anchors`).Scan(&anchorCnt)
-	_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_memory`).Scan(&memCnt)
-	_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM worker_traces`).Scan(&traceCnt)
+	if taskID != "" {
+		_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM candidate_graph_nodes WHERE candidate_id::text=$1 AND (id IN (SELECT candidate_node_id FROM exploration_anchors WHERE task_id=$2) OR node_type='Candidate')`, candidateID, taskID).Scan(&cNodes)
+		_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM exploration_nodes WHERE task_id=$1`, taskID).Scan(&eNodes)
+		_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM exploration_edges WHERE task_id=$1`, taskID).Scan(&eEdges)
+		_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM exploration_anchors WHERE task_id=$1`, taskID).Scan(&anchorCnt)
+		_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM worker_traces WHERE task_id=$1`, taskID).Scan(&traceCnt)
+	}
+	if candidateID != "" {
+		_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM candidate_graph_edges WHERE candidate_id::text=$1`, candidateID).Scan(&cEdges)
+		_ = g.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_memory WHERE scope_id=$1 OR scope_id=$2`, candidateID, taskID).Scan(&memCnt)
+	}
 	return map[string]any{
-		"candidate_nodes":   cNodes,
-		"candidate_edges":   cEdges,
-		"exploration_nodes": eNodes,
-		"exploration_edges": eEdges,
-		"anchors":           anchorCnt,
-		"memories":          memCnt,
-		"worker_traces":     traceCnt,
+		"task_id":            taskID,
+		"candidate_nodes":    cNodes,
+		"candidate_edges":    cEdges,
+		"exploration_nodes":  eNodes,
+		"exploration_edges":  eEdges,
+		"anchors":            anchorCnt,
+		"long_term_memories": memCnt,
+		"memories":           memCnt,
+		"worker_traces":      traceCnt,
 	}
 }

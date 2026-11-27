@@ -167,20 +167,27 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 		"Cybersecurity Engineer", "IT Security Engineer", "Security Architect",
 		"Cloud Security Engineer", "Cloud Engineer", "DevOps Engineer", "DevSecOps Engineer", "SOC Analyst",
 		"Network Security Engineer", "Network Engineer", "Application Security Engineer",
-		"Software Engineer", "Backend Engineer", "Site Reliability Engineer", "QA Engineer", "Data Analyst", "Penetration Tester",
+		"Software Engineer", "Backend Engineer", "Frontend Engineer", "Full Stack Engineer", "Site Reliability Engineer", "QA Engineer", "Data Analyst", "Data Scientist", "Penetration Tester",
+		"Product Manager", "Project Manager", "Business Analyst", "Operations Manager", "Supply Chain", "Logistics", "Warehouse Operative",
+		"Accountant", "Financial Analyst", "Finance Manager", "Marketing Manager", "Sales Manager", "Account Executive", "Customer Success",
+		"HR Specialist", "Recruiter", "Legal Counsel", "Compliance Officer", "Civil Engineer", "Mechanical Engineer", "Electrical Engineer",
+		"UX Designer", "UI Designer", "Nurse", "Healthcare", "Consultant", "Teacher", "Administrative Assistant",
 	}
 	for _, r := range roleCatalog {
 		if strings.Contains(low, strings.ToLower(r)) {
 			g.JobCategories = append(g.JobCategories, r)
 		}
 	}
-	if len(g.JobCategories) == 0 {
+	if len(g.JobCategories) == 0 && !g.AllCategories {
 		if strings.Contains(low, "cyber") || strings.Contains(low, "security") || strings.Contains(low, "infosec") {
 			g.JobCategories = []string{"Cybersecurity Engineer", "Cloud Security Engineer", "DevSecOps Engineer", "Security Architect"}
 		} else if strings.Contains(low, "support") || strings.Contains(low, "data entry") || strings.Contains(low, "data enter") || strings.Contains(low, " it ") {
 			g.JobCategories = []string{"IT Support", "Technical Support", "Helpdesk", "Data Entry", "System Administrator", "IT Specialist", "Software Engineer"}
+		} else if strings.Contains(low, "all jobs") || strings.Contains(low, "any job") || strings.Contains(low, "general") {
+			g.AllCategories = true
 		} else {
-			g.JobCategories = []string{"Software Engineer", "IT Support", "System Administrator", "Security Engineer"}
+			// General profession-agnostic default: allow the candidate's own profile & matching engine to score roles across ALL industries!
+			g.AllCategories = true
 		}
 	}
 
@@ -189,7 +196,8 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 		"Belgium", "Luxembourg", "Poland", "Czech Republic", "Slovakia", "Slovenia", "Croatia",
 		"Sweden", "Norway", "Denmark", "Finland", "Lithuania", "Estonia", "Greece", "Cyprus",
 		"Malta", "Albania", "Spain", "Italy", "Portugal", "Turkiye", "Turkey",
-		"United States", "Canada", "Australia", "Europe",
+		"Jordan", "United Arab Emirates", "Saudi Arabia", "Qatar", "Egypt",
+		"United States", "Canada", "Australia", "New Zealand", "Singapore", "Japan", "Europe",
 	}
 	for _, c := range countryCatalog {
 		if strings.Contains(low, strings.ToLower(c)) || (c == "United Kingdom" && strings.Contains(low, " uk")) {
@@ -203,7 +211,23 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 		g.Languages = append(g.Languages, "German")
 	}
 	if len(g.PermittedPortals) == 0 && len(g.CustomURLs) == 0 {
-		g.PermittedPortals = []string{"arbeitnow", "remotive", "remoteok", "greenhouse", "lever", "smartrecruiters"}
+		defaults := []string{"arbeitnow", "remotive", "remoteok", "greenhouse", "lever", "smartrecruiters"}
+		for _, c := range g.Countries {
+			lc := strings.ToLower(c)
+			switch {
+			case strings.Contains(lc, "canada"):
+				defaults = append([]string{"ca_direct"}, defaults...)
+			case strings.Contains(lc, "italy"):
+				defaults = append([]string{"it_direct"}, defaults...)
+			case strings.Contains(lc, "luxembourg"):
+				defaults = append([]string{"lu_direct"}, defaults...)
+			case strings.Contains(lc, "jordan"):
+				defaults = append([]string{"jo_direct"}, defaults...)
+			case strings.Contains(lc, "germany"):
+				defaults = append([]string{"de_direct"}, defaults...)
+			}
+		}
+		g.PermittedPortals = defaults
 	}
 	return g
 }

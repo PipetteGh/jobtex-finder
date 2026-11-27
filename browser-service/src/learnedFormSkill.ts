@@ -286,6 +286,7 @@ export function classifyErrorFieldStrategy(label: string): string {
   if (/ai policy|privacy notice|i confirm|i acknowledge|consent|gdpr|data processing|comfortable to undertake|outbound/.test(s)) return "affirmative_policy";
   if (/u\.s\.\s*citizen|us citizen|export control|former employee|ever been employed|convictions|cautions|restrictive covenant|non-compete|gaps? of/.test(s)) return "negative_declaration";
   if (/race|ethnicity|gender|veteran|disability|how do you identify/.test(s)) return "eeo_decline";
+  if (/salutation|anrede|prefix/.test(s)) return "salutation";
   if (/location|city|residence|stadt|şehir/.test(s)) return "location_city";
   if (/phone|telephone|mobile/.test(s)) return "phone";
   return "";
@@ -322,6 +323,8 @@ export function resolveStrategyValue(strategy: string, label: string, inputType:
       return "No";
     case "eeo_decline":
       return "Decline to self-identify";
+    case "salutation":
+      return "Mx.";
     case "location_city":
       return f.city && f.country ? `${f.city}, ${f.country}` : (f.city || f.country || "");
     case "phone":

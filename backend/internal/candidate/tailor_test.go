@@ -51,4 +51,10 @@ func TestTailorCVContentForVacancyPreservesImmutableFactsAndTailorsPerRole(t *te
 	if e1[0].Employer != "Acme Corp" || e2[0].Employer != "Acme Corp" {
 		t.Fatalf("immutable employer name changed")
 	}
+	if e1[0].StartDate != "2021" || e1[0].EndDate != "Present" {
+		t.Fatalf("immutable employment dates changed")
+	}
+	if e1[0].JobTitle == e2[0].JobTitle {
+		t.Fatalf("expected work experience role framing to adapt per vacancy, both were %q", e1[0].JobTitle)
+	}
 }

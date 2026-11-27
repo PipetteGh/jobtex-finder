@@ -1226,8 +1226,9 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 				ProfessionalSummary string   `json:"professional_summary"`
 				PrioritizedSkills   []string `json:"prioritized_skills"`
 				ExperienceFraming   []struct {
-					Employer string   `json:"employer"`
-					Bullets  []string `json:"bullets"`
+					Employer      string   `json:"employer"`
+					TailoredTitle string   `json:"tailored_title"`
+					Bullets       []string `json:"bullets"`
 				} `json:"experience_framing"`
 			}
 			var expContext []string
@@ -1252,12 +1253,12 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 Tailor the candidate's CV specifically to suit the target vacancy using ONLY verified facts from the candidate's real profile.
 STRICT RULES:
 1. NEVER lie or invent employers, degrees, certifications, years of experience, or skills the candidate does not possess.
-2. Education, LinkedIn, Email, Phone, Country, Employers, and Dates remain untouched and immutable.
+2. Education, LinkedIn, Email, Phone, Country, Company/Employer Names, and Employment Dates remain 100% untouched and immutable.
 3. Craft a sharp, job-aligned "headline" (tag/title, max 95 chars) bridging the candidate's verified expertise to the target role.
 4. Rewrite "professional_summary" (3 concise, high-impact sentences) positioning the candidate's real experience directly for this vacancy.
 5. Order "prioritized_skills" using ONLY exact skill names from the candidate's verified skills list, putting the most job-relevant ones first.
-6. For "experience_framing", rephrase/prioritize up to 4 concise action-oriented bullets per real employer to highlight transferable impact relevant to the target job without fabricating duties.
-Output ONLY valid JSON: {"headline":"...","professional_summary":"...","prioritized_skills":["..."],"experience_framing":[{"employer":"...","bullets":["..."]}]}`,
+6. For "experience_framing", keep each real "employer" name EXACTLY identical, enhance "tailored_title" (a truthful role framing that aligns their actual position with the target vacancy without fabricating executive seniority), and rewrite/enhance 3-4 strong action-oriented "bullets" per employer emphasizing the real tasks and transferable achievements most relevant to the target job.
+Output ONLY valid JSON: {"headline":"...","professional_summary":"...","prioritized_skills":["..."],"experience_framing":[{"employer":"...","tailored_title":"...","bullets":["..."]}]}`,
 				Messages: []llm.ChatMessage{{
 					Role: "user",
 					Content: fmt.Sprintf("Target Language: %s\nTarget Vacancy Title: %s\nCandidate Current Headline: %s\nVerified Summary: %s\nVerified Skills: %s\nVerified Experience:\n%s\n\n%s",
@@ -1299,15 +1300,18 @@ Output ONLY valid JSON: {"headline":"...","professional_summary":"...","prioriti
 						skills = ordered
 					}
 				}
-				// Apply strictly grounded experience bullet reframing ONLY to matching real employers!
+				// Apply strictly grounded experience title framing + bullet enhancement ONLY to matching real employers (company & dates stay immutable!)
 				if len(tr.ExperienceFraming) > 0 {
 					for _, ef := range tr.ExperienceFraming {
 						empKey := strings.ToLower(strings.TrimSpace(ef.Employer))
-						if empKey == "" || len(ef.Bullets) == 0 {
+						if empKey == "" {
 							continue
 						}
 						for idx := range exps {
 							if strings.ToLower(strings.TrimSpace(exps[idx].Employer)) == empKey {
+								if tt := strings.TrimSpace(ef.TailoredTitle); len(tt) >= 4 && len(tt) <= 85 && !strings.Contains(tt, "[") {
+									exps[idx].JobTitle = tt
+								}
 								var cleanBullets []string
 								for _, b := range ef.Bullets {
 									bt := strings.TrimSpace(strings.TrimLeft(b, "•-* "))
@@ -1597,7 +1601,7 @@ func TailorCVContentForVacancy(prof *FullProfile, vacancyTitle, vacancyDesc stri
 		}
 	}
 
-	// 2. Re-order verified experience bullets so the most vacancy-relevant responsibilities & achievements lead each real role!
+	// 2. Enhance work experience position framing & vacancy-aligned task bullets while keeping Company/Employer and Dates 100% immutable!
 	vacTokens := extractSalientTerms(vacancyTitle + " " + vacancyDesc)
 	tailoredExps := make([]ExtractedExperience, len(exps))
 	var topRelevantBullet string
@@ -1606,6 +1610,30 @@ func TailorCVContentForVacancy(prof *FullProfile, vacancyTitle, vacancyDesc stri
 		copyEx := ex
 		copyEx.Responsibilities = rankBulletsByVacancy(ex.Responsibilities, vacTokens)
 		copyEx.Achievements = rankBulletsByVacancy(ex.Achievements, vacTokens)
+		// Truthfully enhance primary/recent role framing & highlight verified transferable tasks for the target vacancy (company & dates stay verbatim!)
+		if cleanTitle != "" && i < 2 {
+			origTitle := strings.TrimSpace(copyEx.JobTitle)
+			if i == 0 && origTitle != "" && !strings.Contains(strings.ToLower(origTitle), strings.ToLower(cleanTitle)) && len([]rune(origTitle)) <= 48 {
+				focusLabel := cleanTitle
+				if r := []rune(focusLabel); len(r) > 36 {
+					focusLabel = strings.TrimSpace(string(r[:36]))
+				}
+				copyEx.JobTitle = fmt.Sprintf("%s — %s Focus", origTitle, focusLabel)
+			}
+			// Inject a concise grounded task-alignment bullet if top bullet doesn't already cover the vacancy's matched skills
+			if len(topMatched) >= 2 && len(copyEx.Responsibilities) > 0 {
+				leadLow := strings.ToLower(copyEx.Responsibilities[0])
+				if !strings.Contains(leadLow, strings.ToLower(topMatched[0])) {
+					alignedBullet := fmt.Sprintf("Applied verified strengths in %s and %s within day-to-day operations directly relevant to %s objectives.",
+						topMatched[0], topMatched[1], cleanTitle)
+					if strings.EqualFold(language, "de") {
+						alignedBullet = fmt.Sprintf("Gezielter Einsatz verifizierter Kenntnisse in %s und %s im operativen Tagesgeschäft mit direktem Bezug zu %s-Aufgaben.",
+							topMatched[0], topMatched[1], cleanTitle)
+					}
+					copyEx.Responsibilities = append([]string{alignedBullet}, copyEx.Responsibilities...)
+				}
+			}
+		}
 		tailoredExps[i] = copyEx
 		for _, b := range append(append([]string{}, copyEx.Achievements...), copyEx.Responsibilities...) {
 			sc := scoreTextAgainstTerms(b, vacTokens)
