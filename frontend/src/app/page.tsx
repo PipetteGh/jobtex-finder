@@ -3,7 +3,7 @@
 import Link from "next/link";
 import React, { useEffect, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import { ArrowRight, Bot, CheckCircle2, Clock, Cpu, Download, ShieldAlert, Sparkles } from "lucide-react";
+import { ArrowRight, Bot, CheckCircle2, Clock, Cpu, Download, ShieldAlert, Sparkles, TrendingUp } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -54,12 +54,33 @@ export default function OverviewPage() {
     );
   }
   const k = data?.kpis || {};
+  const submittedCount = Number(k.applications_submitted ?? 0);
+  const unsubmittedCount = Number(
+    k.unsubmitted_applications ??
+      Math.max(0, Number(k.failed_applications ?? 0) + Math.max(0, Number(k.applications_prepared ?? 0) - submittedCount))
+  );
+  const totalAppsCount = Number(k.total_applications ?? submittedCount + unsubmittedCount);
+  const successRatePct =
+    typeof k.submission_success_rate === "number"
+      ? k.submission_success_rate
+      : totalAppsCount > 0
+      ? Math.round((submittedCount / totalAppsCount) * 1000) / 10
+      : 0;
+  const unsubmittedPct = totalAppsCount > 0 ? Math.round((100 - successRatePct) * 10) / 10 : 0;
+
   const kpiCards = [
     { label: "Jobs Discovered", value: k.total_jobs_discovered ?? 0, href: "/jobs" },
     { label: "Jobs Analysed", value: k.total_jobs_analyzed ?? 0, href: "/jobs" },
     { label: "Suitable Jobs (≥65%)", value: k.suitable_jobs ?? 0, accent: "text-teal-500", href: "/jobs" },
     { label: "Apps Prepared", value: k.applications_prepared ?? 0, href: "/applications" },
-    { label: "Apps Submitted", value: k.applications_submitted ?? 0, accent: "text-emerald-500", href: "/applications" },
+    {
+      label: "Apps Submitted",
+      value: submittedCount,
+      accent: "text-emerald-500",
+      href: "/applications",
+      hint: totalAppsCount > 0 ? `${successRatePct.toFixed(1)}% success` : undefined,
+      hintClass: "text-emerald-600 dark:text-emerald-400",
+    },
     {
       label: "Pending Approvals",
       value: k.pending_approvals ?? 0,
@@ -127,12 +148,77 @@ export default function OverviewPage() {
               </CardHeader>
               <CardContent className="flex items-end justify-between gap-2">
                 <div className={`text-2xl font-bold tracking-tight ${c.accent || ""}`}>{c.value}</div>
-                {c.hint && <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">{c.hint}</span>}
+                {c.hint && <span className={`text-[11px] font-medium ${c.hintClass || "text-amber-600 dark:text-amber-400"}`}>{c.hint}</span>}
               </CardContent>
             </Card>
           </Link>
         ))}
       </div>
+
+      {/* Submission Success Rate (Submitted vs Unsubmitted) */}
+      <Link href="/applications" className="block group">
+        <Card className="transition-all cursor-pointer group-hover:border-teal-500/60 group-hover:shadow-sm">
+          <CardHeader className="pb-2 flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-emerald-500" />
+              <div>
+                <CardTitle className="text-sm">Application Submission Success Rate</CardTitle>
+                <CardDescription className="text-xs">
+                  Verified submitted vs. unsubmitted applications across all pipelines
+                </CardDescription>
+              </div>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="text-right">
+                <div
+                  className={`text-2xl font-bold tracking-tight leading-none ${
+                    successRatePct >= 50
+                      ? "text-emerald-500"
+                      : successRatePct >= 20
+                      ? "text-teal-500"
+                      : "text-amber-500"
+                  }`}
+                >
+                  {successRatePct.toFixed(1)}%
+                </div>
+                <div className="text-[11px] text-muted-foreground mt-0.5">
+                  {submittedCount.toLocaleString()} / {totalAppsCount.toLocaleString()} submitted
+                </div>
+              </div>
+              <ArrowRight className="w-4 h-4 text-muted-foreground opacity-60 group-hover:opacity-100 transition-opacity" />
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            <div className="w-full h-3 rounded-full bg-rose-500/20 overflow-hidden flex border border-border/60">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-500"
+                style={{ width: `${Math.min(100, Math.max(0, successRatePct))}%` }}
+                title={`Submitted: ${submittedCount} (${successRatePct.toFixed(1)}%)`}
+              />
+              <div
+                className="h-full bg-rose-500/70 transition-all duration-500"
+                style={{ width: `${Math.min(100, Math.max(0, unsubmittedPct))}%` }}
+                title={`Unsubmitted: ${unsubmittedCount} (${unsubmittedPct.toFixed(1)}%)`}
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="flex items-center gap-4">
+                <span className="flex items-center gap-1.5 font-medium text-emerald-600 dark:text-emerald-400">
+                  <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block" />
+                  Submitted: {submittedCount.toLocaleString()} ({successRatePct.toFixed(1)}%)
+                </span>
+                <span className="flex items-center gap-1.5 font-medium text-rose-600 dark:text-rose-400">
+                  <span className="w-2.5 h-2.5 rounded-full bg-rose-500/75 inline-block" />
+                  Unsubmitted: {unsubmittedCount.toLocaleString()} ({unsubmittedPct.toFixed(1)}%)
+                </span>
+              </div>
+              <span className="text-muted-foreground">
+                Total Tracked: <strong className="text-foreground">{totalAppsCount.toLocaleString()}</strong>
+              </span>
+            </div>
+          </CardContent>
+        </Card>
+      </Link>
 
       {/* ARTEX-Parity Token Usage & Cache Hit Analytics */}
       <TokenUsagePanel />

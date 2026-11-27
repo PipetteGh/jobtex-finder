@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +18,7 @@ import (
 
 func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	var discovered, analyzed, suitable, prepared, submitted, pendingApprovals, failedApps, runningTasks, activeWorkers int
+	var discovered, analyzed, suitable, prepared, submitted, unsubmittedApps, pendingApprovals, failedApps, runningTasks, activeWorkers int
 	var avgMatch float64
 
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies`).Scan(&discovered)
@@ -25,11 +26,18 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM job_matches WHERE overall_score >= 65`).Scan(&suitable)
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE status IN ('ready_for_review','pending_approval','submitting','submitted')`).Scan(&prepared)
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE status='submitted'`).Scan(&submitted)
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE status NOT IN ('submitted','withdrawn')`).Scan(&unsubmittedApps)
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM approval_requests WHERE status='pending'`).Scan(&pendingApprovals)
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM applications WHERE status IN ('failed','submission_uncertain')`).Scan(&failedApps)
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COALESCE(ROUND(AVG(overall_score),1), 0) FROM job_matches`).Scan(&avgMatch)
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM tasks WHERE status='running'`).Scan(&runningTasks)
 	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM workers WHERE status <> 'idle'`).Scan(&activeWorkers)
+
+	totalApps := submitted + unsubmittedApps
+	submissionSuccessRate := 0.0
+	if totalApps > 0 {
+		submissionSuccessRate = math.Round(float64(submitted)/float64(totalApps)*1000) / 10
+	}
 
 	usage, _ := s.LLM.GetUsageSummary(ctx)
 	perf := agents.GetPerformanceIntelligence(ctx, s.Store)
@@ -61,9 +69,12 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"total_jobs_discovered": discovered,
 			"total_jobs_analyzed":   analyzed,
 			"suitable_jobs":         suitable,
-			"applications_prepared": prepared,
-			"applications_submitted": submitted,
-			"pending_approvals":     pendingApprovals,
+			"applications_prepared":    prepared,
+			"applications_submitted":   submitted,
+			"unsubmitted_applications": unsubmittedApps,
+			"total_applications":       totalApps,
+			"submission_success_rate":  submissionSuccessRate,
+			"pending_approvals":        pendingApprovals,
 			"failed_applications":   failedApps,
 			"average_match_score":   avgMatch,
 			"running_tasks":         runningTasks,
