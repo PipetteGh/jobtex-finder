@@ -1170,6 +1170,15 @@ Choose:
 						fields[lk] = strings.TrimSpace(v)
 					}
 				}
+				// Autonomous Self-Learning: persist Ollama's root-cause lesson to worker_traces so all future workers learn from this problem!
+				if llmRationale != "" {
+					_, _ = e.store.Pool.Exec(ctx, `
+						INSERT INTO worker_traces (task_id, worker_id, agent_role, event_type, message, data)
+						VALUES ($1,$2,'planner','self_learned_lesson',$3,$4)
+					`, ci.TaskID, workerID, fmt.Sprintf("[Self-Learned on %s] %s", emp, llmRationale), map[string]any{
+						"employer": emp, "position": pos, "url": currentURL, "chosen_strategy": llmPlan.NextStrategy, "diagnosis": llmPlan.Diagnosis,
+					})
+				}
 			}
 			pCancel()
 		}

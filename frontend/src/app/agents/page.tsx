@@ -1,7 +1,8 @@
 "use client";
 
+import Link from "next/link";
 import React, { useEffect, useState } from "react";
-import { Bot, Plus, Save, Search, Sparkles, Terminal, Trash2 } from "lucide-react";
+import { Activity, Bot, Plus, Save, Search, Sparkles, Terminal, Trash2 } from "lucide-react";
 import AgentCopilotConsole from "@/components/AgentCopilotConsole";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +29,8 @@ export default function AgentsPage() {
   const [traces, setTraces] = useState<any[]>([]);
   const [selectedId, setSelectedId] = useState("");
   const [traceQuery, setTraceQuery] = useState("");
+  const [activeTab, setActiveTab] = useState<string>("directory");
+  const [workerFilter, setWorkerFilter] = useState<"active" | "all">("all");
 
   // Custom Agent Creator & Prompt Editor (ARTEX-parity)
   const [showCreate, setShowCreate] = useState(false);
@@ -41,18 +44,42 @@ export default function AgentsPage() {
   const [editEnabled, setEditEnabled] = useState(true);
   const [msg, setMsg] = useState("");
 
+  useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const tabParam = sp.get("tab");
+      const filterParam = sp.get("filter");
+      if (tabParam === "workers" || filterParam === "active") {
+        setActiveTab("workers");
+      } else if (tabParam === "studio") {
+        setActiveTab("studio");
+      }
+      if (filterParam === "active") {
+        setWorkerFilter("active");
+      }
+    }
+  }, []);
+
   const load = async () => {
     const [defsRes, agRes] = await Promise.all([
       apiFetch<{ agents: any[] }>("/api/agent-definitions").catch(() => ({ agents: [] })),
       apiFetch<{ workers: any[] }>("/api/agents").catch(() => ({ workers: [] })),
     ]);
     setDefinitions(defsRes.agents || []);
-    setWorkers(agRes.workers || []);
+    const list = agRes.workers || [];
+    setWorkers(list);
+    // Auto-select the first active worker to immediately show live traces when viewing Active Workers!
+    if (!selectedId) {
+      const firstActive = list.find((w: any) => w.is_active || w.status !== "idle");
+      if (firstActive) {
+        void loadTraces(firstActive.id);
+      }
+    }
   };
 
   useEffect(() => {
     load();
-    const t = setInterval(load, 5000);
+    const t = setInterval(load, 3500);
     return () => clearInterval(t);
   }, []);
 
@@ -128,6 +155,8 @@ export default function AgentsPage() {
   );
 
   const autoSpawnedCount = definitions.filter((a) => a.agent_type === "auto_spawned").length;
+  const activeWorkersList = workers.filter((w) => w.is_active || (w.status && w.status !== "idle"));
+  const displayedWorkers = workerFilter === "active" ? activeWorkersList : workers;
 
   return (
     <div className="space-y-5">
@@ -135,7 +164,7 @@ export default function AgentsPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Agent Directory, Auto-Spawned Workers &amp; AI Studio</h1>
           <p className="text-sm text-muted-foreground">
-            Manage built-in agents, create custom specialists, inspect workers auto-created by the Adaptive Planner loop, and run interactive AI SDK workflows.
+            Manage built-in agents, create custom specialists, inspect workers auto-created by the Adaptive Planner loop, and monitor live active workers.
           </p>
         </div>
         <Button size="sm" onClick={() => setShowCreate(!showCreate)}>
@@ -166,11 +195,14 @@ export default function AgentsPage() {
         </form>
       )}
 
-      <Tabs defaultValue="directory" className="space-y-4">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
         <TabsList>
           <TabsTrigger value="directory">Agent List ({definitions.length} · {autoSpawnedCount} auto-spawned)</TabsTrigger>
           <TabsTrigger value="studio">AI SDK Interactive Studio</TabsTrigger>
-          <TabsTrigger value="workers">Live Worker Pool &amp; Traces ({workers.length})</TabsTrigger>
+          <TabsTrigger value="workers" className="gap-1.5">
+            <Activity className="w-3.5 h-3.5 text-emerald-500" />
+            Live Workers ({activeWorkersList.length} active / {workers.length} total)
+          </TabsTrigger>
         </TabsList>
 
         {/* TAB 1: ARTEX-Style Agent Directory + Inline Prompt/Config Editor */}
@@ -279,31 +311,97 @@ export default function AgentsPage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <Card>
               <CardHeader className="pb-2">
-                <CardTitle className="text-sm">Active &amp; Historical Worker Instances ({workers.length})</CardTitle>
-                <CardDescription className="text-xs">Includes static pool workers and dynamically auto-spawned strategy specialists</CardDescription>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <CardTitle className="text-sm flex items-center gap-2">
+                      {workerFilter === "active"
+                        ? `Live Active Workers (${activeWorkersList.length})`
+                        : `All Worker Instances (${workers.length})`}
+                    </CardTitle>
+                    <CardDescription className="text-xs">
+                      Auto-refreshes every 3.5s · Click any worker to inspect its live execution traces
+                    </CardDescription>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant={workerFilter === "active" ? "default" : "outline"}
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => setWorkerFilter("active")}
+                    >
+                      Active Only ({activeWorkersList.length})
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={workerFilter === "all" ? "default" : "outline"}
+                      className="h-7 px-2.5 text-xs"
+                      onClick={() => setWorkerFilter("all")}
+                    >
+                      All ({workers.length})
+                    </Button>
+                  </div>
+                </div>
               </CardHeader>
               <CardContent>
-                {workers.length === 0 ? (
-                  <div className="text-xs text-muted-foreground py-6 text-center">No workers spawned yet.</div>
+                {displayedWorkers.length === 0 ? (
+                  <div className="text-xs text-muted-foreground py-8 text-center">
+                    {workerFilter === "active"
+                      ? "No workers are actively running right now. Start a task or switch to All to view historical workers."
+                      : "No workers spawned yet."}
+                  </div>
                 ) : (
-                  <div className="space-y-2 max-h-96 overflow-y-auto">
-                    {workers.map((w) => (
-                      <div
-                        key={w.id}
-                        onClick={() => loadTraces(w.id)}
-                        className={`p-3 rounded-lg bg-muted/60 cursor-pointer border transition ${
-                          selectedId === w.id ? "border-foreground/40" : "border-transparent hover:border-border"
-                        }`}
-                      >
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-mono font-semibold">{w.id}</span>
-                          <span className={`badge ${statusColor(w.status)}`}>{w.status}</span>
+                  <div className="space-y-2.5 max-h-[520px] overflow-y-auto">
+                    {displayedWorkers.map((w) => {
+                      const isLive = w.is_active || (w.status && w.status !== "idle");
+                      return (
+                        <div
+                          key={w.id}
+                          onClick={() => loadTraces(w.id)}
+                          className={`p-3 rounded-lg cursor-pointer border transition space-y-1.5 ${
+                            selectedId === w.id
+                              ? "border-teal-500/60 bg-teal-500/5"
+                              : isLive
+                                ? "border-emerald-500/30 bg-muted/60 hover:border-emerald-500/60"
+                                : "border-transparent bg-muted/40 hover:border-border"
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`w-2 h-2 rounded-full shrink-0 ${isLive ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground/40"}`} />
+                              <span className="font-mono font-semibold truncate">{w.id}</span>
+                              {w.intent_type && (
+                                <Badge variant="outline" className="text-[10px] font-mono shrink-0">{w.intent_type}</Badge>
+                              )}
+                            </div>
+                            <span className={`badge shrink-0 ${statusColor(w.status)}`}>{w.status}</span>
+                          </div>
+
+                          {(w.intent_title || w.latest_activity) && (
+                            <div className="text-xs text-foreground/90 bg-background/60 rounded px-2 py-1.5 border border-border/50">
+                              <span className="text-[10px] uppercase tracking-wide text-muted-foreground font-semibold block">
+                                {w.intent_title ? "Working On Now" : "Latest Action"}
+                              </span>
+                              <span className="line-clamp-2">{w.intent_title || w.latest_activity}</span>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                            <span>Role: <span className="font-medium text-foreground/80">{w.role}</span></span>
+                            {w.current_task_id && (
+                              <Link
+                                href={`/tasks`}
+                                onClick={(e) => e.stopPropagation()}
+                                className="text-teal-500 hover:underline truncate max-w-[180px]"
+                                title={w.task_name || w.current_task_id}
+                              >
+                                Task: {w.task_name || w.current_task_id.slice(0, 8)}
+                              </Link>
+                            )}
+                            <span>Heartbeat: {formatDateTime(w.last_heartbeat)}</span>
+                          </div>
                         </div>
-                        <div className="text-[11px] text-muted-foreground mt-1">
-                          Role: {w.role} · Heartbeat: {formatDateTime(w.last_heartbeat)}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </CardContent>

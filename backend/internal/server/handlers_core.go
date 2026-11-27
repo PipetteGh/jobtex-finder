@@ -415,25 +415,54 @@ func (s *Server) handleListAgents(w http.ResponseWriter, r *http.Request) {
 		coreAgents[2]["status"] = "planning"
 	}
 
+	activeOnly := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("active")), "true")
 	workers := []map[string]any{}
-	if rows, err := s.Store.Pool.Query(ctx, `
-		SELECT id, role, status, COALESCE(current_task_id::text,''), COALESCE(current_intent::text,''), llm_provider, tokens_used, last_heartbeat
-		FROM workers ORDER BY updated_at DESC LIMIT 60
-	`); err == nil {
+	activeCount := 0
+	query := `
+		SELECT w.id, w.role, w.status,
+		       COALESCE(w.current_task_id::text,''),
+		       COALESCE(t.name,''),
+		       COALESCE(w.current_intent::text,''),
+		       COALESCE(ti.title,''),
+		       COALESCE(ti.intent_type,''),
+		       COALESCE(lt.message,''),
+		       COALESCE(lt.event_type,''),
+		       w.llm_provider, w.tokens_used, w.last_heartbeat
+		FROM workers w
+		LEFT JOIN tasks t ON t.id = w.current_task_id
+		LEFT JOIN task_intents ti ON ti.id = w.current_intent
+		LEFT JOIN LATERAL (
+			SELECT message, event_type FROM worker_traces
+			WHERE worker_id = w.id
+			ORDER BY created_at DESC LIMIT 1
+		) lt ON TRUE
+	`
+	if activeOnly {
+		query += ` WHERE w.status <> 'idle' `
+	}
+	query += ` ORDER BY CASE WHEN w.status <> 'idle' THEN 0 ELSE 1 END, w.last_heartbeat DESC LIMIT 80`
+	if rows, err := s.Store.Pool.Query(ctx, query); err == nil {
 		defer rows.Close()
 		for rows.Next() {
-			var id, role, st, tid, iid, prov string
+			var id, role, st, tid, tname, iid, ititle, itype, latestMsg, latestEvt, prov string
 			var toks int64
 			var hb time.Time
-			if rows.Scan(&id, &role, &st, &tid, &iid, &prov, &toks, &hb) == nil {
+			if rows.Scan(&id, &role, &st, &tid, &tname, &iid, &ititle, &itype, &latestMsg, &latestEvt, &prov, &toks, &hb) == nil {
+				isActive := st != "idle"
+				if isActive {
+					activeCount++
+				}
 				workers = append(workers, map[string]any{
-					"id": id, "role": role, "status": st, "current_task_id": tid,
-					"current_intent": iid, "llm_provider": prov, "tokens_used": toks, "last_heartbeat": hb,
+					"id": id, "role": role, "status": st, "is_active": isActive,
+					"current_task_id": tid, "task_name": tname,
+					"current_intent": iid, "intent_title": ititle, "intent_type": itype,
+					"latest_activity": latestMsg, "latest_event_type": latestEvt,
+					"llm_provider": prov, "tokens_used": toks, "last_heartbeat": hb,
 				})
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"core_agents": coreAgents, "workers": workers})
+	writeJSON(w, http.StatusOK, map[string]any{"core_agents": coreAgents, "workers": workers, "active_count": activeCount})
 }
 
 func (s *Server) handleGetAgent(w http.ResponseWriter, r *http.Request) {

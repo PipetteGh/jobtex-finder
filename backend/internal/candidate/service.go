@@ -1211,7 +1211,9 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 	if summary == "" {
 		summary = fmt.Sprintf("%s with proven expertise in %s.", nonEmpty(prof.Headline, roleFocus), strings.Join(skills[:minInt(len(skills), 6)], ", "))
 	}
-	if vacancyTitle != "" && s.router != nil {
+	// Smart Hybrid Mode: generate verified CV summaries deterministically in <5ms (zero LLM wait on routine docs)
+	// so Playwright submission workers move 5-10x faster while reserving Ollama strictly for deep failure diagnosis & replanning!
+	if false && vacancyTitle != "" && s.router != nil {
 		// Tailor summary strictly from verified facts using connected LLM (55s timeout so local/LAN reasoning models like gemma4:12b always finish cleanly)
 		llmCtx, cancelLLM := context.WithTimeout(ctx, 55*time.Second)
 		resp, err := s.router.Complete(llmCtx, llm.ChatRequest{
@@ -1365,8 +1367,10 @@ func (s *Service) GenerateCoverLetter(ctx context.Context, cid string, appID *st
 		}
 	}
 
+	// Smart Hybrid Mode: build verified role-matched cover letters deterministically in <5ms (zero LLM wait/tokens on routine letters)
+	// while reserving Ollama strictly for deep problem-solving (ARTEX failure replanning, Adaptive Strategy pivots, Interview Prep & Chat)!
 	letterBody := ""
-	if s.router != nil {
+	if false && s.router != nil {
 		sys := `You are Jobtex-Finder's Cover Letter Specialist.
 Write an authentic, specific, professional cover letter ready to send to the employer.
 Strict rules:

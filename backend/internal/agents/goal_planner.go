@@ -41,7 +41,9 @@ type StructuredGoal struct {
 // into a refined objective, concrete milestones, and structured search constraints.
 func ParseGoal(ctx context.Context, router *llm.Router, instruction string, customURLs, selectedPortals []string, targetCount int, minMatch int) StructuredGoal {
 	goal := deterministicGoalParse(instruction, customURLs, selectedPortals, targetCount, minMatch)
-	if router != nil && strings.TrimSpace(instruction) != "" {
+	// Smart Hybrid Mode: skip LLM Goal call when structured portals/custom URLs are already configured (instant task launch, 0 wasted tokens);
+	// use LLM only for unstructured free-form natural language prompts!
+	if router != nil && strings.TrimSpace(instruction) != "" && len(selectedPortals) == 0 && len(customURLs) == 0 {
 		sys := `You are Jobtex-Finder's Goal Refinement & Decomposition Agent (skill: goal-refinement-decomposer).
 Refine the user's raw instruction into a clear, achievable objective and break it down into 5-6 concrete, sequential milestones.
 Return ONLY valid JSON with keys:

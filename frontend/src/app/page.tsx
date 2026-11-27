@@ -71,7 +71,13 @@ export default function OverviewPage() {
     { label: "Failed / Uncertain", value: k.failed_applications ?? 0, accent: k.failed_applications > 0 ? "text-rose-500" : "", href: "/applications" },
     { label: "Avg Match Score", value: `${k.average_match_score ?? 0}%`, href: "/jobs" },
     { label: "Running Tasks", value: k.running_tasks ?? 0, accent: "text-teal-500", href: "/tasks" },
-    { label: "Active Workers", value: k.active_workers ?? 0, href: "/agents" },
+    {
+      label: "Active Workers",
+      value: k.active_workers ?? 0,
+      accent: k.active_workers > 0 ? "text-emerald-500" : "",
+      href: "/agents?tab=workers&filter=active",
+      hint: k.active_workers > 0 ? "View Live →" : undefined,
+    },
     { label: "AI Tokens Used", value: (k.ai_tokens_used ?? 0).toLocaleString(), href: "/llm-records" },
     { label: "Est. AI Cost", value: `$${Number(k.estimated_ai_cost_usd ?? 0).toFixed(4)}`, href: "/llm-records" },
   ];
