@@ -327,7 +327,7 @@ func (e *Engine) runPlannerLoop(ctx context.Context, r *taskRunner, maxDuration 
 		case <-time.After(250 * time.Millisecond):
 		}
 
-		dispatched, done, err := PlannerRound(ctx, e.store, e.candSvc, e.graphs, e.hub, r.taskID, func(workerKey, role string) {
+		dispatched, done, err := PlannerRound(ctx, e.store, e.router, e.candSvc, e.graphs, e.hub, r.taskID, func(workerKey, role string) {
 			e.SpawnDynamicWorker(r.taskID, workerKey, role)
 		})
 		if err != nil {
@@ -1133,21 +1133,48 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		}
 		lowDiag := strings.ToLower(errMsg)
 
-		// Optional Ollama LLM diagnostic replanner (bounded to 6s so it never stalls when LAN Ollama is offline)
+		// Deep-thinking Ollama ARTEX Diagnostic & Strategy Replanner (45s timeout so gemma4:12b completes full chain-of-thought!)
+		type artexPlan struct {
+			Diagnosis      string            `json:"diagnosis"`
+			NextStrategy   string            `json:"next_strategy"`
+			FieldOverrides map[string]string `json:"field_overrides"`
+			Reasoning      string            `json:"reasoning"`
+		}
+		var llmPlan artexPlan
 		llmRationale := ""
-		if e.router != nil && step == 0 {
-			pCtx, pCancel := context.WithTimeout(ctx, 6*time.Second)
-			if lr, lErr := e.router.Complete(pCtx, llm.ChatRequest{
+		if e.router != nil && step < 2 {
+			pCtx, pCancel := context.WithTimeout(ctx, 45*time.Second)
+			if _, lErr := e.router.CompleteJSON(pCtx, llm.ChatRequest{
+				TaskID:       ci.TaskID,
+				WorkerID:     workerID,
 				AgentRole:    "planner",
-				SystemPrompt: "You are Jobtex-Finder's ARTEX Adaptive Recovery Planner. Given a failed job application attempt, return ONE concise sentence recommending whether to use deep_hunt (popup/iframe/external ATS hunt), field_repair (repair missing/radio/select fields & alternate submit), or ats_web_search_fallback (find direct employer ATS URL).",
-				Messages:     []llm.ChatMessage{{Role: "user", Content: fmt.Sprintf("Role: %s @ %s | URL: %s | Outcome: %s | Filled: %v", pos, emp, currentURL, errMsg, func() []string { if resp != nil { return resp.FilledFields }; return nil }())}},
-			}); lErr == nil && strings.TrimSpace(lr.Content) != "" {
-				llmRationale = strings.TrimSpace(lr.Content)
+				SystemPrompt: `You are Jobtex-Finder's ARTEX Deep-Thinking Recovery Planner. Analyze why a job application attempt failed and output ONLY valid JSON:
+{"diagnosis":"root cause","next_strategy":"deep_hunt|field_repair|ats_web_search_fallback","field_overrides":{},"reasoning":"concrete tactical fix for next retry"}
+Choose:
+- "deep_hunt" when SPA didn't mount, form wasn't found, or external Apply redirect/popup/iframe must be hunted;
+- "field_repair" when form was found but required fields/dropdowns/radios/phone/location failed validation;
+- "ats_web_search_fallback" when the current board URL has no direct form and we should discover the employer's direct ATS page.`,
+				Messages: []llm.ChatMessage{{
+					Role: "user",
+					Content: fmt.Sprintf("Attempt #%d failed.\nRole: %s @ %s\nURL: %s\nAlready Tried: %v\nError/Outcome: %s\nFilled Fields: %v\nMissing Fields: %v",
+						step+1, pos, emp, currentURL, triedStrategies, errMsg,
+						func() []string { if resp != nil { return resp.FilledFields }; return nil }(),
+						func() []string { if resp != nil { return resp.MissingFields }; return nil }()),
+				}},
+			}, &llmPlan); lErr == nil {
+				llmRationale = strings.TrimSpace(llmPlan.Diagnosis + " -> " + llmPlan.Reasoning)
+				// Apply truthful safe field overrides suggested by Ollama (never overwrite email/name)
+				for k, v := range llmPlan.FieldOverrides {
+					lk := strings.ToLower(strings.TrimSpace(k))
+					if lk != "" && strings.TrimSpace(v) != "" && lk != "email" && lk != "full_name" && lk != "first_name" && lk != "last_name" {
+						fields[lk] = strings.TrimSpace(v)
+					}
+				}
 			}
 			pCancel()
 		}
 
-		// Choose next distinct strategy based on exact outcome
+		// Choose next distinct strategy: honor Ollama's deep-thinking choice first if untried, else deterministic escalation!
 		noForm := lastErr != nil || resp == nil || !resp.Submitted || strings.Contains(lowDiag, "no application form") || strings.Contains(lowDiag, "no employer application form") || strings.Contains(lowDiag, "submit button not found")
 		hasStrat := func(s string) bool {
 			for _, x := range triedStrategies {
@@ -1159,7 +1186,10 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		}
 
 		nextStrategy := ""
-		if noForm && !hasStrat("deep_hunt") {
+		llmChoice := strings.ToLower(strings.TrimSpace(llmPlan.NextStrategy))
+		if (llmChoice == "deep_hunt" || llmChoice == "field_repair" || llmChoice == "ats_web_search_fallback") && !hasStrat(llmChoice) {
+			nextStrategy = llmChoice
+		} else if noForm && !hasStrat("deep_hunt") {
 			nextStrategy = "deep_hunt"
 		} else if !noForm && !hasStrat("field_repair") {
 			nextStrategy = "field_repair"

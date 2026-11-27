@@ -460,7 +460,13 @@ func (c *openAIClient) Complete(ctx context.Context, cfg ProviderConfig, req Cha
 		"temperature": pickTemp(req.Temperature, cfg.Temperature),
 	}
 	if req.MaxTokens > 0 {
-		body["max_tokens"] = req.MaxTokens
+		maxTok := req.MaxTokens
+		if strings.Contains(strings.ToLower(model), "gemma4") && maxTok < 900 {
+			maxTok = 900
+		}
+		body["max_tokens"] = maxTok
+	} else if strings.Contains(strings.ToLower(model), "gemma4") {
+		body["max_tokens"] = 1400
 	}
 	if req.ExpectJSON {
 		body["response_format"] = map[string]string{"type": "json_object"}
@@ -490,7 +496,8 @@ func (c *openAIClient) Complete(ctx context.Context, cfg ProviderConfig, req Cha
 	var parsed struct {
 		Choices []struct {
 			Message struct {
-				Content string `json:"content"`
+				Content   string `json:"content"`
+				Reasoning string `json:"reasoning"`
 			} `json:"message"`
 		} `json:"choices"`
 		Usage struct {
@@ -512,9 +519,13 @@ func (c *openAIClient) Complete(ctx context.Context, cfg ProviderConfig, req Cha
 	if cached == 0 && parsed.Usage.PromptCacheHit > 0 {
 		cached = parsed.Usage.PromptCacheHit
 	}
+	outContent := strings.TrimSpace(parsed.Choices[0].Message.Content)
+	if outContent == "" {
+		outContent = strings.TrimSpace(parsed.Choices[0].Message.Reasoning)
+	}
 	cost := estimateCost(cfg.ProviderType, model, parsed.Usage.PromptTokens, parsed.Usage.CompletionTokens)
 	return &ChatResponse{
-		Content:         parsed.Choices[0].Message.Content,
+		Content:         outContent,
 		ProviderID:      cfg.ID,
 		ProviderName:    cfg.Name,
 		ProviderType:    cfg.ProviderType,

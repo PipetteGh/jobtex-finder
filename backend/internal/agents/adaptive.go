@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/llm"
 )
 
 // SeedBuiltinAgentsAndTools populates default built-in agent definitions, tool policies, and guardrail rules idempotently.
@@ -103,6 +105,7 @@ type adaptivePivotResult struct {
 func AdaptiveStrategyPivot(
 	ctx context.Context,
 	store *db.Store,
+	router *llm.Router,
 	graphs *GraphService,
 	hub *EventHub,
 	taskID, goalNodeID, candID, subPolicy string,
@@ -188,7 +191,41 @@ func AdaptiveStrategyPivot(
 				default:
 					modeLabel = "field_repair"
 				}
-				rationale := fmt.Sprintf("Self-Learning Cycle #%d: diagnosed %d unsubmitted/uncertain application(s) (e.g. SPA hydration/no-form/missing-field); pivoting to %s with canonical ATS URL rewrite & learned DOM rules to submit them.", round, len(retryApps), modeLabel)
+				// Consult connected LLM (e.g. LAN Ollama gemma4:12b) for deep root-cause diagnosis & tactical strategy choice!
+				llmInsight := ""
+				if router != nil {
+					var sampleLines []string
+					for i, ra := range retryApps {
+						if i >= 6 {
+							break
+						}
+						sampleLines = append(sampleLines, fmt.Sprintf("- %s @ %s: %s", ra.title, ra.emp, strings.TrimSpace(ra.reason)))
+					}
+					type batchPlan struct {
+						RootCause       string `json:"root_cause"`
+						RecommendedMode string `json:"recommended_mode"`
+						TacticalPlan    string `json:"tactical_plan"`
+					}
+					var bp batchPlan
+					pCtx, pCancel := context.WithTimeout(ctx, 45*time.Second)
+					if _, err := router.CompleteJSON(pCtx, llm.ChatRequest{
+						TaskID:       taskID,
+						WorkerID:     workerKey,
+						AgentRole:    "planner",
+						SystemPrompt: `You are Jobtex-Finder's Deep-Thinking Adaptive Planner. Diagnose why this batch of job applications failed and output ONLY valid JSON: {"root_cause":"...","recommended_mode":"deep_hunt|field_repair|ats_web_search_fallback","tactical_plan":"concise 1-sentence improvement plan"}`,
+						Messages:     []llm.ChatMessage{{Role: "user", Content: fmt.Sprintf("Self-Learning Round #%d (%d unsubmitted apps). Sample failures:\n%s", round, len(retryApps), strings.Join(sampleLines, "\n"))}},
+					}, &bp); err == nil {
+						if m := strings.ToLower(strings.TrimSpace(bp.RecommendedMode)); m == "deep_hunt" || m == "field_repair" || m == "ats_web_search_fallback" {
+							modeLabel = m
+						}
+						llmInsight = strings.TrimSpace(bp.RootCause + " — Plan: " + bp.TacticalPlan)
+					}
+					pCancel()
+				}
+				rationale := fmt.Sprintf("Self-Learning Cycle #%d: diagnosed %d unsubmitted/uncertain application(s); pivoting to %s with canonical ATS URL rewrite & learned DOM rules.", round, len(retryApps), modeLabel)
+				if llmInsight != "" {
+					rationale += " | LLM Deep Plan: " + llmInsight
+				}
 				registerAutoWorker(ctx, store, workerKey, fmt.Sprintf("Self-Learning Recovery Worker (Round %d)", round), rationale, stratKey, taskID, `["playwright_analyze_form","playwright_fill_submit","verification_auditor"]`)
 				added := 0
 				for _, ra := range retryApps {

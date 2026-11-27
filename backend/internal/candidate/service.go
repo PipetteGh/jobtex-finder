@@ -1212,8 +1212,8 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 		summary = fmt.Sprintf("%s with proven expertise in %s.", nonEmpty(prof.Headline, roleFocus), strings.Join(skills[:minInt(len(skills), 6)], ", "))
 	}
 	if vacancyTitle != "" && s.router != nil {
-		// Optionally tailor summary strictly from verified facts (bounded to 12s so DB writes never fail on timeout)
-		llmCtx, cancelLLM := context.WithTimeout(ctx, 12*time.Second)
+		// Tailor summary strictly from verified facts using connected LLM (55s timeout so local/LAN reasoning models like gemma4:12b always finish cleanly)
+		llmCtx, cancelLLM := context.WithTimeout(ctx, 55*time.Second)
 		resp, err := s.router.Complete(llmCtx, llm.ChatRequest{
 			AgentRole:         "cv_extraction",
 			ContainsPrivateCV: true,
@@ -1379,7 +1379,7 @@ Strict rules:
 			language, style, employer, jobTitle, prof.FullName, recentRole, recentEmployer,
 			strings.Join(topSkills, ", "), strings.Join(highlights[:minInt(len(highlights), 4)], "; "),
 			security.WrapUntrusted("vacancy_description", jobDesc))
-		llmCtx, cancelLLM := context.WithTimeout(ctx, 12*time.Second)
+		llmCtx, cancelLLM := context.WithTimeout(ctx, 55*time.Second)
 		resp, err := s.router.Complete(llmCtx, llm.ChatRequest{
 			AgentRole:         "cover_letter",
 			ContainsPrivateCV: true,
