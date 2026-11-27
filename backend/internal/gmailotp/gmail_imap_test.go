@@ -62,7 +62,24 @@ func TestScoreApplicationOTPEmail(t *testing.T) {
 	if s := scoreApplicationOTPEmail("support@link.com", "Your Link verification code: 539 496", "Adyen"); s != 0 {
 		t.Fatalf("expected non-job Stripe Link OTP to score 0, got %d", s)
 	}
-	if s := scoreApplicationOTPEmail("no-reply@us.greenhouse-mail.io", "Security code for your application to Adyen", "Adyen"); s < 2 {
-		t.Fatalf("expected Greenhouse Adyen OTP to score >= 2, got %d", s)
+	if s := scoreApplicationOTPEmail("no-reply@us.greenhouse-mail.io", "Security code for your application to Adyen", "Adyen"); s < 4 {
+		t.Fatalf("expected exact Greenhouse Adyen OTP to score >= 4, got %d", s)
+	}
+	// Cross-employer theft MUST score 0!
+	if s := scoreApplicationOTPEmail("no-reply@us.greenhouse-mail.io", "Security code for your application to Fanatics Betting & Gaming", "Deliveroo"); s != 0 {
+		t.Fatalf("expected foreign employer Fanatics OTP to score 0 for Deliveroo, got %d", s)
+	}
+	if s := scoreApplicationOTPEmail("no-reply@us.greenhouse-mail.io", "Security code for your application to Cognite - AI for Industry", "Quince"); s != 0 {
+		t.Fatalf("expected foreign employer Cognite OTP to score 0 for Quince, got %d", s)
+	}
+	// Abbreviated / concatenated ATS slugs MUST still match their real employer name!
+	if s := scoreApplicationOTPEmail("no-reply@us.greenhouse-mail.io", "Security code for your application to CoreWeave Europe", "Coreweaveu"); s < 4 {
+		t.Fatalf("expected CoreWeave Europe OTP to match Coreweaveu with score >= 4, got %d", s)
+	}
+	if s := scoreApplicationOTPEmail("no-reply@us.greenhouse-mail.io", "Security code for your application to Anduril Industries", "Andurilindustries"); s < 4 {
+		t.Fatalf("expected Anduril Industries OTP to match Andurilindustries with score >= 4, got %d", s)
+	}
+	if s := scoreApplicationOTPEmail("no-reply@us.greenhouse-mail.io", "Security code for your application to N26", "N26"); s < 4 {
+		t.Fatalf("expected N26 OTP to match N26 with score >= 4, got %d", s)
 	}
 }

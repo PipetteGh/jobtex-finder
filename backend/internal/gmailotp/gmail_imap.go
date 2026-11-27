@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"mime"
 	"mime/quotedprintable"
 	"net"
 	"net/mail"
@@ -165,7 +166,8 @@ func TestGmailIMAP(ctx context.Context, email, appPassword string) (int, error) 
 }
 
 // FetchLatestApplicationOTP checks Gmail INBOX via TLS IMAP for a recent job application OTP/security code.
-func FetchLatestApplicationOTP(ctx context.Context, email, appPassword, employerHint string, since time.Time) (string, string, error) {
+// It strictly matches employerHint (never stealing another employer's Greenhouse security code) and skips any code in excludeCodes.
+func FetchLatestApplicationOTP(ctx context.Context, email, appPassword, employerHint string, since time.Time, excludeCodes map[string]bool) (string, string, error) {
 	email = strings.TrimSpace(email)
 	pass := NormalizeGmailAppPassword(appPassword)
 	if email == "" || pass == "" {
@@ -207,11 +209,11 @@ func FetchLatestApplicationOTP(ctx context.Context, email, appPassword, employer
 		return "", "", nil
 	}
 
-	cutoff := since.Add(-90 * time.Second)
+	cutoff := since.Add(-120 * time.Second)
 	start := len(seqNums) - 1
 	checked := 0
 	var fallbackCode, fallbackSubject string
-	for i := start; i >= 0 && checked < 10; i-- {
+	for i := start; i >= 0 && checked < 25; i-- {
 		checked++
 		seq := seqNums[i]
 		hdrLines, _, err := c.cmd(fmt.Sprintf("FETCH %d (BODY.PEEK[HEADER.FIELDS (FROM SUBJECT DATE CONTENT-TRANSFER-ENCODING)])", seq))
@@ -236,11 +238,14 @@ func FetchLatestApplicationOTP(ctx context.Context, email, appPassword, employer
 		rawBody := joinFetchPayload(bodyLines)
 		plainBody := decodeEmailBody(rawBody, cte)
 		if code := ExtractOTPCode(subject, plainBody); code != "" {
-			// High-confidence employer or ATS match returns immediately; generic match saved as fallback.
-			if score >= 2 {
+			if excludeCodes != nil && excludeCodes[code] {
+				continue
+			}
+			// Score >= 4 means BOTH ATS/OTP signal AND exact employer match — return immediately!
+			if score >= 4 || (strings.TrimSpace(employerHint) == "" && score >= 2) {
 				return code, subject, nil
 			}
-			if fallbackCode == "" {
+			if fallbackCode == "" && score >= 2 {
 				fallbackCode = code
 				fallbackSubject = subject
 			}
@@ -266,6 +271,7 @@ func joinFetchPayload(lines []string) string {
 
 func parseBasicHeaders(raw string) (from, subject, dateStr, cte string) {
 	unfolded := regexp.MustCompile(`\r?\n[ \t]+`).ReplaceAllString(raw, " ")
+	dec := new(mime.WordDecoder)
 	for _, line := range strings.Split(unfolded, "\n") {
 		idx := strings.IndexByte(line, ':')
 		if idx <= 0 {
@@ -273,6 +279,9 @@ func parseBasicHeaders(raw string) (from, subject, dateStr, cte string) {
 		}
 		k := strings.ToLower(strings.TrimSpace(line[:idx]))
 		v := strings.TrimSpace(line[idx+1:])
+		if decoded, err := dec.DecodeHeader(v); err == nil && decoded != "" {
+			v = decoded
+		}
 		switch k {
 		case "from":
 			from = v
@@ -287,8 +296,85 @@ func parseBasicHeaders(raw string) (from, subject, dateStr, cte string) {
 	return
 }
 
+var (
+	reSubjectEmployer = regexp.MustCompile(`(?i)(?:application\s+(?:to|at|for|with)|applying\s+(?:to|at|for))\s+([^\r\n|]{2,60})`)
+	reNonAlnum        = regexp.MustCompile(`[^a-z0-9]+`)
+)
+
+func compactAlnum(s string) string {
+	return reNonAlnum.ReplaceAllString(strings.ToLower(strings.TrimSpace(s)), "")
+}
+
+func significantEmployerTokens(s string) []string {
+	stop := map[string]bool{
+		"the": true, "and": true, "for": true, "inc": true, "ltd": true, "llc": true, "gmbh": true,
+		"ag": true, "bv": true, "se": true, "ab": true, "as": true, "oy": true, "group": true,
+		"english": true, "europe": true, "global": true, "international": true, "careers": true,
+		"jobs": true, "hiring": true, "team": true, "your": true, "application": true,
+	}
+	raw := reNonAlnum.Split(strings.ToLower(strings.TrimSpace(s)), -1)
+	var out []string
+	for _, tok := range raw {
+		if tok == "" || stop[tok] {
+			continue
+		}
+		// Keep short alphanumeric brand names like "n26" or "ai" only if >=3 chars (or contains a digit)
+		hasDigit := false
+		for _, r := range tok {
+			if r >= '0' && r <= '9' {
+				hasDigit = true
+				break
+			}
+		}
+		if len(tok) >= 3 || (len(tok) >= 2 && hasDigit) {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func employerMatchesEmail(from, subject, employerHint string) (matched bool, foreignEmployer bool) {
+	emp := strings.TrimSpace(employerHint)
+	if emp == "" {
+		return false, false
+	}
+	hay := strings.ToLower(from + " " + subject)
+	hayCompact := compactAlnum(hay)
+	empCompact := compactAlnum(emp)
+	empTokens := significantEmployerTokens(emp)
+
+	// 1. Direct token match from employerHint -> email From/Subject (e.g. "deliveroo", "n26", "quince", "wolt")
+	for _, tok := range empTokens {
+		if strings.Contains(hay, tok) || (len(tok) >= 4 && strings.Contains(hayCompact, tok)) {
+			return true, false
+		}
+	}
+
+	// 2. Reverse match: check explicit employer named in subject (e.g. "Security code for your application to CoreWeave Europe" vs hint "Coreweaveu" or "Anduril Industries" vs "Andurilindustries")
+	if m := reSubjectEmployer.FindStringSubmatch(subject); len(m) == 2 {
+		subjEmp := strings.TrimRight(strings.TrimSpace(m[1]), ".!?,:-")
+		subjTokens := significantEmployerTokens(subjEmp)
+		for _, st := range subjTokens {
+			if len(st) >= 4 && strings.Contains(empCompact, st) {
+				return true, false
+			}
+			for _, et := range empTokens {
+				if len(st) >= 4 && len(et) >= 4 && (strings.HasPrefix(et, st) || strings.HasPrefix(st, et)) {
+					return true, false
+				}
+			}
+		}
+		// Subject explicitly named a DIFFERENT employer (e.g. Fanatics / FeverUp / Cognite while we want Deliveroo / Quince)!
+		if len(subjTokens) > 0 {
+			return false, true
+		}
+	}
+	return false, false
+}
+
 // scoreApplicationOTPEmail scores how strongly an email matches a job application OTP:
-// 0 = unrelated/non-job (e.g. Stripe Link, Google 2FA, banking), 1 = possible OTP, 2+ = explicit ATS or employer match.
+// 0 = unrelated/non-job OR explicitly belongs to a DIFFERENT employer,
+// 1 = weak generic OTP, 2 = generic ATS OTP (no foreign employer), 4+ = exact employer + ATS/OTP match.
 func scoreApplicationOTPEmail(from, subject, employerHint string) int {
 	hay := strings.ToLower(from + " " + subject)
 	emp := strings.ToLower(strings.TrimSpace(employerHint))
@@ -299,6 +385,12 @@ func scoreApplicationOTPEmail(from, subject, employerHint string) int {
 		if strings.Contains(hay, nj) && (emp == "" || !strings.Contains(emp, strings.Fields(nj)[0])) {
 			return 0
 		}
+	}
+
+	empMatched, foreignEmp := employerMatchesEmail(from, subject, employerHint)
+	// STRICT CROSS-EMPLOYER GUARD: Never steal Fanatics' or Cognite's security code when applying to Deliveroo or Quince!
+	if foreignEmp {
+		return 0
 	}
 
 	score := 0
@@ -317,12 +409,8 @@ func scoreApplicationOTPEmail(from, subject, employerHint string) int {
 		}
 	}
 
-	// Employer name match
-	if len(emp) >= 3 {
-		firstWord := strings.Fields(emp)[0]
-		if len(firstWord) >= 3 && strings.Contains(hay, firstWord) {
-			score += 2
-		}
+	if empMatched {
+		score += 3
 	}
 
 	// General OTP subject keywords
@@ -341,7 +429,6 @@ func scoreApplicationOTPEmail(from, subject, employerHint string) int {
 		return 0
 	}
 	if hasOTPWord && score == 0 {
-		// Only accept generic OTP subject if it mentions application/job/apply/candidate
 		if strings.Contains(hay, "application") || strings.Contains(hay, "apply") || strings.Contains(hay, "candidate") || strings.Contains(hay, "job") {
 			return 2
 		}

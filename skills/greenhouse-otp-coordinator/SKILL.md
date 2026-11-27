@@ -4,7 +4,7 @@ description: Manages Greenhouse Job Board discovery, React-Select/privacy form c
 license: MIT
 metadata:
   author: jobtex-self-learning
-  version: "2.1.0"
+  version: "2.2.0"
   category: greenhouse-otp
   sources: "skills.sh, github.com/lukeramsden/gmail-imap-agent-skill"
 ---
@@ -25,12 +25,12 @@ metadata:
 ## Autonomous Gmail TLS IMAP Auto-OTP Protocol (Zero Manual Friction!)
 Adopted from open-source `gmail-imap-agent-skill` patterns (`imap.gmail.com:993` over TLS 1.2+ with Google 16-character App Passwords encrypted at rest with AES-256-GCM in Jobtex Vault):
 1. **Opt-In Configuration (`/settings`)**: Each user connects their Gmail address + Google App Password in `/settings` (auto-activates when saved, tested live via `POST /api/settings/gmail/test`, never logged or returned in plaintext).
-2. **Serialized Locking & Stale-Lock Auto-Expiry**:
-   - Acquires `otpInFlight` + `gmailOTPMu` and tracks consumed OTP codes (`usedOTPCodes`) so no code is ever reused across two concurrent applications.
-   - Auto-expires stale `email_otp` locks older than 15 minutes or left over from before a server restart so queues never deadlock.
-3. **Employer-Scored IMAP Polling (`FetchLatestApplicationOTP`)**:
-   - Polls `imap.gmail.com:993` (`BODY.PEEK`) for up to 35 seconds using the pre-submit trigger timestamp (`otpSearchSince`).
-   - Strictly scores emails by ATS sender (`greenhouse`, `ashby`, `workable`, `lever`, `careers`, `recruiting`) and `employerHint` while **excluding** non-job personal OTP senders (Stripe Link, Google 2FA, PayPal, banking).
-   - Extracts 8-character Greenhouse security codes or 6-digit numeric OTPs and submits into the kept-alive Playwright session, handing the normalized confirmation page to the independent Auditor to mark `submitted`!
+2. **Non-Blocking Poll Concurrency & Cross-Employer Theft Prevention**:
+   - Locks `gmailOTPMu` ONLY for atomic `usedOTPCodes` snapshot/claim (never across sleep intervals) so concurrent employers never starve each other for 40–80s.
+   - Passes `excludeCodes` directly into `FetchLatestApplicationOTP` (scanning 25 newest messages with RFC 2047 header decoding) so already-consumed codes are immediately skipped rather than re-returned on every poll.
+   - **Strict Foreign-Employer Rejection**: Parses `"Security code for your application to <Employer>"` and rejects (`score = 0`) any email explicitly belonging to a different employer (e.g. never lets Deliveroo consume Fanatics/FeverUp's code or Quince consume Cognite's code), while still matching slug variants (`Coreweaveu` ↔ `CoreWeave Europe`, `Andurilindustries` ↔ `Anduril Industries`, `N26` ↔ `N26`).
+3. **Extended 70s Polling & Zero-Manual-Approval Guarantee under `auto_consent_all`**:
+   - Polls `imap.gmail.com:993` (`BODY.PEEK`) for up to 70 seconds (`12` attempts) and keeps retrying if a code was stale.
+   - When `approval_mode = auto_consent_all`, NEVER falls back to creating `pending_approval` rows in `/approvals` on OTP timeout or `mailto:` listings — marks `submission_uncertain` cleanly for automatic background retry and auto-clears any leftover pending approvals on startup.
 4. **Ironclad Payment / Checkout Guardrail**: Immediately aborts before filling or clicking Submit on any payment/paywall checkout page (`checkout.stripe.com`, `paypal.com`, `paddle.com`, `"Card number"`, `"Total due"`, `"1-Month Plan"`) so paid job boards never trigger payment flows or Link OTPs.
 5. **Security Boundary**: Gmail Auto-OTP ONLY reads job application verification emails from the user's own authorized mailbox; interactive CAPTCHAs (reCAPTCHA / Turnstile / hCaptcha) and login walls ALWAYS pause cleanly for human assistance.

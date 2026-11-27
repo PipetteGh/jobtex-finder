@@ -148,22 +148,11 @@ func (e *Engine) resolveGmailOTPCredentials(ctx context.Context, userID string) 
 	return email, plain, true
 }
 
-// tryAutoGmailOTP polls the user's configured Gmail mailbox via TLS IMAP for up to 35s to auto-submit employer verification OTPs.
+// tryAutoGmailOTP polls the user's configured Gmail mailbox via TLS IMAP for up to ~70s to auto-submit employer-matched verification OTPs.
 func (e *Engine) tryAutoGmailOTP(ctx context.Context, appID, taskID, workerID, userID, otpSessionID, emp, pos string, triggeredAt time.Time) (*browserclient.ApplyResponse, bool) {
 	gmailEmail, appPass, ok := e.resolveGmailOTPCredentials(ctx, userID)
 	if !ok {
 		return nil, false
-	}
-	e.gmailOTPMu.Lock()
-	defer e.gmailOTPMu.Unlock()
-	if e.usedOTPCodes == nil {
-		e.usedOTPCodes = map[string]time.Time{}
-	}
-	// Prune consumed codes older than 2 hours
-	for k, ts := range e.usedOTPCodes {
-		if time.Since(ts) > 2*time.Hour {
-			delete(e.usedOTPCodes, k)
-		}
 	}
 	e.useSkill(ctx, "greenhouse-otp-coordinator", "browser_automation", taskID, "", "gmail-auto-otp:"+appID)
 	e.hub.Publish(ctx, ActivityEvent{
@@ -171,22 +160,38 @@ func (e *Engine) tryAutoGmailOTP(ctx context.Context, appID, taskID, workerID, u
 		Message: fmt.Sprintf("Checking connected Gmail (%s) via TLS IMAP for %s verification OTP code…", gmailEmail, emp),
 		Data:    map[string]any{"application_id": appID, "otp_session_id": otpSessionID},
 	})
-	for attempt := 0; attempt < 7; attempt++ {
-		if attempt > 0 {
-			select {
-			case <-ctx.Done():
-				return nil, false
-			case <-time.After(5 * time.Second):
-			}
-		} else {
-			select {
-			case <-ctx.Done():
-				return nil, false
-			case <-time.After(4 * time.Second):
+	localTried := map[string]bool{}
+	for attempt := 0; attempt < 12; attempt++ {
+		waitDur := 6 * time.Second
+		if attempt == 0 {
+			waitDur = 4 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-time.After(waitDur):
+		}
+
+		// Snapshot already-used codes under a brief lock (NEVER hold gmailOTPMu while sleeping!)
+		e.gmailOTPMu.Lock()
+		if e.usedOTPCodes == nil {
+			e.usedOTPCodes = map[string]time.Time{}
+		}
+		exclude := make(map[string]bool, len(e.usedOTPCodes)+len(localTried))
+		for k, ts := range e.usedOTPCodes {
+			if time.Since(ts) > 2*time.Hour {
+				delete(e.usedOTPCodes, k)
+			} else {
+				exclude[k] = true
 			}
 		}
+		e.gmailOTPMu.Unlock()
+		for k := range localTried {
+			exclude[k] = true
+		}
+
 		pollCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
-		code, subj, err := gmailotp.FetchLatestApplicationOTP(pollCtx, gmailEmail, appPass, emp, triggeredAt)
+		code, subj, err := gmailotp.FetchLatestApplicationOTP(pollCtx, gmailEmail, appPass, emp, triggeredAt, exclude)
 		cancel()
 		if err != nil {
 			log.Printf("[gmail-otp] poll #%d for %s @ %s failed: %v", attempt+1, pos, emp, err)
@@ -196,10 +201,17 @@ func (e *Engine) tryAutoGmailOTP(ctx context.Context, appID, taskID, workerID, u
 		if code == "" {
 			continue
 		}
+
+		// Atomically claim this OTP code so two concurrent applications to the same employer never submit the same code!
+		e.gmailOTPMu.Lock()
 		if _, alreadyUsed := e.usedOTPCodes[code]; alreadyUsed {
+			e.gmailOTPMu.Unlock()
 			continue
 		}
 		e.usedOTPCodes[code] = time.Now()
+		e.gmailOTPMu.Unlock()
+		localTried[code] = true
+
 		e.hub.Publish(ctx, ActivityEvent{
 			TaskID: taskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "gmail_auto_otp_found", Severity: "success",
 			Message: fmt.Sprintf("Gmail Auto-OTP extracted verification code for %s @ %s (subject: %q) — submitting automatically!", pos, emp, subj),
@@ -209,7 +221,7 @@ func (e *Engine) tryAutoGmailOTP(ctx context.Context, appID, taskID, workerID, u
 		otpResp, submitErr := e.browser.SubmitOTP(ctx, &appID, workerID, otpSessionID, code)
 		if submitErr != nil {
 			log.Printf("[gmail-otp] SubmitOTP failed for %s: %v", appID, submitErr)
-			return nil, false
+			continue
 		}
 		if otpResp != nil && !otpResp.OTPRequired {
 			return otpResp, true
@@ -247,6 +259,14 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) error {
 		SET status='expired', decision_note='Auto-expired stale OTP browser session on startup', decided_at=NOW()
 		WHERE request_type='email_otp' AND status='pending'
 	`)
+	// If Auto-Approve All is active, ensure zero manual pending approvals remain on startup
+	if e.getSettingString(ctx, "approval_mode", "manual_review") == "auto_consent_all" {
+		_, _ = e.store.Pool.Exec(ctx, `
+			UPDATE approval_requests
+			SET status='approved', decision_source='auto_policy', decision_note='Auto-cleared under Auto-Approve All on startup', decided_at=NOW()
+			WHERE status='pending'
+		`)
+	}
 	// Restore any previously verified submitted applications that were accidentally downgraded by an overlapping retry wave
 	_, _ = e.store.Pool.Exec(ctx, `
 		UPDATE applications
@@ -1800,10 +1820,15 @@ Rules:
 		return nil, nil, lastErr
 	}
 
-	// If employer only accepts direct email applications (mailto:), surface a clean actionable approval instead of failing!
+	// If employer only accepts direct email applications (mailto:), surface a clean actionable approval (or log cleanly under Auto-Approve All!)
 	if resp != nil && !resp.Confirmed && !resp.Submitted && strings.TrimSpace(resp.MailtoAddress) != "" {
 		note := fmt.Sprintf("Direct email application required (%s). Tailored CV & Cover Letter PDFs are prepared and ready to send.", resp.MailtoAddress)
-		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes=$2, updated_at=NOW() WHERE id=$1`, appID, note)
+		if autoConsentAll {
+			_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='submission_uncertain', notes=$2, auditor_notes=$2, updated_at=NOW() WHERE id=$1 AND status <> 'submitted'`, appID, note)
+			e.recordAppEvent(ctx, appID, "submitting", "submission_uncertain", workerID, note)
+			return map[string]any{"summary": note, "status": "submission_uncertain", "mailto": resp.MailtoAddress}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
+		}
+		_, _ = e.store.Pool.Exec(ctx, `UPDATE applications SET status='pending_approval', notes=$2, updated_at=NOW() WHERE id=$1 AND status <> 'submitted'`, appID, note)
 		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "application_submission", fmt.Sprintf("Email Application Ready (%s): %s @ %s", resp.MailtoAddress, pos, emp), note, map[string]any{
 			"url": currentURL, "mailto": resp.MailtoAddress, "cv_pdf": cvPDF, "cover_letter_pdf": clPDF, "screenshot": resp.ScreenshotPath,
 		})
@@ -1818,10 +1843,25 @@ Rules:
 	}
 
 	if resp.OTPRequired && resp.OTPSessionID != "" {
+		// Under hands-free Auto-Approve All, NEVER pile up nagging pending_approval rows in /approvals when an employer OTP email didn't arrive in 70s —
+		// mark submission_uncertain cleanly so automatic retry can try again with zero human intervention!
+		if autoConsentAll {
+			note := fmt.Sprintf("Auto-Approve All active: Gmail Auto-OTP polled for 70s with no matching verification email from %s; marked uncertain for automatic retry without manual approval.", emp)
+			_, _ = e.store.Pool.Exec(ctx, `
+				UPDATE applications SET status='submission_uncertain', notes=$2, auditor_notes=$2, updated_at=NOW() WHERE id=$1 AND status <> 'submitted'
+			`, appID, note)
+			e.recordAppEvent(ctx, appID, "submitting", "submission_uncertain", workerID, note)
+			e.hub.Publish(ctx, ActivityEvent{
+				TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "otp_auto_timeout", Severity: "warning",
+				Message: fmt.Sprintf("Gmail Auto-OTP did not receive a matching code from %s within 70s for %s — queued cleanly without manual approval (Auto-Approve All active).", emp, pos),
+				Data:    map[string]any{"intent_id": ci.ID, "application_id": appID},
+			})
+			return map[string]any{"summary": note, "status": "submission_uncertain", "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
+		}
 		sentAt := time.Now().Format("3:04:05 PM")
 		prompt := fmt.Sprintf("Code sent at %s to %s — %s", sentAt, prof.Email, nonEmpty(resp.OTPPrompt, "Enter the verification code from your newest email to complete submission."))
 		_, _ = e.store.Pool.Exec(ctx, `
-			UPDATE applications SET status='pending_approval', notes=$2, form_snapshot=$3, updated_at=NOW() WHERE id=$1
+			UPDATE applications SET status='pending_approval', notes=$2, form_snapshot=$3, updated_at=NOW() WHERE id=$1 AND status <> 'submitted'
 		`, appID, prompt, map[string]any{"otp_required": true, "otp_session_id": resp.OTPSessionID, "otp_prompt": prompt, "sent_at": sentAt, "employer": emp, "position": pos, "filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath})
 		e.recordAppEvent(ctx, appID, "submitting", "pending_approval", workerID, "Email verification OTP sent by employer at "+sentAt+" — waiting for user to enter code.")
 		e.createApprovalRequest(ctx, ci.TaskID, ci.ID, appID, "email_otp", fmt.Sprintf("Enter Email OTP Code: %s @ %s", pos, emp), prompt, map[string]any{
@@ -2145,6 +2185,10 @@ func (e *Engine) verifyAndAuditSubmission(ctx context.Context, appID string, res
 }
 
 func (e *Engine) createApprovalRequest(ctx context.Context, taskID, intentID, appID, reqType, title, desc string, payload map[string]any) {
+	// Ironclad zero-manual-approval guarantee: when the user activated Auto-Approve & Consent All, never create pending application approvals!
+	if e.getSettingString(ctx, "approval_mode", "manual_review") == "auto_consent_all" {
+		return
+	}
 	if appID != "" {
 		if reqType == "email_otp" {
 			// Replace any older pending OTP approval for this application so the fresh otp_session_id is always active
