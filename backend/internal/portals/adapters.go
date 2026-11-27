@@ -172,8 +172,20 @@ func (s *Service) DiscoverFromCustomURL(ctx context.Context, targetURL string, k
 // PersistVacancies deduplicates and stores discovered vacancies, employers, requirements, and Candidate Graph nodes.
 func (s *Service) PersistVacancies(ctx context.Context, items []DiscoveredVacancy, taskID *string, candidateID string) ([]map[string]any, error) {
 	var saved []map[string]any
+	reJunkVacancyTitle := regexp.MustCompile(`(?i)^(tiktok|google|taboola|facebook|meta|sc-static\.net|doubleclick|snapchat|pinterest|reddit|bing|microsoft|cookie|privacy|0 open positions)\s*\d*$`)
 	for _, v := range items {
-		if strings.TrimSpace(v.Title) == "" || strings.TrimSpace(v.EmployerName) == "" {
+		titleClean := strings.TrimSpace(v.Title)
+		if titleClean == "" || strings.TrimSpace(v.EmployerName) == "" || reJunkVacancyTitle.MatchString(titleClean) {
+			continue
+		}
+		rawAppURL := strings.TrimSpace(v.ApplicationURL)
+		if rawAppURL == "" {
+			rawAppURL = strings.TrimSpace(v.SourceURL)
+		}
+		if strings.HasSuffix(rawAppURL, "#") {
+			continue
+		}
+		if parsedU, pErr := url.Parse(rawAppURL); pErr != nil || !strings.Contains(parsedU.Hostname(), ".") {
 			continue
 		}
 		normDesc := normalizeDesc(v.Description)

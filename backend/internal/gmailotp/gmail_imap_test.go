@@ -1,0 +1,59 @@
+package gmailotp
+
+import "testing"
+
+func TestExtractOTPCode(t *testing.T) {
+	cases := []struct {
+		name    string
+		subject string
+		body    string
+		want    string
+	}{
+		{
+			name:    "Greenhouse 8-char alphanumeric standalone line",
+			subject: "Security code for your application to Cloudflare",
+			body:    "Paste this code into the security code field on your application:\n\n8xK4mN2p\n\nThis code expires in 30 minutes.",
+			want:    "8xK4mN2p",
+		},
+		{
+			name:    "Greenhouse anchored inline code",
+			subject: "Verify your application",
+			body:    "Your verification code is: Q7R2M9X4. Please enter it to confirm you're a human.",
+			want:    "Q7R2M9X4",
+		},
+		{
+			name:    "Numeric 6-digit OTP in HTML email",
+			subject: "Your one-time verification code",
+			body:    decodeEmailBody("<html><body><p>Use this verification code:</p><div style='font-size:24px'><b>492817</b></div></body></html>", ""),
+			want:    "492817",
+		},
+		{
+			name:    "Quoted-printable encoded Greenhouse email",
+			subject: "Confirm your application at Datadog",
+			body:    decodeEmailBody("Enter this security code:=0D=0A=0D=0Aa3B9kL2z=0D=0A", "quoted-printable"),
+			want:    "a3B9kL2z",
+		},
+		{
+			name:    "Ignores plain English words",
+			subject: "Thanks for applying",
+			body:    "Please confirm your account details on our careers website.",
+			want:    "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ExtractOTPCode(tc.subject, tc.body)
+			if got != tc.want {
+				t.Fatalf("ExtractOTPCode() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNormalizeGmailAppPassword(t *testing.T) {
+	got := NormalizeGmailAppPassword("  abcd efgh ijkl mnop  ")
+	if got != "abcdefghijklmnop" {
+		t.Fatalf("got %q, want abcdefghijklmnop", got)
+	}
+}

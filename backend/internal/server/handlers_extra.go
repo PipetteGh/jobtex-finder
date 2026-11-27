@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"html"
 	"io"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jobtex-finder/backend/internal/agents"
 	"github.com/jobtex-finder/backend/internal/candidate"
+	"github.com/jobtex-finder/backend/internal/gmailotp"
 	"github.com/jobtex-finder/backend/internal/llm"
 	"github.com/jobtex-finder/backend/internal/mcp"
 	"github.com/jobtex-finder/backend/internal/notify"
@@ -1411,4 +1413,418 @@ func errText(err error) string {
 		return ""
 	}
 	return err.Error()
+}
+
+// ============================================================================
+// PUBLIC REGISTRATION GATE, APPROVAL POLICY, GMAIL AUTO-OTP & ONBOARDING APIs
+// ============================================================================
+
+func (s *Server) getSettingRaw(ctx context.Context, key string) string {
+	var val string
+	if err := s.Store.Pool.QueryRow(ctx, `SELECT COALESCE(value_json #>> '{}', '') FROM system_settings WHERE setting_key=$1`, key).Scan(&val); err == nil {
+		return strings.TrimSpace(val)
+	}
+	return ""
+}
+
+func (s *Server) setSettingJSON(ctx context.Context, key string, val any, desc string) error {
+	b, err := json.Marshal(val)
+	if err != nil {
+		return err
+	}
+	_, err = s.Store.Pool.Exec(ctx, `
+		INSERT INTO system_settings (setting_key, value_json, description, updated_at)
+		VALUES ($1, $2::jsonb, $3, NOW())
+		ON CONFLICT (setting_key) DO UPDATE SET value_json=EXCLUDED.value_json, description=EXCLUDED.description, updated_at=NOW()
+	`, key, string(b), desc)
+	return err
+}
+
+func (s *Server) isRegistrationAllowed(ctx context.Context) bool {
+	return strings.EqualFold(s.getSettingRaw(ctx, "allow_registration"), "true")
+}
+
+// handleRegistrationStatus is public so /login and /register know whether self-registration is enabled (default: OFF).
+func (s *Server) handleRegistrationStatus(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	needsSetup, _ := s.Auth.NeedsSetup(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"allow_registration": s.isRegistrationAllowed(ctx),
+		"needs_setup":        needsSetup,
+	})
+}
+
+// handleRegister allows self-service account creation ONLY when admin enabled allow_registration in /settings.
+func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	ip := clientIP(r)
+	if !s.loginLimiter.Allow(ip) {
+		writeErr(w, http.StatusTooManyRequests, "too many attempts; please try again shortly")
+		return
+	}
+	if !s.isRegistrationAllowed(ctx) {
+		writeErr(w, http.StatusForbidden, "Public registration is currently disabled by the administrator.")
+		return
+	}
+	var body struct {
+		FullName string `json:"full_name"`
+		Email    string `json:"email"`
+		Password string `json:"password"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid registration payload")
+		return
+	}
+	body.FullName = strings.TrimSpace(body.FullName)
+	body.Email = strings.ToLower(strings.TrimSpace(body.Email))
+	if body.FullName == "" {
+		writeErr(w, http.StatusBadRequest, "full name is required")
+		return
+	}
+	if body.Email == "" || !strings.Contains(body.Email, "@") {
+		writeErr(w, http.StatusBadRequest, "valid email address is required")
+		return
+	}
+	if len(body.Password) < 8 {
+		writeErr(w, http.StatusBadRequest, "password must be at least 8 characters")
+		return
+	}
+
+	u, err := s.Auth.CreateUser(ctx, body.Email, body.FullName, body.Password, "operator")
+	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "duplicate") || strings.Contains(strings.ToLower(err.Error()), "unique") {
+			writeErr(w, http.StatusConflict, "An account with this email already exists.")
+			return
+		}
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	// Mark onboarding as pending for newly registered users so the shadcn/ui onboarding flow opens immediately!
+	_ = s.setSettingJSON(ctx, "onboarding_user_"+u.ID, map[string]any{
+		"completed":  false,
+		"created_at": time.Now().UTC().Format(time.RFC3339),
+	}, "First-time user onboarding status")
+
+	loggedInUser, tok, err := s.Auth.Login(ctx, body.Email, body.Password, ip, r.UserAgent())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "account created, please sign in")
+		return
+	}
+	s.Store.RecordAudit(ctx, &u.ID, u.Email, "auth.register", "user", u.ID, ip, "success", map[string]any{"role": u.Role})
+	s.setSessionCookie(w, tok)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"user":                 loggedInUser,
+		"token":                tok,
+		"onboarding_completed": false,
+	})
+}
+
+func (s *Server) handleGetSettingsPreferences(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+
+	allowReg := s.isRegistrationAllowed(ctx)
+	approvalMode := s.getSettingRaw(ctx, "approval_mode")
+	if approvalMode != "auto_consent_all" && approvalMode != "manual_review" {
+		approvalMode = "manual_review"
+	}
+
+	// Prefer per-user Gmail OTP settings if configured; otherwise fall back to global admin settings.
+	gmailEnabled := strings.EqualFold(s.getSettingRaw(ctx, "gmail_otp_enabled"), "true")
+	gmailEmail := s.getSettingRaw(ctx, "gmail_otp_email")
+	gmailPassConfigured := s.getSettingRaw(ctx, "gmail_otp_app_password_enc") != ""
+
+	if u != nil && u.Role != "admin" {
+		gmailEnabled = false
+		gmailEmail = ""
+		gmailPassConfigured = false
+	}
+	if u != nil {
+		var raw []byte
+		if err := s.Store.Pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key=$1`, "gmail_otp_user_"+u.ID).Scan(&raw); err == nil && len(raw) > 0 {
+			var cfg struct {
+				Enabled        bool   `json:"enabled"`
+				Email          string `json:"email"`
+				AppPasswordEnc string `json:"app_password_enc"`
+			}
+			if json.Unmarshal(raw, &cfg) == nil {
+				gmailEnabled = cfg.Enabled
+				gmailEmail = cfg.Email
+				gmailPassConfigured = cfg.AppPasswordEnc != ""
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"allow_registration":          allowReg,
+		"approval_mode":               approvalMode,
+		"gmail_otp_enabled":           gmailEnabled,
+		"gmail_otp_email":             gmailEmail,
+		"gmail_otp_password_configured": gmailPassConfigured,
+		"is_admin":                    u != nil && u.Role == "admin",
+	})
+}
+
+func (s *Server) handleUpdateSettingsPreferences(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	var body struct {
+		AllowRegistration  *bool   `json:"allow_registration"`
+		ApprovalMode       *string `json:"approval_mode"`
+		GmailOTPEnabled    *bool   `json:"gmail_otp_enabled"`
+		GmailOTPEmail      *string `json:"gmail_otp_email"`
+		GmailOTPAppPass    *string `json:"gmail_otp_app_password"`
+		ClearGmailPassword bool    `json:"clear_gmail_password"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid settings payload")
+		return
+	}
+
+	isAdmin := u != nil && u.Role == "admin"
+
+	if body.AllowRegistration != nil {
+		if !isAdmin {
+			writeErr(w, http.StatusForbidden, "only administrators can change registration access")
+			return
+		}
+		if err := s.setSettingJSON(ctx, "allow_registration", *body.AllowRegistration, "Allow public self-registration at /register (default false)"); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
+	if body.ApprovalMode != nil {
+		mode := strings.TrimSpace(*body.ApprovalMode)
+		if mode != "manual_review" && mode != "auto_consent_all" {
+			writeErr(w, http.StatusBadRequest, "approval_mode must be 'manual_review' or 'auto_consent_all'")
+			return
+		}
+		if err := s.setSettingJSON(ctx, "approval_mode", mode, "Application submission consent policy (manual_review or auto_consent_all)"); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		// Keep candidate_preferences.default_submission_policy in sync for the current user's profile
+		if cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID); err == nil {
+			pol := "fill_and_approve"
+			if mode == "auto_consent_all" {
+				pol = "auto_low_risk"
+			}
+			_, _ = s.Store.Pool.Exec(ctx, `UPDATE candidate_preferences SET default_submission_policy=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, pol)
+		}
+	}
+
+	// Gmail Auto-OTP configuration (AES-256-GCM encrypted in Vault!)
+	if body.GmailOTPEnabled != nil || body.GmailOTPEmail != nil || body.GmailOTPAppPass != nil || body.ClearGmailPassword {
+		// Load existing per-user config
+		var existing struct {
+			Enabled        bool   `json:"enabled"`
+			Email          string `json:"email"`
+			AppPasswordEnc string `json:"app_password_enc"`
+		}
+		if isAdmin {
+			existing.Enabled = strings.EqualFold(s.getSettingRaw(ctx, "gmail_otp_enabled"), "true")
+			existing.Email = s.getSettingRaw(ctx, "gmail_otp_email")
+			existing.AppPasswordEnc = s.getSettingRaw(ctx, "gmail_otp_app_password_enc")
+		}
+		var raw []byte
+		if err := s.Store.Pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key=$1`, "gmail_otp_user_"+u.ID).Scan(&raw); err == nil && len(raw) > 0 {
+			_ = json.Unmarshal(raw, &existing)
+		}
+
+		if body.GmailOTPEnabled != nil {
+			existing.Enabled = *body.GmailOTPEnabled
+		}
+		if body.GmailOTPEmail != nil {
+			existing.Email = strings.TrimSpace(*body.GmailOTPEmail)
+		}
+		if body.ClearGmailPassword {
+			existing.AppPasswordEnc = ""
+		} else if body.GmailOTPAppPass != nil && strings.TrimSpace(*body.GmailOTPAppPass) != "" {
+			cleanPass := gmailotp.NormalizeGmailAppPassword(*body.GmailOTPAppPass)
+			sealed, err := s.Vault.Seal(cleanPass, "gmail.otp")
+			if err != nil {
+				writeErr(w, http.StatusInternalServerError, "failed to encrypt Gmail App Password")
+				return
+			}
+			existing.AppPasswordEnc = sealed
+		}
+
+		if err := s.setSettingJSON(ctx, "gmail_otp_user_"+u.ID, existing, "Per-user encrypted Gmail IMAP Auto-OTP credentials"); err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if isAdmin {
+			_ = s.setSettingJSON(ctx, "gmail_otp_enabled", existing.Enabled, "Enable automatic Gmail IMAP OTP retrieval")
+			_ = s.setSettingJSON(ctx, "gmail_otp_email", existing.Email, "Gmail address for automatic OTP retrieval")
+			_ = s.setSettingJSON(ctx, "gmail_otp_app_password_enc", existing.AppPasswordEnc, "Vault-encrypted Gmail App Password")
+		}
+	}
+
+	s.Store.RecordAudit(ctx, &u.ID, u.Email, "settings.preferences.update", "setting", "preferences", clientIP(r), "success", nil)
+	s.handleGetSettingsPreferences(w, r)
+}
+
+func (s *Server) handleTestGmailIMAP(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	var body struct {
+		Email       string `json:"email"`
+		AppPassword string `json:"app_password"`
+	}
+	_ = decodeJSON(r, &body)
+
+	email := strings.TrimSpace(body.Email)
+	pass := strings.TrimSpace(body.AppPassword)
+
+	// If password omitted in test request, fall back to the saved encrypted password for this user!
+	if pass == "" || email == "" {
+		var raw []byte
+		if err := s.Store.Pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key=$1`, "gmail_otp_user_"+u.ID).Scan(&raw); err == nil && len(raw) > 0 {
+			var cfg struct {
+				Email          string `json:"email"`
+				AppPasswordEnc string `json:"app_password_enc"`
+			}
+			if json.Unmarshal(raw, &cfg) == nil {
+				if email == "" {
+					email = cfg.Email
+				}
+				if pass == "" && cfg.AppPasswordEnc != "" {
+					if dec, err := s.Vault.Open(cfg.AppPasswordEnc, "gmail.otp"); err == nil {
+						pass = dec
+					}
+				}
+			}
+		}
+		if u.Role == "admin" {
+			if email == "" {
+				email = s.getSettingRaw(ctx, "gmail_otp_email")
+			}
+			if pass == "" {
+				if enc := s.getSettingRaw(ctx, "gmail_otp_app_password_enc"); enc != "" {
+					if dec, err := s.Vault.Open(enc, "gmail.otp"); err == nil {
+						pass = dec
+					}
+				}
+			}
+		}
+	}
+
+	testCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	msgCount, err := gmailotp.TestGmailIMAP(testCtx, email, pass)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      false,
+			"message": err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":               true,
+		"email":            email,
+		"mailbox_messages": msgCount,
+		"message":          fmt.Sprintf("Connected to Gmail IMAP (%s) over TLS 1.2+ — INBOX has %d messages. Auto-OTP is ready!", email, msgCount),
+	})
+}
+
+func (s *Server) handleGetOnboardingStatus(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	prof, err := s.Candidate.GetFullProfile(ctx, u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	completed := false
+	explicitlySet := false
+	var raw []byte
+	if err := s.Store.Pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key=$1`, "onboarding_user_"+u.ID).Scan(&raw); err == nil && len(raw) > 0 {
+		var st struct {
+			Completed bool `json:"completed"`
+		}
+		if json.Unmarshal(raw, &st) == nil {
+			completed = st.Completed
+			explicitlySet = true
+		}
+	}
+	// Existing pre-configured accounts with uploaded CVs or populated profiles don't get nagged unless they reopen the guide.
+	if !explicitlySet && (len(prof.CVVersions) > 0 || len(prof.UploadedDocuments) > 0 || prof.CompletenessScore >= 40) {
+		completed = true
+	}
+
+	citizenship := ""
+	if rawMeta := s.getSettingRaw(ctx, "candidate_meta_"+u.ID); rawMeta != "" {
+		var meta map[string]string
+		if json.Unmarshal([]byte(rawMeta), &meta) == nil {
+			citizenship = meta["citizenship"]
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"onboarding_completed": completed,
+		"has_cv":               len(prof.CVVersions) > 0 || len(prof.UploadedDocuments) > 0,
+		"profile": map[string]any{
+			"full_name":   prof.FullName,
+			"email":       prof.Email,
+			"telephone":   prof.Telephone,
+			"city":        prof.City,
+			"country":     prof.Country,
+			"citizenship": citizenship,
+			"headline":    prof.Headline,
+		},
+	})
+}
+
+func (s *Server) handleCompleteOnboarding(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	var body struct {
+		Completed   *bool  `json:"completed"`
+		FullName    string `json:"full_name"`
+		Telephone   string `json:"telephone"`
+		City        string `json:"city"`
+		Country     string `json:"country"`
+		Citizenship string `json:"citizenship"`
+		Headline    string `json:"headline"`
+	}
+	_ = decodeJSON(r, &body)
+
+	upd := map[string]any{}
+	if strings.TrimSpace(body.FullName) != "" {
+		upd["full_name"] = strings.TrimSpace(body.FullName)
+	}
+	if strings.TrimSpace(body.Telephone) != "" {
+		upd["telephone"] = strings.TrimSpace(body.Telephone)
+	}
+	if strings.TrimSpace(body.City) != "" {
+		upd["city"] = strings.TrimSpace(body.City)
+	}
+	if strings.TrimSpace(body.Country) != "" {
+		upd["country"] = strings.TrimSpace(body.Country)
+	}
+	if strings.TrimSpace(body.Headline) != "" {
+		upd["headline"] = strings.TrimSpace(body.Headline)
+	}
+	if len(upd) > 0 {
+		_, _ = s.Candidate.UpdateProfile(ctx, u.ID, upd)
+	}
+	if strings.TrimSpace(body.Citizenship) != "" {
+		_ = s.setSettingJSON(ctx, "candidate_meta_"+u.ID, map[string]string{
+			"citizenship": strings.TrimSpace(body.Citizenship),
+		}, "Dynamic candidate citizenship & metadata")
+	}
+
+	isDone := true
+	if body.Completed != nil {
+		isDone = *body.Completed
+	}
+	_ = s.setSettingJSON(ctx, "onboarding_user_"+u.ID, map[string]any{
+		"completed":    isDone,
+		"completed_at": time.Now().UTC().Format(time.RFC3339),
+	}, "First-time user onboarding status")
+
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "onboarding_completed": isDone})
 }

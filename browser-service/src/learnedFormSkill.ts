@@ -294,23 +294,23 @@ export function classifyErrorFieldStrategy(label: string): string {
 export function resolveStrategyValue(strategy: string, label: string, inputType: string, f: Record<string, string>): string {
   switch (strategy) {
     case "education_school":
-      return f.school || "Kadir Has University";
+      return f.school || "";
     case "education_degree":
-      return f.degree || "Master's Degree";
+      return f.degree || "";
     case "education_discipline":
-      return f.discipline || "Cybersecurity";
+      return f.discipline || "";
     case "education_year":
-      return f.graduation_year || "2027";
+      return f.graduation_year || "";
     case "citizenship":
-      return f.citizenship || "Ghana";
+      return f.citizenship || f.country || "";
     case "language_fluent":
-      return "English";
+      return (f.languages || "English").split(",")[0].trim() || "English";
     case "salary_numeric":
-      return inputType === "number" || /gbp|eur|usd|gross|annual|ote|amount|number|desired|expectation/i.test(label) ? "55000" : "Negotiable";
+      return inputType === "number" || /gbp|eur|usd|gross|annual|ote|amount|number|desired|expectation/i.test(label) ? (f.min_salary || "55000") : "Negotiable";
     case "current_employer":
-      return f.current_employer || "Comsec Technology Solutions Ltd.";
+      return f.current_employer || "";
     case "current_title":
-      return f.current_title || f.current_role || "IT & Cybersecurity Engineer";
+      return f.current_title || f.current_role || f.headline || "";
     case "source_channel":
       return f.source || "Job Board";
     case "date_or_immediate":
@@ -323,7 +323,7 @@ export function resolveStrategyValue(strategy: string, label: string, inputType:
     case "eeo_decline":
       return "Decline to self-identify";
     case "location_city":
-      return f.city ? `${f.city}, ${f.country || "Turkiye"}` : "Istanbul, Turkiye";
+      return f.city && f.country ? `${f.city}, ${f.country}` : (f.city || f.country || "");
     case "phone":
       return f.phone || "";
     default:
@@ -436,21 +436,21 @@ export function resolveTruthfulScreeningAnswer(fieldKey: string, label: string, 
       return String(Math.round(candYoe));
     }
     case "city":
-      return f.city && f.country ? `${f.city}, ${f.country}` : (f.city || "");
+      return f.city && f.country ? `${f.city}, ${f.country}` : (f.city || f.country || "");
     case "school":
-      return f.school || "Kadir Has University";
+      return f.school || "";
     case "degree":
-      return f.degree || "Master's Degree";
+      return f.degree || "";
     case "discipline":
-      return f.discipline || "Cybersecurity";
+      return f.discipline || "";
     case "graduation_year":
-      return f.graduation_year || "2027";
+      return f.graduation_year || "";
     case "citizenship":
-      return f.citizenship || "Ghana";
+      return f.citizenship || f.country || "";
     case "languages_fluent":
-      return "English";
+      return (f.languages || "English").split(",")[0].trim() || "English";
     case "current_title":
-      return f.current_title || f.current_role || f.headline || "IT & Cybersecurity Engineer";
+      return f.current_title || f.current_role || f.headline || "";
     default:
       return f[fieldKey] || "";
   }

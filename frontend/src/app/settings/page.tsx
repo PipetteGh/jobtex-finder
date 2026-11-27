@@ -1,8 +1,26 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Bell, Database, Gauge, Shield, Terminal, Users } from "lucide-react";
+import {
+  Bell,
+  CheckCircle2,
+  Database,
+  Gauge,
+  Mail,
+  Rocket,
+  Shield,
+  ShieldCheck,
+  Sparkles,
+  Terminal,
+  UserPlus,
+  Users,
+} from "lucide-react";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Switch } from "@/components/ui/switch";
 import {
   MessageScroller,
   MessageScrollerContent,
@@ -28,6 +46,18 @@ export default function SettingsPage() {
   const [logConnected, setLogConnected] = useState(false);
   const [msg, setMsg] = useState("");
 
+  // Automation, Gmail Auto-OTP & Public Registration Preferences
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [allowRegistration, setAllowRegistration] = useState(false);
+  const [approvalMode, setApprovalMode] = useState<"manual_review" | "auto_consent_all">("manual_review");
+  const [gmailEnabled, setGmailEnabled] = useState(false);
+  const [gmailEmail, setGmailEmail] = useState("");
+  const [gmailAppPassword, setGmailAppPassword] = useState("");
+  const [gmailPassConfigured, setGmailPassConfigured] = useState(false);
+  const [savingPrefs, setSavingPrefs] = useState(false);
+  const [testingGmail, setTestingGmail] = useState(false);
+  const [gmailTest, setGmailTest] = useState<{ ok: boolean; message: string } | null>(null);
+
   // New user form
   const [uEmail, setUEmail] = useState("");
   const [uName, setUName] = useState("");
@@ -40,8 +70,9 @@ export default function SettingsPage() {
   const [chTarget, setChTarget] = useState("");
 
   const load = async () => {
-    const [st, us, ch, au, eg, lg] = await Promise.all([
+    const [st, prefs, us, ch, au, eg, lg] = await Promise.all([
       apiFetch("/api/settings").catch(() => null),
+      apiFetch<any>("/api/settings/preferences").catch(() => null),
       apiFetch<{ users: any[] }>("/api/users").catch(() => ({ users: [] })),
       apiFetch<{ channels: any[] }>("/api/notifications/channels").catch(() => ({ channels: [] })),
       apiFetch<{ audit_logs: any[] }>("/api/audit-logs").catch(() => ({ audit_logs: [] })),
@@ -49,6 +80,14 @@ export default function SettingsPage() {
       apiFetch<{ logs: any[] }>("/api/logs").catch(() => ({ logs: [] })),
     ]);
     setSettingsData(st);
+    if (prefs) {
+      setIsAdmin(Boolean(prefs.is_admin));
+      setAllowRegistration(Boolean(prefs.allow_registration));
+      setApprovalMode(prefs.approval_mode === "auto_consent_all" ? "auto_consent_all" : "manual_review");
+      setGmailEnabled(Boolean(prefs.gmail_otp_enabled));
+      setGmailEmail(prefs.gmail_otp_email || "");
+      setGmailPassConfigured(Boolean(prefs.gmail_otp_password_configured));
+    }
     setUsers(us.users || []);
     setChannels(ch.channels || []);
     setAudits(au.audit_logs || []);
@@ -72,6 +111,49 @@ export default function SettingsPage() {
     });
     return () => es.close();
   }, []);
+
+  const savePreferences = async (patch: Record<string, any>, successMessage: string) => {
+    setSavingPrefs(true);
+    setMsg("");
+    try {
+      const updated = await apiFetch<any>("/api/settings/preferences", {
+        method: "PUT",
+        body: JSON.stringify(patch),
+      });
+      setAllowRegistration(Boolean(updated.allow_registration));
+      setApprovalMode(updated.approval_mode === "auto_consent_all" ? "auto_consent_all" : "manual_review");
+      setGmailEnabled(Boolean(updated.gmail_otp_enabled));
+      setGmailEmail(updated.gmail_otp_email || "");
+      setGmailPassConfigured(Boolean(updated.gmail_otp_password_configured));
+      if (patch.gmail_otp_app_password || patch.clear_gmail_password) {
+        setGmailAppPassword("");
+      }
+      setMsg(successMessage);
+    } catch (err: any) {
+      setMsg(`Settings error: ${err.message}`);
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
+
+  const handleTestGmail = async () => {
+    setTestingGmail(true);
+    setGmailTest(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; message: string }>("/api/settings/gmail/test", {
+        method: "POST",
+        body: JSON.stringify({
+          email: gmailEmail,
+          app_password: gmailAppPassword,
+        }),
+      });
+      setGmailTest(res);
+    } catch (err: any) {
+      setGmailTest({ ok: false, message: err.message || "Gmail connection test failed" });
+    } finally {
+      setTestingGmail(false);
+    }
+  };
 
   const switchEgressProfile = async (profile: string) => {
     setMsg("");
@@ -133,23 +215,254 @@ export default function SettingsPage() {
     }
   };
 
+  const openOnboardingGuide = () => {
+    window.dispatchEvent(new CustomEvent("jobtex:open-onboarding"));
+  };
+
   const activeProfile = egress?.profile?.name || "balanced";
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold">System Settings, Egress Governor & Live Logs</h1>
+          <h1 className="text-2xl font-bold">System Settings, Auto-OTP & Access Control</h1>
           <p className="text-sm text-[var(--fg-muted)]">
-            Runtime portal politeness pacing, live backend SSE log stream, RBAC accounts, encrypted notifications, backups, and audit logs.
+            Gmail Auto-OTP verification, application consent mode, self-registration controls, egress pacing, live logs, RBAC accounts, and backups.
           </p>
         </div>
-        <button onClick={triggerBackup} className="btn-primary text-xs flex items-center gap-1.5">
-          <Database className="w-4 h-4" /> Create Encrypted Backup
-        </button>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={openOnboardingGuide}>
+            <Sparkles className="w-4 h-4 text-teal-500" /> Onboarding Guide
+          </Button>
+          <button onClick={triggerBackup} className="btn-primary text-xs flex items-center gap-1.5">
+            <Database className="w-4 h-4" /> Create Encrypted Backup
+          </button>
+        </div>
       </div>
 
       {msg && <div className="card p-3 text-sm bg-teal-500/10 border-teal-500/30">{msg}</div>}
+
+      {/* 1. Gmail Account Auto-OTP Verification */}
+      <Card className="border-[var(--border)] bg-[var(--surface)]">
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Mail className="w-4 h-4 text-teal-500" /> Gmail Auto-OTP Verification (TLS IMAP)
+              </CardTitle>
+              <CardDescription>
+                Connect your Gmail account with a Google App Password so employer verification OTP codes (Greenhouse 8-char codes, 6-digit security codes) are read over TLS 1.2+ IMAP and submitted automatically — cutting human-in-the-loop friction.
+              </CardDescription>
+            </div>
+            <div className="flex items-center gap-2.5">
+              <Badge variant="secondary" className={gmailEnabled && gmailPassConfigured ? "bg-emerald-500/15 text-emerald-500" : ""}>
+                {gmailEnabled && gmailPassConfigured ? "Auto-OTP Active (Vault-Encrypted)" : "Manual OTP Mode"}
+              </Badge>
+              <Switch
+                checked={gmailEnabled}
+                onCheckedChange={(checked) => {
+                  setGmailEnabled(checked);
+                  savePreferences(
+                    { gmail_otp_enabled: checked },
+                    checked ? "Gmail Auto-OTP enabled." : "Gmail Auto-OTP paused — using manual /approvals OTP."
+                  );
+                }}
+              />
+            </div>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="text-xs font-medium">Gmail Address</label>
+              <Input
+                type="email"
+                value={gmailEmail}
+                onChange={(e) => setGmailEmail(e.target.value)}
+                placeholder="yourname@gmail.com"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium flex items-center justify-between">
+                <span>Google 16-Character App Password</span>
+                {gmailPassConfigured && (
+                  <span className="text-[11px] text-emerald-500 flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" /> AES-256-GCM Encrypted
+                  </span>
+                )}
+              </label>
+              <Input
+                type="password"
+                value={gmailAppPassword}
+                onChange={(e) => setGmailAppPassword(e.target.value)}
+                placeholder={gmailPassConfigured ? "Saved in Vault (paste new password to replace)" : "abcd efgh ijkl mnop"}
+              />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <p className="text-xs text-[var(--fg-muted)]">
+              Enable 2-Step Verification on Google, then generate an App Password at{" "}
+              <span className="font-mono text-[var(--fg)]">myaccount.google.com/apppasswords</span>. Stored encrypted in Jobtex Vault and never displayed again.
+            </p>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={testingGmail || (!gmailEmail && !gmailPassConfigured)}
+                onClick={handleTestGmail}
+              >
+                {testingGmail ? "Testing IMAP…" : "Test Connection"}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={savingPrefs}
+                className="bg-teal-600 hover:bg-teal-700 text-white"
+                onClick={() =>
+                  savePreferences(
+                    {
+                      gmail_otp_enabled: gmailEnabled,
+                      gmail_otp_email: gmailEmail,
+                      ...(gmailAppPassword.trim() ? { gmail_otp_app_password: gmailAppPassword.trim() } : {}),
+                    },
+                    "Gmail Auto-OTP settings encrypted and saved."
+                  )
+                }
+              >
+                {savingPrefs ? "Saving…" : "Save Gmail Settings"}
+              </Button>
+            </div>
+          </div>
+          {gmailTest && (
+            <Alert variant={gmailTest.ok ? "default" : "destructive"} className={gmailTest.ok ? "border-emerald-500/40 bg-emerald-500/10" : ""}>
+              <AlertTitle>{gmailTest.ok ? "Gmail IMAP Connected" : "Connection Check Failed"}</AlertTitle>
+              <AlertDescription>{gmailTest.message}</AlertDescription>
+            </Alert>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 2. Approval / Consent Mode + 3. Public Registration Access */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <Card className="lg:col-span-2 border-[var(--border)] bg-[var(--surface)]">
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <ShieldCheck className="w-4 h-4 text-teal-500" /> Application Approval &amp; Consent Policy
+                </CardTitle>
+                <CardDescription>
+                  Choose whether agents pause for your manual approval before submitting, or automatically consent to standard GDPR/application declarations and submit end-to-end.
+                </CardDescription>
+              </div>
+              <Badge variant="secondary" className="uppercase text-[10px]">
+                {approvalMode === "auto_consent_all" ? "Auto-Consent Active" : "Manual Review"}
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              disabled={savingPrefs}
+              onClick={() =>
+                savePreferences(
+                  { approval_mode: "manual_review" },
+                  "Approval policy switched to Manual Review — you will approve before submitting."
+                )
+              }
+              className={`rounded-xl border p-3.5 text-left transition ${
+                approvalMode === "manual_review"
+                  ? "border-teal-500 bg-teal-500/10"
+                  : "border-[var(--border)] bg-[var(--surface-muted)] hover:border-teal-500/50"
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-teal-500" /> Approve Before Submitting
+                </span>
+                {approvalMode === "manual_review" && <Badge variant="secondary">Active</Badge>}
+              </div>
+              <p className="text-[11px] text-[var(--fg-muted)] mt-1.5">
+                Fills forms, uploads your dynamic CV &amp; cover letter, and pauses in <strong>Approvals</strong> so you can review and approve legal declarations before submission.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              disabled={savingPrefs}
+              onClick={() =>
+                savePreferences(
+                  { approval_mode: "auto_consent_all" },
+                  "Approval policy switched to Auto-Consent Everything — standard declarations auto-submit (CAPTCHAs still pause safely)."
+                )
+              }
+              className={`rounded-xl border p-3.5 text-left transition ${
+                approvalMode === "auto_consent_all"
+                  ? "border-emerald-500 bg-emerald-500/10"
+                  : "border-[var(--border)] bg-[var(--surface-muted)] hover:border-emerald-500/50"
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs font-semibold">
+                <span className="flex items-center gap-1.5">
+                  <Rocket className="w-4 h-4 text-emerald-500" /> Auto-Approve &amp; Consent All
+                </span>
+                {approvalMode === "auto_consent_all" && <Badge variant="secondary">Active</Badge>}
+              </div>
+              <p className="text-[11px] text-[var(--fg-muted)] mt-1.5">
+                Automatically consents to privacy/GDPR/application declarations and submits immediately. Interactive CAPTCHAs and login walls always still pause cleanly for human assistance.
+              </p>
+            </button>
+          </CardContent>
+        </Card>
+
+        {/* Public Self-Registration Toggle (Default OFF) */}
+        <Card className="border-[var(--border)] bg-[var(--surface)]">
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <UserPlus className="w-4 h-4 text-teal-500" /> Allow Registration
+              </CardTitle>
+              <Badge
+                variant="secondary"
+                className={allowRegistration ? "bg-emerald-500/15 text-emerald-500" : "bg-amber-500/15 text-amber-500"}
+              >
+                {allowRegistration ? "Open (/register)" : "Off (Default)"}
+              </Badge>
+            </div>
+            <CardDescription>
+              Controls whether visitors see a <strong>Register</strong> link on the login page and can create new accounts with first-time onboarding.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <div className="flex items-center justify-between rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] p-3">
+              <div>
+                <div className="text-xs font-semibold">Allow Public Self-Registration</div>
+                <div className="text-[11px] text-[var(--fg-muted)]">
+                  {allowRegistration
+                    ? "Users can click Register on /login and complete onboarding."
+                    : "Disabled by default — only admins can provision accounts."}
+                </div>
+              </div>
+              <Switch
+                checked={allowRegistration}
+                disabled={!isAdmin || savingPrefs}
+                onCheckedChange={(checked) =>
+                  savePreferences(
+                    { allow_registration: checked },
+                    checked
+                      ? "Public registration enabled — the Register link is now live on /login."
+                      : "Public registration turned OFF — /register is now locked."
+                  )
+                }
+              />
+            </div>
+            {!isAdmin && (
+              <p className="text-[11px] text-[var(--fg-muted)]">Only administrator accounts can modify registration access.</p>
+            )}
+          </CardContent>
+        </Card>
+      </div>
 
       {/* Outbound Egress Politeness Governor */}
       <div className="card p-4 space-y-3">

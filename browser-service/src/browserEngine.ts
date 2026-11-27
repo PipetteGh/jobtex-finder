@@ -1162,7 +1162,7 @@ export class BrowserEngine {
                 pickIdx = allTexts.findIndex((t) => /\bfluent\b|\bc1\b|\bc2\b|proficient|advanced|full professional|native|bilingual/i.test(t));
               }
               if (pickIdx < 0 && /none|basic|a1/i.test(lowerVal)) {
-                pickIdx = allTexts.findIndex((t) => /\bnone\b|no knowledge|not applicable|\ba1\b|\bbasic\b|beginner|elementary/i.test(t));
+                pickIdx = allTexts.findIndex((t) => /\bnone\b|no knowledge|not applicable|no\s+(german|dutch|french|turkish|greek|spanish)|don['’]t speak|\ba1\b|\bbasic\b|beginner|elementary|zero/i.test(t));
               }
               if (pickIdx < 0 && /job board/i.test(lowerVal)) {
                 pickIdx = allTexts.findIndex((t) => /job board|arbeitnow|linkedin|online|website|other|careers/i.test(t));
@@ -1345,19 +1345,19 @@ export class BrowserEngine {
             if (/gender|transgender|self-identification|race|ethnicity|hispanic|latino|veteran|disability|how do you identify/i.test(cand.label)) {
               val = "Decline to self-identify";
             } else if (/country of citizenship|citizenship|nationality/i.test(cand.label)) {
-              val = f.citizenship || "Ghana";
+              val = f.citizenship || f.country || "";
             } else if (/languages?\s*(you\s*speak|spoken|fluently)|select all.*languages/i.test(cand.label)) {
-              val = "English";
+              val = (f.languages || "English").split(",")[0].trim() || "English";
             } else if (/\bschool\b|\buniversity\b|\binstitution\b/i.test(cand.label)) {
-              val = f.school || "Kadir Has University";
+              val = f.school || "";
             } else if (/\bdegree\b|\bqualification\b/i.test(cand.label)) {
-              val = f.degree || "Master's Degree";
+              val = f.degree || "";
             } else if (/\bdiscipline\b|\bmajor\b|\bfield of study\b/i.test(cand.label)) {
-              val = f.discipline || "Cybersecurity";
+              val = f.discipline || "";
             } else if (/end_date\.year|end date.*year|graduation\s*year/i.test(cand.label)) {
-              val = f.graduation_year || "2027";
+              val = f.graduation_year || "";
             } else if (/start_date\.year|start date.*year/i.test(cand.label)) {
-              val = "2025";
+              val = f.education_start_year || "";
             } else if (/start date.*month|end date.*month/i.test(cand.label)) {
               val = "09";
             } else if (/u\.s\.\s*citizen|us citizen|lawful permanent resident|export control|previously worked|former employee|worked at|employed by|ever been employed|restrictive covenant|non-compete|non-solicitation|convictions|cautions|criminal|gaps? of|active patient|pre-booked|planned time off/i.test(cand.label)) {
@@ -1365,23 +1365,26 @@ export class BrowserEngine {
             } else if (/over the age of 18|18 years|legal age|at least 18|office-based|work from our office|days per week|on-site|in-office|commute|hybrid|ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|i confirm|confirm that|consent|policy|comfortable to undertake|willing to travel|travel for work|relocat/i.test(cand.label)) {
               val = "Yes";
             } else if (/zip|postal|postleitzahl|postcode|posta kodu/i.test(cand.label)) {
-              val = /turk|türk/i.test(f.country || "") ? "34083" : "00233";
+              val = f.postal_code || "";
             } else if (/most recent employer|current employer|current company|recent company|company name/i.test(cand.label)) {
-              val = f.current_employer || "Comsec Technology Solutions Ltd.";
+              val = f.current_employer || "";
             } else if (/most recent job title|job title|current title|recent title|current role/i.test(cand.label)) {
-              val = f.current_title || f.current_role || "IT & Cybersecurity Engineer";
+              val = f.current_title || f.current_role || f.headline || "";
+            } else if (/github|git\s*lab|bitbucket|code\s*repository|portfolio|personal\s*website/i.test(cand.label)) {
+              const link = f.github || f.linkedin || f.portfolio || "";
+              val = link || (cand.type === "url" ? "" : "N/A");
             } else if (/where have you learned|where did you (hear|find|learn|see)|how did you hear|heard about|learn about|campus event|career fair/i.test(cand.label)) {
               val = f.source || "Job Board";
             } else if (/location|city|residence|stadt|ort|şehir|konum/i.test(cand.label)) {
-              val = f.city ? `${f.city}, ${f.country || "Turkiye"}` : "Istanbul, Turkiye";
+              val = f.city && f.country ? `${f.city}, ${f.country}` : (f.city || f.country || "");
             } else if (/start|starta|available|tillgänglig|eintritt|beginn|verfügbar/i.test(cand.label)) {
               val = f.notice_period || "Immediately";
             } else if (/work permit|arbeitserlaubnis|visa|authorization|sponsorship/i.test(cand.label)) {
-              val = f.work_authorization || "Require sponsorship / open to relocation";
+              val = f.work_authorization || (f.visa_sponsorship_req === "true" ? "Require sponsorship / open to relocation" : "Authorized to work");
             } else if (/\bsalutation\b|\banrede\b|\bprefix\b/i.test(cand.label)) {
-              val = "Mr.";
+              val = "Mx.";
             } else if (/salary|compensation|ote\b|gehalt|lön|löneanspråk|maaş/i.test(cand.label)) {
-              val = cand.type === "number" || /gbp|eur|usd|gross|annual|ote|expectation|desired/i.test(cand.label) ? "55000" : "Negotiable";
+              val = cand.type === "number" || /gbp|eur|usd|gross|annual|ote|expectation|desired/i.test(cand.label) ? (f.min_salary || "55000") : "Negotiable";
             } else if (cand.isCombobox) {
               val = "Yes";
             } else if (cand.tag === "select") {
@@ -1494,7 +1497,7 @@ export class BrowserEngine {
               try { targetBtn.click(); } catch { }
             }
           }
-        }, f.country || "Turkiye").catch(() => undefined);
+        }, f.country || "").catch(() => undefined);
 
         // 4. Universal File Upload Handler (handles Ashby _systemfield_resume, iframes, async S3 upload wait, skips Autofill box safely!)
         // Always uploads with clean professional candidate filenames (CV_FirstName_LastName.pdf / Cover_Letter_FirstName_LastName.pdf)

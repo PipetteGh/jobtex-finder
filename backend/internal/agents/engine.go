@@ -22,9 +22,11 @@ import (
 	"github.com/jobtex-finder/backend/internal/browserclient"
 	"github.com/jobtex-finder/backend/internal/candidate"
 	"github.com/jobtex-finder/backend/internal/db"
+	"github.com/jobtex-finder/backend/internal/gmailotp"
 	"github.com/jobtex-finder/backend/internal/llm"
 	"github.com/jobtex-finder/backend/internal/matching"
 	"github.com/jobtex-finder/backend/internal/portals"
+	"github.com/jobtex-finder/backend/internal/security"
 	"github.com/jobtex-finder/backend/internal/skills"
 )
 
@@ -44,6 +46,7 @@ type Engine struct {
 	hub       *EventHub
 	notifier  Notifier
 	skills    *skills.Service
+	vault     *security.Vault
 
 	mu          sync.Mutex
 	otpMu       sync.Mutex
@@ -81,6 +84,116 @@ func NewEngine(store *db.Store, router *llm.Router, candSvc *candidate.Service, 
 // SetSkills attaches the Skills Runtime Engine so workers dynamically load and meter relevant SKILL.md playbooks.
 func (e *Engine) SetSkills(svc *skills.Service) {
 	e.skills = svc
+}
+
+// SetVault attaches the AES-256-GCM vault so workers can decrypt user-configured Gmail App Passwords for Auto-OTP.
+func (e *Engine) SetVault(v *security.Vault) {
+	e.vault = v
+}
+
+func (e *Engine) getSettingString(ctx context.Context, key, def string) string {
+	var val string
+	if err := e.store.Pool.QueryRow(ctx, `SELECT COALESCE(value_json #>> '{}', '') FROM system_settings WHERE setting_key=$1`, key).Scan(&val); err == nil && strings.TrimSpace(val) != "" {
+		return strings.TrimSpace(val)
+	}
+	return def
+}
+
+func (e *Engine) getSettingBool(ctx context.Context, key string, def bool) bool {
+	var raw string
+	if err := e.store.Pool.QueryRow(ctx, `SELECT COALESCE(value_json #>> '{}', '') FROM system_settings WHERE setting_key=$1`, key).Scan(&raw); err == nil && strings.TrimSpace(raw) != "" {
+		return strings.EqualFold(strings.TrimSpace(raw), "true") || strings.TrimSpace(raw) == "1"
+	}
+	return def
+}
+
+// resolveGmailOTPCredentials checks per-user Gmail IMAP Auto-OTP credentials first, then global admin credentials.
+func (e *Engine) resolveGmailOTPCredentials(ctx context.Context, userID string) (email, appPass string, enabled bool) {
+	if e.vault == nil {
+		return "", "", false
+	}
+	if userID != "" {
+		var raw []byte
+		if err := e.store.Pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key=$1`, "gmail_otp_user_"+userID).Scan(&raw); err == nil && len(raw) > 0 {
+			var cfg struct {
+				Enabled        bool   `json:"enabled"`
+				Email          string `json:"email"`
+				AppPasswordEnc string `json:"app_password_enc"`
+			}
+			if json.Unmarshal(raw, &cfg) == nil && cfg.Enabled && cfg.Email != "" && cfg.AppPasswordEnc != "" {
+				if plain, err := e.vault.Open(cfg.AppPasswordEnc, "gmail.otp"); err == nil && plain != "" {
+					return cfg.Email, plain, true
+				}
+			}
+		}
+	}
+	if !e.getSettingBool(ctx, "gmail_otp_enabled", false) {
+		return "", "", false
+	}
+	email = e.getSettingString(ctx, "gmail_otp_email", "")
+	enc := e.getSettingString(ctx, "gmail_otp_app_password_enc", "")
+	if email == "" || enc == "" {
+		return "", "", false
+	}
+	plain, err := e.vault.Open(enc, "gmail.otp")
+	if err != nil || strings.TrimSpace(plain) == "" {
+		return "", "", false
+	}
+	return email, plain, true
+}
+
+// tryAutoGmailOTP polls the user's configured Gmail mailbox via TLS IMAP for up to 35s to auto-submit employer verification OTPs.
+func (e *Engine) tryAutoGmailOTP(ctx context.Context, appID, taskID, workerID, userID, otpSessionID, emp, pos string, triggeredAt time.Time) (*browserclient.ApplyResponse, bool) {
+	gmailEmail, appPass, ok := e.resolveGmailOTPCredentials(ctx, userID)
+	if !ok {
+		return nil, false
+	}
+	e.useSkill(ctx, "greenhouse-otp-coordinator", "browser_automation", taskID, "", "gmail-auto-otp:"+appID)
+	e.hub.Publish(ctx, ActivityEvent{
+		TaskID: taskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "gmail_auto_otp_polling", Severity: "info",
+		Message: fmt.Sprintf("Checking connected Gmail (%s) via TLS IMAP for %s verification OTP code…", gmailEmail, emp),
+		Data:    map[string]any{"application_id": appID, "otp_session_id": otpSessionID},
+	})
+	for attempt := 0; attempt < 7; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return nil, false
+			case <-time.After(5 * time.Second):
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+				return nil, false
+			case <-time.After(4 * time.Second):
+			}
+		}
+		pollCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
+		code, subj, err := gmailotp.FetchLatestApplicationOTP(pollCtx, gmailEmail, appPass, emp, triggeredAt)
+		cancel()
+		if err != nil {
+			log.Printf("[gmail-otp] poll #%d for %s @ %s failed: %v", attempt+1, pos, emp, err)
+			continue
+		}
+		if strings.TrimSpace(code) == "" {
+			continue
+		}
+		e.hub.Publish(ctx, ActivityEvent{
+			TaskID: taskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "gmail_auto_otp_found", Severity: "success",
+			Message: fmt.Sprintf("Gmail Auto-OTP extracted verification code for %s @ %s (subject: %q) — submitting automatically!", pos, emp, subj),
+			Data:    map[string]any{"application_id": appID, "subject": subj},
+		})
+		e.recordAppEvent(ctx, appID, "submitting", "submitting", "gmail_auto_otp", fmt.Sprintf("Extracted OTP code from Gmail (%q) and submitting into live browser session.", subj))
+		otpResp, submitErr := e.browser.SubmitOTP(ctx, &appID, workerID, otpSessionID, code)
+		if submitErr != nil {
+			log.Printf("[gmail-otp] SubmitOTP failed for %s: %v", appID, submitErr)
+			return nil, false
+		}
+		if otpResp != nil && !otpResp.OTPRequired {
+			return otpResp, true
+		}
+	}
+	return nil, false
 }
 
 func (e *Engine) useSkill(ctx context.Context, slug, agentRole, taskID, intentID, args string) {
@@ -937,7 +1050,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		}
 	}
 
-	// Map ONLY verified candidate fields (never invent answers!)
+	// Map ONLY verified candidate fields dynamically for this specific user/candidate (NEVER hardcode another user's details!)
 	firstName, lastName := splitName(prof.FullName)
 	var langNames []string
 	for _, l := range prof.Languages {
@@ -947,6 +1060,18 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	}
 	if len(langNames) == 0 {
 		langNames = []string{"English"}
+	}
+	// Resolve candidate's citizenship dynamically from saved candidate metadata (or fallback to their own country).
+	citizenship := strings.TrimSpace(prof.Country)
+	if rawMeta := e.getSettingString(ctx, "candidate_meta_"+prof.UserID, ""); rawMeta != "" {
+		var meta map[string]string
+		if json.Unmarshal([]byte(rawMeta), &meta) == nil && strings.TrimSpace(meta["citizenship"]) != "" {
+			citizenship = strings.TrimSpace(meta["citizenship"])
+		}
+	}
+	postalCode := ""
+	if m := regexp.MustCompile(`\b\d{4,6}\b`).FindString(prof.Address); m != "" {
+		postalCode = m
 	}
 	fields := map[string]string{
 		"full_name":            prof.FullName,
@@ -958,6 +1083,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		"country":              prof.Country,
 		"city":                 prof.City,
 		"address":              prof.Address,
+		"postal_code":          postalCode,
 		"linkedin":             prof.LinkedInURL,
 		"github":               prof.GitHubURL,
 		"portfolio":            prof.PortfolioURL,
@@ -965,7 +1091,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		"current_title":        nonEmpty(prof.CurrentRole, prof.Headline),
 		"notice_period":        prof.NoticePeriod,
 		"work_authorization":   prof.WorkAuthorization,
-		"citizenship":          "Ghana",
+		"citizenship":          citizenship,
 		"languages":            strings.Join(langNames, ", "),
 		"years_of_experience":  fmt.Sprintf("%.1f", prof.YearsOfExperience),
 		"visa_sponsorship_req": fmt.Sprintf("%t", prof.VisaSponsorshipReq),
@@ -981,19 +1107,32 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		fields["school"] = prof.Education[0].Institution
 		fields["degree"] = prof.Education[0].Degree
 		fields["discipline"] = prof.Education[0].FieldOfStudy
+		if start := strings.TrimSpace(prof.Education[0].StartDate); len(start) >= 4 {
+			fields["education_start_year"] = start[:4]
+		}
 		if end := strings.TrimSpace(prof.Education[0].EndDate); len(end) >= 4 {
 			fields["graduation_year"] = end[:4]
 		}
 	}
+	if prof.Preferences != nil {
+		if ms, ok := prof.Preferences["min_salary_eur"].(int); ok && ms > 0 {
+			fields["min_salary"] = fmt.Sprintf("%d", ms)
+		}
+	}
 
-	// Determine whether we are authorized to submit now:
-	// - Legal/work-auth/diversity/background declarations ALWAYS require explicit operator approval!
+	// Determine global approval / consent preference from /settings ("manual_review" vs "auto_consent_all"):
+	// - When "auto_consent_all" is enabled, the user opted to auto-consent standard application/privacy declarations
+	//   and submit automatically (still ALWAYS pausing cleanly on interactive CAPTCHAs or login walls!).
+	// - When "manual_review" is enabled, legal/work-auth/diversity declarations require explicit operator approval.
+	approvalMode := e.getSettingString(ctx, "approval_mode", "manual_review")
+	autoConsentAll := approvalMode == "auto_consent_all"
 	shouldSubmit := false
-	if operatorApproved {
+	if operatorApproved || autoConsentAll {
 		shouldSubmit = true
 	} else if subPolicy == "auto_low_risk" && !analysis.HasLegalDeclarations {
 		shouldSubmit = true
 	}
+	effectiveApproved := operatorApproved || autoConsentAll
 
 	isGreenhouseOTPBoard := func(u, employer string) bool {
 		lu := strings.ToLower(u)
@@ -1124,7 +1263,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			CVFilePath:      cvPDF,
 			CoverLetterPath: clPDF,
 			Submit:          shouldSubmit,
-			ConfirmLegal:    operatorApproved,
+			ConfirmLegal:    effectiveApproved,
 			Strategy:        strategy,
 			DOMActions:      domActions,
 		})
@@ -1144,7 +1283,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	for step := 0; step < 4; step++ {
 		if lastErr == nil && resp != nil {
 			// Terminal clean outcomes that must NEVER be retried automatically:
-			if resp.Confirmed || resp.OTPRequired || resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !operatorApproved) {
+			if resp.Confirmed || resp.OTPRequired || resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !effectiveApproved) {
 				break
 			}
 			// If employer returned an email-only mailto address, break to stage clean email-apply approval
@@ -1351,6 +1490,14 @@ Rules:
 	}
 
 	if resp.OTPRequired && resp.OTPSessionID != "" {
+		otpTriggeredAt := time.Now()
+		// Automatic Gmail TLS IMAP OTP Retrieval (when user connected their Gmail App Password in /settings)
+		if autoResp, resolved := e.tryAutoGmailOTP(ctx, appID, ci.TaskID, workerID, prof.UserID, resp.OTPSessionID, emp, pos, otpTriggeredAt); resolved && autoResp != nil {
+			resp = autoResp
+		}
+	}
+
+	if resp.OTPRequired && resp.OTPSessionID != "" {
 		sentAt := time.Now().Format("3:04:05 PM")
 		prompt := fmt.Sprintf("Code sent at %s to %s — %s", sentAt, prof.Email, nonEmpty(resp.OTPPrompt, "Enter the verification code from your newest email to complete submission."))
 		_, _ = e.store.Pool.Exec(ctx, `
@@ -1371,7 +1518,7 @@ Rules:
 		return map[string]any{"summary": prompt, "status": "pending_approval", "otp_required": true, "otp_session_id": resp.OTPSessionID, "sent_at": sentAt, "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
 	}
 
-	if resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !operatorApproved) {
+	if resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !effectiveApproved) {
 		_, _ = e.store.Pool.Exec(ctx, `
 			UPDATE applications SET status='pending_approval', form_snapshot=$2, updated_at=NOW() WHERE id=$1
 		`, appID, map[string]any{"filled_fields": resp.FilledFields, "missing_fields": resp.MissingFields, "screenshot": resp.ScreenshotPath, "legal_required": resp.LegalConsentRequired || analysis.HasLegalDeclarations})

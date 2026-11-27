@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import React, { useEffect, useState } from "react";
+import { UserPlus } from "lucide-react";
 import { apiFetch, setStoredToken } from "@/lib/api";
 
 export default function LoginPage() {
@@ -10,13 +12,24 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
+  const [allowRegistration, setAllowRegistration] = useState(false);
 
   useEffect(() => {
-    apiFetch<{ needs_setup: boolean }>("/api/setup/status")
+    apiFetch<{ allow_registration: boolean; needs_setup: boolean }>("/api/auth/registration-status")
       .then((res) => {
-        if (res.needs_setup) router.replace("/setup");
+        if (res.needs_setup) {
+          router.replace("/setup");
+          return;
+        }
+        setAllowRegistration(Boolean(res.allow_registration));
       })
-      .catch(() => {});
+      .catch(() => {
+        apiFetch<{ needs_setup: boolean }>("/api/setup/status")
+          .then((res) => {
+            if (res.needs_setup) router.replace("/setup");
+          })
+          .catch(() => {});
+      });
   }, [router]);
 
   const submit = async (e: React.FormEvent) => {
@@ -61,6 +74,17 @@ export default function LoginPage() {
             {loading ? "Signing in…" : "Sign In"}
           </button>
         </form>
+        {allowRegistration && (
+          <div className="pt-3 border-t border-[var(--border)] flex items-center justify-between text-xs">
+            <span className="text-[var(--fg-muted)]">Don&apos;t have an account yet?</span>
+            <Link
+              href="/register"
+              className="inline-flex items-center gap-1.5 font-semibold text-teal-600 dark:text-teal-400 hover:underline"
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Register
+            </Link>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -39,6 +39,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import ToastCenter from "@/components/ToastCenter";
 import NotificationBell from "@/components/NotificationBell";
+import OnboardingWizard from "@/components/OnboardingWizard";
 import { apiFetch, setStoredToken } from "@/lib/api";
 
 interface NavItem {
@@ -107,8 +108,9 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }>({ tasksToday: 0, jobs: 0, submitted: 0, notifications: 0, portals: 0 });
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
 
-  const isAuthPage = pathname === "/login" || pathname === "/setup";
+  const isAuthPage = pathname === "/login" || pathname === "/setup" || pathname === "/register";
   const allItems = useMemo(() => NAV_GROUPS.flatMap((g) => g.items), []);
 
   // Default to crisp ARTEX Light Mode unless user explicitly chose Dark Mode
@@ -129,7 +131,12 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    const onOpenOnboarding = () => setOnboardingOpen(true);
+    window.addEventListener("jobtex:open-onboarding", onOpenOnboarding);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("jobtex:open-onboarding", onOpenOnboarding);
+    };
   }, []);
 
   useEffect(() => {
@@ -150,6 +157,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           setUser(me.user);
           setAuthChecked(true);
         }
+        apiFetch<{ onboarding_completed: boolean }>("/api/candidate/onboarding")
+          .then((ob) => {
+            if (!mounted) return;
+            const forceParam = typeof window !== "undefined" && window.location.search.includes("onboarding=1");
+            if (forceParam || ob.onboarding_completed === false) {
+              setOnboardingOpen(true);
+            }
+          })
+          .catch(() => {});
         const refreshCounts = async () => {
           const [ap, ov, tasksRes, notifRes, portalsRes] = await Promise.all([
             apiFetch<{ approvals: any[] }>("/api/approvals?status=pending").catch(() => ({ approvals: [] })),
@@ -398,6 +414,11 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
       )}
+      <OnboardingWizard
+        open={onboardingOpen}
+        onClose={() => setOnboardingOpen(false)}
+        onCompleted={() => setOnboardingOpen(false)}
+      />
       <ToastCenter />
     </div>
   );
