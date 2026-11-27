@@ -1154,7 +1154,10 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		}
 		var llmPlan artexPlan
 		llmRationale := ""
-		if e.router != nil && step < 2 {
+		// Smart Hybrid Mode: invoke Ollama deep replanner specifically when a real form was detected with field/validation issues
+		// (skip burning 15s on blank/redirect/login pages so deterministic deep_hunt & canonical ATS rewrites fly at full speed!)
+		hasFillableFormIssue := resp != nil && len(resp.FilledFields) > 0 && (len(resp.MissingFields) > 0 || len(resp.ValidationErrors) > 0)
+		if e.router != nil && step == 0 && hasFillableFormIssue {
 			pCtx, pCancel := context.WithTimeout(ctx, 45*time.Second)
 			if _, lErr := e.router.CompleteJSON(pCtx, llm.ChatRequest{
 				TaskID:       ci.TaskID,

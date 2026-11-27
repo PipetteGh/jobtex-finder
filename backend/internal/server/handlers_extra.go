@@ -395,14 +395,16 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 		WHERE %s AND COALESCE(application_url,'') <> ''
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%temporarily restricted%%'
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%requires login%%'
+		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%captcha%%'
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%duplicate%%'
 		ORDER BY
 			CASE
-				WHEN application_url ~* '(arbeitnow|workable|ashby|lever|teamtailor|personio|softgarden|recruitee|jobs\.ch|karriere\.at)' THEN 0
-				WHEN application_url ~* '(greenhouse|gh_jid|stripe\.com|datadoghq\.com|sumup\.com)' THEN 1
-				ELSE 2
+				WHEN application_url ~* '(workable|recruitee|lever|teamtailor|personio|softgarden|arbeitnow|jobs\.ch|karriere\.at)' THEN 0
+				WHEN application_url ~* '(ashby)' THEN 1
+				WHEN application_url ~* '(greenhouse|gh_jid|stripe\.com|datadoghq\.com|sumup\.com)' THEN 2
+				ELSE 3
 			END,
-			updated_at DESC
+			updated_at ASC
 		LIMIT $1
 	`, statusFilter), body.Limit)
 	if err != nil {

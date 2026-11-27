@@ -427,7 +427,7 @@ export class BrowserEngine {
               return r.width >= 60 && r.height >= 40;
             };
             const els = Array.from(document.querySelectorAll(
-              ".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[src*='recaptcha/api2/bframe'], iframe[src*='recaptcha/api2/anchor'], iframe[src*='recaptcha/enterprise/bframe'], iframe[src*='recaptcha/enterprise/anchor'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']"
+              ".g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, [class*='frc-captcha'], iframe[title*='recaptcha challenge' i], iframe[src*='recaptcha/api2/bframe'], iframe[src*='recaptcha/api2/anchor'], iframe[src*='recaptcha/enterprise/bframe'], iframe[src*='recaptcha/enterprise/anchor'], iframe[src*='recaptcha'][src*='bframe'], iframe[src*='hcaptcha'], iframe[src*='turnstile'], iframe[src*='friendlycaptcha']"
             ));
             const hasVisibleWidget = els.some((el) => {
               const src = (el.getAttribute("src") || "").toLowerCase();
@@ -960,7 +960,14 @@ export class BrowserEngine {
         for (const cand of dynamicCandidates) {
           const key = inferFieldKeyFromLabel(cand.label);
           let val = key ? resolveTruthfulScreeningAnswer(key, cand.label, f) : "";
-          // ARTEX Self-Learning Required Field & React-Select Combobox Repair (EN/DE/SV/FR/NL/GR/DA!)
+          // HTML5 <input type="date"> MUST always receive YYYY-MM-DD (never text like "Immediately"!)
+          if (cand.type === "date") {
+            const d = new Date(Date.now() + 14 * 86400000);
+            val = d.toISOString().slice(0, 10);
+          } else if (cand.type === "url" || key === "portfolio" || key === "linkedin" || key === "github") {
+            if (val && !/^https?:\/\//i.test(val)) val = "";
+          }
+          // ARTEX Self-Learning Required Field & React-Select Combobox Repair (EN/DE/SV/FR/NL/GR/DA/TR!)
           if (!val && (aggressiveRepair || cand.required)) {
             if (/gender|self-identification|race|ethnicity|veteran|disability/i.test(cand.label)) {
               val = "Decline to self-identify";
@@ -992,9 +999,6 @@ export class BrowserEngine {
               val = "Other";
             } else if (cand.type === "number") {
               val = String(Math.max(1, Math.round(Number(f.years_of_experience || "3"))));
-            } else if (cand.type === "date") {
-              const d = new Date(Date.now() + 14 * 86400000);
-              val = d.toISOString().slice(0, 10);
             } else if (cand.tag === "textarea" && cand.required) {
               val = (f.cover_letter || "Please see my attached CV and cover letter.").slice(0, 1200);
             } else if (aggressiveRepair && cand.required && cand.type === "text") {
@@ -1366,6 +1370,26 @@ export class BrowserEngine {
               retrySubmit.click({ timeout: 5000, force: true }).catch(() => { }),
             ]);
             await page.waitForTimeout(2200);
+            if (await detectChallenge()) {
+              const shot = await this.saveScreenshot(page, "challenge_post_repair");
+              this.learnedSkill.recordOutcome(formHost, false, ["Post-repair interactive CAPTCHA/anti-bot challenge detected"]);
+              return {
+                ok: true,
+                submitted: false,
+                confirmed: false,
+                reference_number: "",
+                confirmation_text: "",
+                screenshot_path: shot,
+                final_url: page.url(),
+                strategy_used: strategy,
+                filled_fields: filledFields,
+                missing_fields: verify.missing,
+                validation_errors: ["Interactive CAPTCHA challenge presented on submit; paused for human action."],
+                challenge_detected: true,
+                legal_consent_required: false,
+                steps_completed: stepsCompleted,
+              };
+            }
             verify = await inspectPostSubmit();
           }
           // Alternate submit fallback: native HTMLFormElement.requestSubmit()
