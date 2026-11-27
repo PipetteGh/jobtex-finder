@@ -503,6 +503,7 @@ export default function ApplicationsPage() {
                       <th className="py-2.5 px-3">Location / Portal</th>
                       <th className="py-2.5 px-3">Match</th>
                       <th className="py-2.5 px-3">Status</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Date &amp; Time</th>
                       <th className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
                   </thead>
@@ -547,6 +548,12 @@ export default function ApplicationsPage() {
                           </td>
                           <td className="py-2.5 px-3 align-middle whitespace-nowrap">
                             <span className={`badge ${statusColor(a.status)}`}>{a.status}</span>
+                          </td>
+                          <td className="py-2.5 px-3 align-middle whitespace-nowrap text-[11px] text-[var(--fg-muted)]">
+                            <div>{formatDateTime(a.submitted_at || a.updated_at || a.prepared_at || a.discovered_at)}</div>
+                            <div className="text-[10px] opacity-75">
+                              {a.submitted_at ? "Submitted" : a.updated_at ? "Updated" : "Prepared"}
+                            </div>
                           </td>
                           <td className="py-2.5 px-3 align-middle text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                             <div className="inline-flex items-center gap-1.5">
@@ -625,6 +632,7 @@ export default function ApplicationsPage() {
             <div className="space-y-3 text-xs">
               <div className="p-2.5 rounded bg-[var(--surface-muted)] space-y-1">
                 <div><strong>Status:</strong> <span className={`badge ${statusColor(detail.application.status)}`}>{detail.application.status}</span></div>
+                <div><strong>Date &amp; Time:</strong> {formatDateTime(detail.application.submitted_at || detail.application.updated_at || detail.application.prepared_at || detail.application.discovered_at)}</div>
                 <div><strong>Auditor Verdict:</strong> {detail.application.auditor_verdict}</div>
                 {detail.application.auditor_notes && <div className="text-[var(--fg-muted)]">{detail.application.auditor_notes}</div>}
                 {detail.application.application_reference && <div><strong>Reference:</strong> <span className="font-mono text-emerald-500">{detail.application.application_reference}</span></div>}
