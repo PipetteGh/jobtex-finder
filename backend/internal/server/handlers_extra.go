@@ -392,22 +392,29 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 		statusFilter = `status='submission_uncertain'`
 	}
 	rows, err := s.Store.Pool.Query(r.Context(), fmt.Sprintf(`
-		SELECT id FROM applications
-		WHERE %s AND COALESCE(application_url,'') <> ''
-		  AND NOT EXISTS(SELECT 1 FROM approval_requests ar WHERE ar.application_id = applications.id AND ar.request_type = 'email_otp' AND ar.status = 'pending')
-		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%temporarily restricted%%'
-		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%requires login%%'
-		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%captcha%%'
-		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%duplicate%%'
-		ORDER BY
-			CASE
-				WHEN application_url ~* '(greenhouse|gh_jid|monzo|samsara|sumup|datadog|cloudflare|stripe|okta|adyen|celonis|snyk|gitlab|elastic|lever\.co|mollie)' THEN 3
-				WHEN application_url ~* '(arbeitnow|personio|teamtailor|softgarden|remoteok|remotive)' THEN 0
-				WHEN application_url ~* '(ashbyhq|ashby)' THEN 1
-				WHEN application_url ~* '(workable|recruitee|jobs\.ch|karriere\.at)' THEN 2
-				ELSE 4
-			END,
-			updated_at ASC
+		WITH ranked AS (
+			SELECT
+				id,
+				CASE
+					WHEN application_url ~* '(greenhouse|gh_jid|monzo|samsara|sumup|datadog|cloudflare|stripe|okta|adyen|celonis|snyk|gitlab|elastic|lever\.co|mollie|smartrecruiters|techcareer|youthall)' THEN 3
+					WHEN application_url ~* '(arbeitnow|personio|teamtailor|softgarden)' THEN 0
+					WHEN application_url ~* '(ashbyhq|ashby)' THEN 1
+					WHEN application_url ~* '(workable|recruitee|jobs\.ch|karriere\.at)' THEN 2
+					WHEN application_url ~* '(remoteok|remotive)' THEN 4
+					ELSE 3
+				END AS tier,
+				ROW_NUMBER() OVER (PARTITION BY LOWER(COALESCE(employer_name, '')) ORDER BY updated_at ASC) AS emp_seq,
+				updated_at
+			FROM applications
+			WHERE %s AND COALESCE(application_url,'') <> ''
+			  AND NOT EXISTS(SELECT 1 FROM approval_requests ar WHERE ar.application_id = applications.id AND ar.request_type = 'email_otp' AND ar.status = 'pending')
+			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%temporarily restricted%%'
+			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%requires login%%'
+			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%captcha%%'
+			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%duplicate%%'
+		)
+		SELECT id FROM ranked
+		ORDER BY tier ASC, emp_seq ASC, updated_at ASC
 		LIMIT $1
 	`, statusFilter), body.Limit)
 	if err != nil {

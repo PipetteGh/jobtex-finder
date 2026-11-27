@@ -974,7 +974,7 @@ export class BrowserEngine {
         await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[name*="eposta" i]', 'input[name*="correo" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]', 'input[placeholder*="e-posta" i]'], f.email, "email");
         await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[name*="mobil" i]', 'input[name*="gsm" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
         await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]', 'select[name*="ulke" i]', 'input[name*="ulke" i]', 'select[name*="pais" i]', 'select[name*="pays" i]'], f.country, "country");
-        await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name*="ort" i]', 'input[name*="stad" i]', 'input[name*="sehir" i]', 'input[name*="ville" i]', 'input[name*="ciudad" i]'], f.city, "city");
+        await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name="ort" i]', 'input[name*="wohnort" i]', 'input[name*="standort" i]', 'input[name*="stad" i]', 'input[name*="sehir" i]', 'input[name*="ville" i]', 'input[name*="ciudad" i]'], f.city, "city");
         await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
         await tryFill(['input[name*="github" i]'], f.github, "github");
         await tryFill(['input[name*="notice" i]', 'input[name*="eintritt" i]', 'input[name*="kuendigung" i]'], f.notice_period, "notice_period");
