@@ -35,6 +35,47 @@ func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	status := strings.TrimSpace(r.URL.Query().Get("status"))
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	limit := 50
+	if l := strings.TrimSpace(r.URL.Query().Get("limit")); l != "" {
+		if n, err := fmt.Sscanf(l, "%d", &limit); n != 1 || err != nil {
+			limit = 50
+		}
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	offset := 0
+	if o := strings.TrimSpace(r.URL.Query().Get("offset")); o != "" {
+		if n, err := fmt.Sscanf(o, "%d", &offset); n != 1 || err != nil || offset < 0 {
+			offset = 0
+		}
+	}
+
+	var total int
+	_ = s.Store.Pool.QueryRow(ctx, `
+		SELECT COUNT(*)
+		FROM applications a
+		WHERE a.candidate_id = $1
+		  AND ($2 = '' OR a.status = $2)
+		  AND ($3 = '' OR a.employer_name ILIKE '%' || $3 || '%' OR a.position_title ILIKE '%' || $3 || '%' OR a.country ILIKE '%' || $3 || '%')
+	`, cid, status, search).Scan(&total)
+
+	statusCounts := map[string]int{}
+	if cRows, cErr := s.Store.Pool.Query(ctx, `SELECT status, COUNT(*) FROM applications WHERE candidate_id=$1 GROUP BY status`, cid); cErr == nil {
+		defer cRows.Close()
+		for cRows.Next() {
+			var st string
+			var cnt int
+			if cRows.Scan(&st, &cnt) == nil {
+				statusCounts[st] = cnt
+			}
+		}
+	}
+
 	rows, err := s.Store.Pool.Query(ctx, `
 		SELECT a.id, a.vacancy_id, COALESCE(a.task_id::text,''), a.employer_name, a.position_title, a.country,
 		       a.application_url, a.source_portal, a.match_score, COALESCE(a.cv_version_id::text,''),
@@ -42,9 +83,11 @@ func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) 
 		       a.worker_responsible, a.auditor_verdict, a.auditor_notes, a.notes,
 		       a.discovered_at, a.prepared_at, a.submitted_at, a.updated_at
 		FROM applications a
-		WHERE a.candidate_id = $1 AND ($2 = '' OR a.status = $2)
-		ORDER BY a.updated_at DESC LIMIT 200
-	`, cid, status)
+		WHERE a.candidate_id = $1
+		  AND ($2 = '' OR a.status = $2)
+		  AND ($3 = '' OR a.employer_name ILIKE '%' || $3 || '%' OR a.position_title ILIKE '%' || $3 || '%' OR a.country ILIKE '%' || $3 || '%')
+		ORDER BY a.updated_at DESC LIMIT $4 OFFSET $5
+	`, cid, status, search, limit, offset)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -67,7 +110,13 @@ func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) 
 			})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"applications": out})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"applications":  out,
+		"total":         total,
+		"limit":         limit,
+		"offset":        offset,
+		"status_counts": statusCounts,
+	})
 }
 
 func (s *Server) handleGetApplication(w http.ResponseWriter, r *http.Request) {
@@ -188,39 +237,63 @@ func (s *Server) handleBulkApplicationsAction(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var body struct {
-		Action         string   `json:"action"` // delete, retry, withdraw
-		ApplicationIDs []string `json:"application_ids"`
+		Action            string   `json:"action"` // delete, retry, withdraw
+		ApplicationIDs    []string `json:"application_ids"`
+		SelectAllMatching bool     `json:"select_all_matching"`
+		StatusFilter      string   `json:"status_filter"`
+		Search            string   `json:"search"`
 	}
-	if err := decodeJSON(r, &body); err != nil || len(body.ApplicationIDs) == 0 {
-		writeErr(w, http.StatusBadRequest, "action and non-empty application_ids are required")
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid bulk action payload")
 		return
 	}
+	if !body.SelectAllMatching && len(body.ApplicationIDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "application_ids or select_all_matching is required")
+		return
+	}
+	statusFilter := strings.TrimSpace(body.StatusFilter)
+	search := strings.TrimSpace(body.Search)
 	action := strings.ToLower(strings.TrimSpace(body.Action))
+
+	// Strict filter-enforced WHERE clause: even if IDs are passed, never touch rows whose status doesn't match statusFilter!
+	matchPredicate := `
+		candidate_id = $1
+		AND ($2 = '' OR status = $2)
+		AND ($3 = '' OR employer_name ILIKE '%' || $3 || '%' OR position_title ILIKE '%' || $3 || '%' OR country ILIKE '%' || $3 || '%')
+		AND ($4::bool OR id::text = ANY($5))
+	`
+
 	switch action {
 	case "delete":
-		tag, err := s.Store.Pool.Exec(ctx, `DELETE FROM applications WHERE candidate_id=$1 AND id::text = ANY($2)`, cid, body.ApplicationIDs)
+		tag, err := s.Store.Pool.Exec(ctx, fmt.Sprintf(`DELETE FROM applications WHERE %s`, matchPredicate),
+			cid, statusFilter, search, body.SelectAllMatching, body.ApplicationIDs)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_delete", "applications", "", clientIP(r), "success", map[string]any{"count": tag.RowsAffected()})
+		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_delete", "applications", "", clientIP(r), "success", map[string]any{
+			"count": tag.RowsAffected(), "status_filter": statusFilter, "select_all_matching": body.SelectAllMatching,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "delete", "affected": tag.RowsAffected()})
 	case "withdraw":
-		tag, err := s.Store.Pool.Exec(ctx, `
+		tag, err := s.Store.Pool.Exec(ctx, fmt.Sprintf(`
 			UPDATE applications SET status='withdrawn', notes='Withdrawn via bulk action', updated_at=NOW()
-			WHERE candidate_id=$1 AND id::text = ANY($2) AND status <> 'submitted'
-		`, cid, body.ApplicationIDs)
+			WHERE %s AND status <> 'submitted'
+		`, matchPredicate), cid, statusFilter, search, body.SelectAllMatching, body.ApplicationIDs)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_withdraw", "applications", "", clientIP(r), "success", map[string]any{"count": tag.RowsAffected()})
+		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_withdraw", "applications", "", clientIP(r), "success", map[string]any{
+			"count": tag.RowsAffected(), "status_filter": statusFilter, "select_all_matching": body.SelectAllMatching,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "withdraw", "affected": tag.RowsAffected()})
 	case "retry":
-		rows, err := s.Store.Pool.Query(ctx, `
+		rows, err := s.Store.Pool.Query(ctx, fmt.Sprintf(`
 			SELECT id FROM applications
-			WHERE candidate_id=$1 AND id::text = ANY($2) AND status <> 'submitted' AND COALESCE(application_url,'') <> ''
-		`, cid, body.ApplicationIDs)
+			WHERE %s AND status <> 'submitted' AND COALESCE(application_url,'') <> ''
+			ORDER BY updated_at DESC LIMIT 500
+		`, matchPredicate), cid, statusFilter, search, body.SelectAllMatching, body.ApplicationIDs)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
@@ -241,12 +314,14 @@ func (s *Server) handleBulkApplicationsAction(w http.ResponseWriter, r *http.Req
 					sem <- struct{}{}
 					go func(id string) {
 						defer func() { <-sem }()
-						_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "Manual bulk retry from Applications list")
+						_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "Manual bulk retry from Applications table")
 					}(aid)
 				}
 			}(retryIDs)
 		}
-		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_retry", "applications", "", clientIP(r), "success", map[string]any{"queued": len(retryIDs)})
+		s.Store.RecordAudit(ctx, &u.ID, u.Email, "applications.bulk_retry", "applications", "", clientIP(r), "success", map[string]any{
+			"queued": len(retryIDs), "status_filter": statusFilter, "select_all_matching": body.SelectAllMatching,
+		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": "retry", "affected": len(retryIDs), "queued": len(retryIDs)})
 	default:
 		writeErr(w, http.StatusBadRequest, "action must be one of: delete, retry, withdraw")
