@@ -1268,10 +1268,12 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 		return &existing, nil
 	}
 
-	genDir := filepath.Join(s.dataDir, "generated", cid, "cvs")
 	fileID := uuid.NewString()[:8]
-	pdfPath := filepath.Join(genDir, fmt.Sprintf("cv_%s_%s.pdf", language, fileID))
-	docxPath := filepath.Join(genDir, fmt.Sprintf("cv_%s_%s.docx", language, fileID))
+	genDir := filepath.Join(s.dataDir, "generated", cid, "cvs", fileID)
+	_ = os.MkdirAll(genDir, 0o755)
+	nameSlug := candidateFileSlug(prof.FullName)
+	pdfPath := filepath.Join(genDir, fmt.Sprintf("CV_%s.pdf", nameSlug))
+	docxPath := filepath.Join(genDir, fmt.Sprintf("CV_%s.docx", nameSlug))
 	if err := RenderCVPDF(docData, pdfPath); err != nil {
 		return nil, fmt.Errorf("render cv pdf: %w", err)
 	}
@@ -1408,10 +1410,12 @@ Strict rules:
 		letterBody = buildDeterministicCoverLetter(prof, employer, jobTitle, topSkills, highlights, language, style)
 	}
 
-	genDir := filepath.Join(s.dataDir, "generated", cid, "cover_letters")
 	fileID := uuid.NewString()[:8]
-	pdfPath := filepath.Join(genDir, fmt.Sprintf("cover_letter_%s_%s.pdf", language, fileID))
-	docxPath := filepath.Join(genDir, fmt.Sprintf("cover_letter_%s_%s.docx", language, fileID))
+	genDir := filepath.Join(s.dataDir, "generated", cid, "cover_letters", fileID)
+	_ = os.MkdirAll(genDir, 0o755)
+	nameSlug := candidateFileSlug(prof.FullName)
+	pdfPath := filepath.Join(genDir, fmt.Sprintf("Cover_Letter_%s.pdf", nameSlug))
+	docxPath := filepath.Join(genDir, fmt.Sprintf("Cover_Letter_%s.docx", nameSlug))
 
 	title := fmt.Sprintf("Application for %s at %s", jobTitle, employer)
 	if strings.EqualFold(language, "de") {
@@ -1819,4 +1823,20 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func candidateFileSlug(fullName string) string {
+	reBad := regexp.MustCompile(`[^a-zA-Z0-9-]+`)
+	parts := strings.Fields(strings.TrimSpace(fullName))
+	var clean []string
+	for _, p := range parts {
+		s := strings.Trim(reBad.ReplaceAllString(p, ""), "_-")
+		if s != "" {
+			clean = append(clean, s)
+		}
+	}
+	if len(clean) == 0 {
+		return "Candidate"
+	}
+	return strings.Join(clean, "_")
 }

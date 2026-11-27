@@ -13,11 +13,12 @@ metadata:
 ## Architecture (Generalized Across All Web Forms)
 Instead of hardcoding brittle per-site scripts or fragmenting knowledge across narrow role skills, `universal-form-learner` uses a **6-phase adaptive control loop** that works on any web form and continuously improves its persistent knowledge store (`data/learned_form_mappings.json`):
 
-1. **Multi-Hop Entry Discovery**:
-   - Follows up to 2 ATS entry hops across both `<a>` links and `<button>` triggers (`Apply`, `I'm interested`, `Ich bin interessiert`, `Jetzt bewerben`, Lever `/apply`) while excluding blog/guide/policy links.
-   - Re-checks anti-bot gates (reCAPTCHA v2, hCaptcha, Cloudflare Turnstile, FriendlyCaptcha / `Anti-Roboter-Verifizierung`, login walls) after every hop and pauses cleanly without bypassing.
-2. **Self-Correcting Domain Memory**:
-   - Loads previously learned `(domain, selector, label, field_key)` rules from `data/learned_form_mappings.json` and validates each rule against the latest semantic classifier so stale mappings self-heal automatically.
+1. **Multi-Hop Entry Discovery (Query-String-Safe)**:
+   - Follows up to 6 ATS entry hops across `<a>` links, `<button>` triggers, and canonical `URL.pathname` fast-paths (`arbeitnow.* -> /apply`, `remoteok.com -> /l/:id`, `recruitee.com -> /c/new`, `lever.co -> /apply`, `ashbyhq.com -> /application`, `workable.com -> /apply/`) while strictly excluding blog/guide/policy links and third-party `"Apply with Indeed/LinkedIn/Xing"` traps.
+   - Re-checks visible interactive anti-bot gates (reCAPTCHA v2, hCaptcha, Cloudflare Turnstile, FriendlyCaptcha, login-to-apply modals like `Giriş Yap & Başvur`) after every hop and after Submit/Repair, pausing cleanly without bypassing.
+2. **Self-Correcting Domain & Error-to-Skill Memory**:
+   - Loads previously learned `(domain, selector, label, field_key)` rules AND `error_fix_rules` (both per-domain and global `"*"`) from `data/learned_form_mappings.json`, automatically syncing `skills/learned-ats-form-mappings/SKILL.md`.
+   - Whenever any submission hits missing required fields or validation errors, `learnFromSubmissionErrors()` extracts the missing labels, persists reusable truthful fix strategies, and immediately re-runs fill+submit in the same session.
 3. **Accessibility-First Semantic Control Classification** *(aligned with `skills.sh` Playwright best practices)*:
    - Resolves human intent for every form control using accessible names (`<label for>`, ancestor `<label>`, `aria-label`, field wrapper `<label>`, `placeholder`, `name`, `id`).
    - Distinguishes screening questions (`willing_to_relocate`, `visa_sponsorship`, `currently_in_job_location`, `language_question`, `years_experience_question`) from contact/identity fields (`first_name`, `last_name`, `full_name`, `email`, `phone`, `country`, `city`, `linkedin`, `github`, `portfolio`, `current_employer`, `cover_letter`, `source`).

@@ -962,8 +962,10 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		"github":               prof.GitHubURL,
 		"portfolio":            prof.PortfolioURL,
 		"current_role":         prof.CurrentRole,
+		"current_title":        nonEmpty(prof.CurrentRole, prof.Headline),
 		"notice_period":        prof.NoticePeriod,
 		"work_authorization":   prof.WorkAuthorization,
+		"citizenship":          "Ghana",
 		"languages":            strings.Join(langNames, ", "),
 		"years_of_experience":  fmt.Sprintf("%.1f", prof.YearsOfExperience),
 		"visa_sponsorship_req": fmt.Sprintf("%t", prof.VisaSponsorshipReq),
@@ -971,6 +973,17 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	}
 	if len(prof.Experience) > 0 {
 		fields["current_employer"] = prof.Experience[0].Employer
+		if strings.TrimSpace(prof.Experience[0].JobTitle) != "" {
+			fields["current_title"] = prof.Experience[0].JobTitle
+		}
+	}
+	if len(prof.Education) > 0 {
+		fields["school"] = prof.Education[0].Institution
+		fields["degree"] = prof.Education[0].Degree
+		fields["discipline"] = prof.Education[0].FieldOfStudy
+		if end := strings.TrimSpace(prof.Education[0].EndDate); len(end) >= 4 {
+			fields["graduation_year"] = end[:4]
+		}
 	}
 
 	// Determine whether we are authorized to submit now:

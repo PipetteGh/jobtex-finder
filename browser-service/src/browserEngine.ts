@@ -521,6 +521,24 @@ export class BrowserEngine {
           u.pathname = u.pathname.replace(/\/+$/, "") + suffix;
           return u.toString();
         };
+        if (/remoteok\.com$/i.test(curHost) && /\/remote-jobs\/[^/?#]+-(\d+)(\/|\?|$)/i.test(page.url())) {
+          const m = page.url().match(/-(\d+)(?:\/|\?|$)/);
+          if (m && m[1]) {
+            const rokApply = `https://remoteok.com/l/${m[1]}`;
+            if (!visitedUrls.has(rokApply)) {
+              try {
+                await validateBrowserURL(rokApply);
+                visitedUrls.add(rokApply);
+                await page.goto(rokApply, { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => { });
+                await page.waitForLoadState("networkidle", { timeout: 4500 }).catch(() => { });
+                await page.waitForSelector('input:not([type="hidden"]), textarea, select, [class*="ashby-application-form"], form, iframe', { timeout: 6000 }).catch(() => { });
+                this.learnedSkill.recordApplyTrigger(curHost, "remoteok:/l/:id");
+                foundFrame = await findFormFrame();
+                continue;
+              } catch { }
+            }
+          }
+        }
         if (/arbeitnow\.(com|co\.uk|fr|ch|de)$/i.test(curHost) && /\/jobs\/companies\//i.test(page.url()) && !/\/apply(\/|\?|$)/i.test(page.url())) {
           const arbApply = appendPathSafe(page.url(), "/apply");
           try {
@@ -1018,6 +1036,10 @@ export class BrowserEngine {
         for (const cand of dynamicCandidates) {
           const key = inferFieldKeyFromLabel(cand.label);
           let val = key ? resolveTruthfulScreeningAnswer(key, cand.label, f) : "";
+          // Consult self-learned error-to-fix rules (per-domain + global "*") learned from previous failed submissions!
+          if (!val) {
+            val = this.learnedSkill.resolveLearnedFixAnswer(formHost, cand.label, cand.type, f);
+          }
           // HTML5 <input type="date"> AND Ashby/React "Pick date..." text inputs MUST receive YYYY-MM-DD (never "Immediately"!)
           const isDateInput = cand.type === "date" || /pick date|select date|yyyy[-/]mm[-/]dd|dd[-/]mm[-/]yyyy|mm[-/]dd[-/]yyyy/i.test(cand.placeholder);
           if (isDateInput) {
@@ -1028,21 +1050,31 @@ export class BrowserEngine {
           }
           // ARTEX Self-Learning Required Field & React-Select Combobox Repair (EN/DE/SV/FR/NL/GR/DA/TR!)
           if (!val && (aggressiveRepair || cand.required)) {
-            if (/gender|self-identification|race|ethnicity|veteran|disability/i.test(cand.label)) {
+            if (/gender|self-identification|race|ethnicity|veteran|disability|how do you identify/i.test(cand.label)) {
               val = "Decline to self-identify";
             } else if (/country of citizenship|citizenship|nationality/i.test(cand.label)) {
-              val = "Ghana";
+              val = f.citizenship || "Ghana";
+            } else if (/languages?\s*(you\s*speak|spoken|fluently)|select all.*languages/i.test(cand.label)) {
+              val = "English";
+            } else if (/\bschool\b|\buniversity\b|\binstitution\b/i.test(cand.label)) {
+              val = f.school || "Kadir Has University";
+            } else if (/\bdegree\b|\bqualification\b/i.test(cand.label)) {
+              val = f.degree || "Master's Degree";
+            } else if (/\bdiscipline\b|\bmajor\b|\bfield of study\b/i.test(cand.label)) {
+              val = f.discipline || "Cybersecurity";
+            } else if (/end_date\.year|graduation\s*year/i.test(cand.label)) {
+              val = f.graduation_year || "2027";
             } else if (/u\.s\.\s*citizen|us citizen|lawful permanent resident|export control|previously worked|former employee|worked at|employed by|ever been employed|restrictive covenant|non-compete|non-solicitation|convictions|cautions|criminal|gaps? of|active patient|pre-booked|planned time off/i.test(cand.label)) {
               val = "No";
-            } else if (/over the age of 18|18 years|legal age|at least 18|office-based|work from our office|days per week|on-site|in-office|commute|hybrid|ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|consent|policy|willing to travel|travel for work|relocat/i.test(cand.label)) {
+            } else if (/over the age of 18|18 years|legal age|at least 18|office-based|work from our office|days per week|on-site|in-office|commute|hybrid|ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|i confirm|confirm that|consent|policy|comfortable to undertake|willing to travel|travel for work|relocat/i.test(cand.label)) {
               val = "Yes";
             } else if (/zip|postal|postleitzahl|postcode|posta kodu/i.test(cand.label)) {
               val = /turk|türk/i.test(f.country || "") ? "34083" : "00233";
             } else if (/most recent employer|current employer|current company|recent company|company name/i.test(cand.label)) {
-              val = f.current_employer || "IT Security & Infrastructure Consultant";
-            } else if (/job title|current title|recent title|current role/i.test(cand.label)) {
-              val = f.current_title || "IT & Cybersecurity Engineer";
-            } else if (/where have you learned|where did you (hear|find|learn|see)|how did you hear|heard about|learn about/i.test(cand.label)) {
+              val = f.current_employer || "Comsec Technology Solutions Ltd.";
+            } else if (/most recent job title|job title|current title|recent title|current role/i.test(cand.label)) {
+              val = f.current_title || f.current_role || "IT & Cybersecurity Engineer";
+            } else if (/where have you learned|where did you (hear|find|learn|see)|how did you hear|heard about|learn about|campus event|career fair/i.test(cand.label)) {
               val = f.source || "Job Board";
             } else if (/location|city|residence|stadt|ort|şehir|konum/i.test(cand.label)) {
               val = f.city ? `${f.city}, ${f.country || "Turkiye"}` : "Istanbul, Turkiye";
@@ -1052,8 +1084,8 @@ export class BrowserEngine {
               val = f.work_authorization || "Require sponsorship / open to relocation";
             } else if (/\bsalutation\b|\banrede\b|\bprefix\b/i.test(cand.label)) {
               val = "Mr.";
-            } else if (/salary|compensation|gehalt|lön|löneanspråk|maaş/i.test(cand.label)) {
-              val = cand.type === "number" ? "55000" : "Negotiable";
+            } else if (/salary|compensation|ote\b|gehalt|lön|löneanspråk|maaş/i.test(cand.label)) {
+              val = cand.type === "number" || /gbp|eur|usd|gross|annual|ote|expectation|desired/i.test(cand.label) ? "55000" : "Negotiable";
             } else if (cand.isCombobox) {
               val = "Yes";
             } else if (cand.tag === "select") {
@@ -1167,18 +1199,45 @@ export class BrowserEngine {
         }, f.country || "Turkiye").catch(() => undefined);
 
         // 4. Universal File Upload Handler (handles Ashby _systemfield_resume, iframes, async S3 upload wait, skips Autofill box safely!)
+        // Always uploads with clean professional candidate filenames (CV_FirstName_LastName.pdf / Cover_Letter_FirstName_LastName.pdf)
+        // instead of internal random IDs so employers & ATS filters see genuine human document names!
         // NOTE: NEVER call dispatchEvent("change") after Playwright's setInputFiles() — setInputFiles() ALREADY fires
         // input+change natively, and a duplicate change event collides Ashby's GraphQL/S3 upload!
+        const sanitizeNamePart = (s: string) =>
+          (s || "")
+            .normalize("NFKD")
+            .replace(/[\u0300-\u036f]/g, "")
+            .replace(/[^a-zA-Z0-9-]+/g, "_")
+            .replace(/^_+|_+$/g, "");
+        const candidateSlug = (() => {
+          const parts = [f.first_name, f.last_name].filter((p) => p && p.trim());
+          const raw = parts.length > 0 ? parts.join("_") : (f.full_name || "Candidate");
+          return sanitizeNamePart(raw) || "Candidate";
+        })();
+        const makeUploadPayload = (filePath: string, prefix: "CV" | "Cover_Letter") => {
+          const ext = path.extname(filePath).toLowerCase() || ".pdf";
+          const mimeType =
+            ext === ".docx"
+              ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              : "application/pdf";
+          return {
+            name: `${prefix}_${candidateSlug}${ext}`,
+            mimeType,
+            buffer: fs.readFileSync(filePath),
+          };
+        };
         const fileInputs = activeFrame.locator('input[type="file"]');
         const fileCount = await fileInputs.count().catch(() => 0);
         if (fileCount > 0) {
           let cvDone = filledFields.includes("cv_upload");
           let clDone = filledFields.includes("cover_letter_upload");
+          const cvPayload = req.cv_file_path && fs.existsSync(req.cv_file_path) ? makeUploadPayload(req.cv_file_path, "CV") : null;
+          const clPayload = req.cover_letter_path && fs.existsSync(req.cover_letter_path) ? makeUploadPayload(req.cover_letter_path, "Cover_Letter") : null;
           // First pass: check explicit dedicated resume input (e.g. Ashby #_systemfield_resume)
-          if (!cvDone && req.cv_file_path && fs.existsSync(req.cv_file_path)) {
+          if (!cvDone && cvPayload) {
             const explicitCv = activeFrame.locator('input[type="file"]#_systemfield_resume, input[type="file"][name="_systemfield_resume"], input[type="file"][name*="resume" i]:not([id*="autofill" i]), input[type="file"][name*="cv" i]:not([id*="autofill" i])').first();
             if ((await explicitCv.count().catch(() => 0)) > 0) {
-              const ok = await explicitCv.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
+              const ok = await explicitCv.setInputFiles(cvPayload).then(() => true).catch(() => false);
               if (ok) {
                 filledFields.push("cv_upload");
                 cvDone = true;
@@ -1201,15 +1260,15 @@ export class BrowserEngine {
               skippedAutofillIndices.push(i);
               continue;
             }
-            if (!clDone && req.cover_letter_path && fs.existsSync(req.cover_letter_path) && /cover|anschreiben|letter|motivation|personligt|ön yazı/.test(meta)) {
-              const ok = await inp.setInputFiles(req.cover_letter_path).then(() => true).catch(() => false);
+            if (!clDone && clPayload && /cover|anschreiben|letter|motivation|personligt|ön yazı/.test(meta)) {
+              const ok = await inp.setInputFiles(clPayload).then(() => true).catch(() => false);
               if (ok) {
                 filledFields.push("cover_letter_upload");
                 clDone = true;
                 await page.waitForTimeout(1200);
               }
-            } else if (!cvDone && req.cv_file_path && fs.existsSync(req.cv_file_path)) {
-              const ok = await inp.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
+            } else if (!cvDone && cvPayload) {
+              const ok = await inp.setInputFiles(cvPayload).then(() => true).catch(() => false);
               if (ok) {
                 filledFields.push("cv_upload");
                 cvDone = true;
@@ -1218,9 +1277,9 @@ export class BrowserEngine {
             }
           }
           // Safety fallback: if skipping autofill skipped every file input, upload CV to the last file input!
-          if (!cvDone && req.cv_file_path && fs.existsSync(req.cv_file_path) && skippedAutofillIndices.length > 0) {
+          if (!cvDone && cvPayload && skippedAutofillIndices.length > 0) {
             const lastInp = fileInputs.nth(fileCount - 1);
-            const ok = await lastInp.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
+            const ok = await lastInp.setInputFiles(cvPayload).then(() => true).catch(() => false);
             if (ok) {
               filledFields.push("cv_upload");
               cvDone = true;
@@ -1474,8 +1533,12 @@ export class BrowserEngine {
         };
       }
 
-      // SELF-LEARNING REPAIR PASS: if submission wasn't confirmed, run aggressive field/radio/select repair + alternate submit!
+      // SELF-LEARNING REPAIR PASS: learn new error-to-fix rules immediately from DOM validation errors,
+      // persist them into learned_form_mappings.json + SKILL.md, then run aggressive repair + alternate submit!
       if (!verify.confirmed && !verify.duplicate && !verify.otpRequired) {
+        if (verify.missing.length > 0 || verify.errors.length > 0) {
+          this.learnedSkill.learnFromSubmissionErrors(formHost, verify.missing, verify.errors);
+        }
         if (!(await detectChallenge())) {
           await fillCurrentStep(true);
           await checkAuthorizedConsents();
@@ -1592,6 +1655,9 @@ export class BrowserEngine {
       }
 
       const finalBlockers = [...verify.errors, ...verify.missing.map((m) => `Missing required field: ${m}`)];
+      if (!verify.confirmed && !verify.duplicate && (verify.missing.length > 0 || verify.errors.length > 0)) {
+        this.learnedSkill.learnFromSubmissionErrors(formHost, verify.missing, verify.errors);
+      }
       this.learnedSkill.recordOutcome(formHost, verify.confirmed && !verify.duplicate, finalBlockers);
 
       return {

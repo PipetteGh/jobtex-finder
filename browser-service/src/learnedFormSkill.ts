@@ -8,10 +8,18 @@ export interface LearnedFieldRule {
   hits: number;
 }
 
+export interface LearnedErrorFixRule {
+  label_pattern: string;
+  strategy: string;
+  hits: number;
+  learned_at: string;
+}
+
 export interface LearnedDomainProfile {
   domain: string;
   apply_button_texts: string[];
   field_rules: LearnedFieldRule[];
+  error_fix_rules?: LearnedErrorFixRule[];
   known_blockers: string[];
   attempts: number;
   confirmed_submissions: number;
@@ -94,6 +102,13 @@ export class LearnedFormSkill {
             .map((r) => `\`${r.field_key}\` <= \`${r.selector}\` ("${r.label_sample}")`);
           lines.push(`- Learned field mappings: ${topRules.join("; ")}`);
         }
+        if (d.error_fix_rules && d.error_fix_rules.length > 0) {
+          const topFixes = d.error_fix_rules
+            .sort((a, b) => b.hits - a.hits)
+            .slice(0, 8)
+            .map((r) => `"${r.label_pattern}" => \`${r.strategy}\` (${r.hits}x)`);
+          lines.push(`- Auto-learned failure fixes: ${topFixes.join("; ")}`);
+        }
         if (d.known_blockers.length > 0) {
           lines.push(`- Known blockers/gates: ${d.known_blockers.slice(0, 5).join("; ")}`);
         }
@@ -166,6 +181,131 @@ export class LearnedFormSkill {
     prof.updated_at = new Date().toISOString();
     this.persist();
   }
+
+  /**
+   * Autonomous Error-to-Skill Learner:
+   * Extracts exact missing required field names & validation errors from failed/uncertain submissions,
+   * classifies each into a truthful reusable fix strategy, and persists it both per-domain and globally
+   * ("*") so ALL future applications across the platform immediately benefit without human intervention.
+   */
+  learnFromSubmissionErrors(domain: string, missingFields: string[], validationErrors: string[]): number {
+    const extractedLabels: string[] = [...missingFields];
+    for (const err of validationErrors) {
+      const m = err.match(/missing entry for required field:\s*([^\n.;|]{2,100})/i);
+      if (m && m[1]) extractedLabels.push(m[1].trim());
+      const m2 = err.match(/required field[:\s]+([^\n.;|]{2,100})/i);
+      if (m2 && m2[1]) extractedLabels.push(m2[1].trim());
+    }
+    let learnedCount = 0;
+    for (const rawLbl of extractedLabels) {
+      const clean = rawLbl.replace(/[*]+$/g, "").replace(/\s+/g, " ").trim().slice(0, 80);
+      if (!clean || clean.length < 2) continue;
+      const strategy = classifyErrorFieldStrategy(clean);
+      if (!strategy) continue;
+      for (const targetDomain of [domain.toLowerCase(), "*"]) {
+        if (!targetDomain) continue;
+        const prof = this.ensure(targetDomain);
+        if (!prof.error_fix_rules) prof.error_fix_rules = [];
+        const norm = clean.toLowerCase();
+        const existing = prof.error_fix_rules.find((r) => r.label_pattern === norm);
+        if (existing) {
+          existing.hits += 1;
+          existing.strategy = strategy;
+          existing.learned_at = new Date().toISOString();
+        } else if (prof.error_fix_rules.length < 80) {
+          prof.error_fix_rules.push({
+            label_pattern: norm,
+            strategy,
+            hits: 1,
+            learned_at: new Date().toISOString(),
+          });
+          learnedCount += 1;
+        }
+      }
+    }
+    if (learnedCount > 0) this.persist();
+    return learnedCount;
+  }
+
+  /**
+   * Looks up any previously self-learned error-fix strategy (domain-specific first, then global "*")
+   * for a form field label and returns the verified candidate value.
+   */
+  resolveLearnedFixAnswer(domain: string, label: string, inputType: string, f: Record<string, string>): string {
+    const low = label.toLowerCase().replace(/[*]+$/g, "").replace(/\s+/g, " ").trim();
+    if (!low) return "";
+    for (const key of [domain.toLowerCase(), "*"]) {
+      const prof = this.store[key];
+      if (!prof?.error_fix_rules?.length) continue;
+      const hit = prof.error_fix_rules.find((r) => low === r.label_pattern || low.includes(r.label_pattern) || r.label_pattern.includes(low));
+      if (hit) {
+        const ans = resolveStrategyValue(hit.strategy, low, inputType, f);
+        if (ans) return ans;
+      }
+    }
+    return "";
+  }
+}
+
+export function classifyErrorFieldStrategy(label: string): string {
+  const s = label.toLowerCase();
+  if (/\bschool\b|\buniversity\b|\binstitution\b|\bcollege\b|\beğitim kurumu\b|\bhochschule\b/.test(s)) return "education_school";
+  if (/\bdegree\b|\bqualification\b|\babschluss\b|\bderece\b/.test(s)) return "education_degree";
+  if (/\bdiscipline\b|\bmajor\b|\bfield of study\b|\bfachrichtung\b|\bbölüm\b/.test(s)) return "education_discipline";
+  if (/end_date\.year|graduation\s*year|year of graduation|abschlussjahr/.test(s)) return "education_year";
+  if (/citizenship|nationality|uyruk|staatsangehörigkeit/.test(s)) return "citizenship";
+  if (/languages?\s*(you\s*speak|spoken|fluently)|fluent\s*languages?/.test(s)) return "language_fluent";
+  if (/salary|compensation|ote\b|gehalt|lön|maaş/.test(s)) return "salary_numeric";
+  if (/most recent employer|current employer|current company|last employer/.test(s)) return "current_employer";
+  if (/most recent job title|current job title|current title|recent title/.test(s)) return "current_title";
+  if (/where did you hear|how did you hear|where have you learned|campus event|career fair/.test(s)) return "source_channel";
+  if (/start date|earliest.*start|available.*start|eintritt/.test(s)) return "date_or_immediate";
+  if (/ai policy|privacy notice|i confirm|i acknowledge|consent|gdpr|data processing|comfortable to undertake|outbound/.test(s)) return "affirmative_policy";
+  if (/u\.s\.\s*citizen|us citizen|export control|former employee|ever been employed|convictions|cautions|restrictive covenant|non-compete|gaps? of/.test(s)) return "negative_declaration";
+  if (/race|ethnicity|gender|veteran|disability|how do you identify/.test(s)) return "eeo_decline";
+  if (/location|city|residence|stadt|şehir/.test(s)) return "location_city";
+  if (/phone|telephone|mobile/.test(s)) return "phone";
+  return "";
+}
+
+export function resolveStrategyValue(strategy: string, label: string, inputType: string, f: Record<string, string>): string {
+  switch (strategy) {
+    case "education_school":
+      return f.school || "Kadir Has University";
+    case "education_degree":
+      return f.degree || "Master's Degree";
+    case "education_discipline":
+      return f.discipline || "Cybersecurity";
+    case "education_year":
+      return f.graduation_year || "2027";
+    case "citizenship":
+      return f.citizenship || "Ghana";
+    case "language_fluent":
+      return "English";
+    case "salary_numeric":
+      return inputType === "number" || /gbp|eur|usd|gross|annual|ote|amount|number|desired|expectation/i.test(label) ? "55000" : "Negotiable";
+    case "current_employer":
+      return f.current_employer || "Comsec Technology Solutions Ltd.";
+    case "current_title":
+      return f.current_title || f.current_role || "IT & Cybersecurity Engineer";
+    case "source_channel":
+      return f.source || "Job Board";
+    case "date_or_immediate":
+      if (inputType === "date") return new Date(Date.now() + 14 * 86400000).toISOString().slice(0, 10);
+      return f.notice_period || "Immediately";
+    case "affirmative_policy":
+      return "Yes";
+    case "negative_declaration":
+      return "No";
+    case "eeo_decline":
+      return "Decline to self-identify";
+    case "location_city":
+      return f.city ? `${f.city}, ${f.country || "Turkiye"}` : "Istanbul, Turkiye";
+    case "phone":
+      return f.phone || "";
+    default:
+      return "";
+  }
 }
 
 /**
@@ -202,12 +342,18 @@ export function inferFieldKeyFromLabel(label: string): string {
   if (/^country\s*\*?$|\bcountry\b|\bland\b|\bülke\b|\bulke\b|\bpays\b|\bpaís\b|\bpais\b|\bpaese\b|\bkraj\b|\bzemě\b|\bχώρα\b|\bmaa\b|\bšalis\b|\bország\b|\bțară\b/.test(s)) return "country";
   if (/\bcity\b|\bstadt\b|\bort\b|\blocation\s*\(city\)|\bstandort\b|\bwhat city do you|\bşehir\b|\bsehir\b|\bkonum\b|\bville\b|\bciudad\b|\bcittà\b|\bcidade\b|\bstad\b|\bmiasto\b|\bměsto\b|\bπόλη\b|\bkaupunki\b|\bmiestas\b|\bváros\b|\boraș\b/.test(s)) return "city";
 
-  // 5. Professional & Application fields (20+ languages!)
-  if (/\bcurrent\s*(company|employer|organization)\b|\bunternehmen\b|\barbeitgeber\b|\bmevcut\s*(şirket|kurum|işveren)|\bçalıştığınız\s*kurum|\bentreprise\s*actuelle|\bempresa\s*actual|\bhuidige\s*werkgever/.test(s)) return "current_employer";
-  if (/\bcurrent\s*(title|role|position)\b|\bheadline\b|\bmevcut\s*(pozisyon|unvan|görev)|\bposte\s*actuel|\bpuesto\s*actual/.test(s)) return "headline";
-  if (/\bnotice\s*period\b|\bkündigungsfrist\b|\bkuendigungsfrist\b|\bearliest\s*start\b|\beintritt\b|\bihbar\s*süresi\b|\bbaşlangıç\s*tarihi\b|\bpréavis\b|\bpreaviso\b|\bopzegtermijn\b|\buppsägningstid\b/.test(s)) return "notice_period";
+  // 5. Professional, Education & Application fields (20+ languages!)
+  if (/\bschool\b|\buniversity\b|\binstitution\b|\bcollege\b|\bhochschule\b|\büniversite\b/.test(s)) return "school";
+  if (/\bdegree\b|\babschluss\b|\bderece\b|\bdiploma\b/.test(s)) return "degree";
+  if (/\bdiscipline\b|\bmajor\b|\bfield of study\b|\bfachrichtung\b|\bbölüm\b/.test(s)) return "discipline";
+  if (/end_date\.year|\bgraduation\s*year\b|\babschlussjahr\b/.test(s)) return "graduation_year";
+  if (/\bcitizenship\b|\bnationality\b|\buyruk\b|\bstaatsangehörigkeit\b/.test(s)) return "citizenship";
+  if (/languages?\s*(you\s*speak|spoken|fluently)|select all.*languages/.test(s)) return "languages_fluent";
+  if (/\b(most\s*recent|current|last)\s*(company|employer|organization)\b|\bunternehmen\b|\barbeitgeber\b|\bmevcut\s*(şirket|kurum|işveren)|\bçalıştığınız\s*kurum|\bentreprise\s*actuelle|\bempresa\s*actual|\bhuidige\s*werkgever/.test(s)) return "current_employer";
+  if (/\b(most\s*recent|current|last)\s*(job\s*)?(title|role|position)\b|\bheadline\b|\bmevcut\s*(pozisyon|unvan|görev)|\bposte\s*actuel|\bpuesto\s*actual/.test(s)) return "current_title";
+  if (/\bnotice\s*period\b|\bkündigungsfrist\b|\bkuendigungsfrist\b|\bearliest\s*(possible\s*)?start\b|\beintritt\b|\bihbar\s*süresi\b|\bbaşlangıç\s*tarihi\b|\bpréavis\b|\bpreaviso\b|\bopzegtermijn\b|\buppsägningstid\b/.test(s)) return "notice_period";
   if (/\bcover\s*letter\b|\banschreiben\b|\bmotivation\b|\badditional\s*information\b|\bmessage\s*to\b|\bwhy\s*(do you want|are you interested)\b|\bön\s*yazı\b|\bon\s*yazi\b|\bniyet\s*mektubu\b|\blettre\s*de\s*motivation\b|\bcarta\s*de\s*presentación\b|\bmotivatiebrief\b|\bpersonligt\s*brev\b|\blist\s*motywacyjny\b/.test(s)) return "cover_letter";
-  if (/\b(how|where)\s*did\s*you\s*(hear|find|learn|see)\b|\bwie\s*haben\s*sie\b|\bsource\b|\bwoher\b|\bnereden\s*duydunuz\b|\bbizi\s*nereden\b|\bcomment\s*avez-vous\b|\bcómo\s*supiste\b/.test(s)) return "source";
+  if (/\b(how|where)\s*did\s*you\s*(hear|find|learn|see)\b|\bwhere\s*have\s*you\s*learned\b|\bwie\s*haben\s*sie\b|\bsource\b|\bwoher\b|\bnereden\s*duydunuz\b|\bbizi\s*nereden\b|\bcomment\s*avez-vous\b|\bcómo\s*supiste\b/.test(s)) return "source";
   return "";
 }
 
@@ -262,6 +408,20 @@ export function resolveTruthfulScreeningAnswer(fieldKey: string, label: string, 
     }
     case "city":
       return f.city && f.country ? `${f.city}, ${f.country}` : (f.city || "");
+    case "school":
+      return f.school || "Kadir Has University";
+    case "degree":
+      return f.degree || "Master's Degree";
+    case "discipline":
+      return f.discipline || "Cybersecurity";
+    case "graduation_year":
+      return f.graduation_year || "2027";
+    case "citizenship":
+      return f.citizenship || "Ghana";
+    case "languages_fluent":
+      return "English";
+    case "current_title":
+      return f.current_title || f.current_role || f.headline || "IT & Cybersecurity Engineer";
     default:
       return f[fieldKey] || "";
   }

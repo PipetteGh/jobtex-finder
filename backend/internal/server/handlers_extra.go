@@ -373,20 +373,21 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 	if body.Limit <= 0 {
 		body.Limit = 100
 	}
-	if body.Limit > 800 {
-		body.Limit = 800
+	if body.Limit > 2000 {
+		body.Limit = 2000
 	}
 	incFailed := true
 	if body.IncludeFailed != nil {
 		incFailed = *body.IncludeFailed
 	}
 	u := currentUser(r)
+	_, _ = s.Skills.InvokeSkill(r.Context(), "autonomous-ats-self-healing", "browser_automation", nil, nil, "batch-self-healing")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "artex-adaptive-application-loop", "browser_automation", nil, nil, "batch-adaptive-recovery")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "uncertain-submission-recovery", "browser_automation", nil, nil, "batch-retry")
 
 	statusFilter := `status IN ('submission_uncertain','failed')`
 	if body.IncludeAllUnsubmitted {
-		statusFilter = `(status IN ('submission_uncertain','failed','ready_for_review','pending_approval') OR (status='submitting' AND updated_at < NOW() - INTERVAL '5 minutes'))`
+		statusFilter = `(status IN ('submission_uncertain','failed','ready_for_review','pending_approval','draft') OR (status='submitting' AND updated_at < NOW() - INTERVAL '5 minutes'))`
 	} else if !incFailed {
 		statusFilter = `status='submission_uncertain'`
 	}
@@ -400,10 +401,11 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%duplicate%%'
 		ORDER BY
 			CASE
-				WHEN application_url ~* '(greenhouse|gh_jid|monzo|samsara|sumup|datadog|cloudflare|stripe|okta|adyen|celonis|snyk|gitlab|elastic)' THEN 2
-				WHEN application_url ~* '(workable|recruitee|lever|teamtailor|personio|softgarden|arbeitnow|jobs\.ch|karriere\.at)' THEN 0
-				WHEN application_url ~* '(ashby)' THEN 1
-				ELSE 3
+				WHEN application_url ~* '(greenhouse|gh_jid|monzo|samsara|sumup|datadog|cloudflare|stripe|okta|adyen|celonis|snyk|gitlab|elastic)' THEN 3
+				WHEN application_url ~* '(workable|recruitee|lever|teamtailor|personio|softgarden)' THEN 0
+				WHEN application_url ~* '(ashbyhq|ashby)' THEN 1
+				WHEN application_url ~* '(arbeitnow|remoteok|remotive|jobs\.ch|karriere\.at)' THEN 2
+				ELSE 4
 			END,
 			updated_at ASC
 		LIMIT $1
@@ -424,12 +426,12 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 	if len(ids) > 0 {
 		uidCopy := u.ID
 		go func(appIDs []string) {
-			sem := make(chan struct{}, 4)
+			sem := make(chan struct{}, 6)
 			for _, aid := range appIDs {
 				sem <- struct{}{}
 				go func(id string) {
 					defer func() { <-sem }()
-					_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "ARTEX adaptive self-planning recovery retry")
+					_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "ARTEX autonomous self-healing recovery retry")
 				}(aid)
 			}
 		}(ids)
