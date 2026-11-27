@@ -1151,9 +1151,9 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			if strings.TrimSpace(resp.MailtoAddress) != "" {
 				break
 			}
-			// If employer reported duplicate application or account login wall, stop cleanly
+			// If employer reported duplicate application, account login wall, or expired 404 posting, stop cleanly!
 			joinedErr := strings.ToLower(resp.Error + " " + strings.Join(resp.ValidationErrors, " "))
-			if strings.Contains(joinedErr, "duplicate") || strings.Contains(joinedErr, "requires login") || strings.Contains(joinedErr, "login required") {
+			if strings.Contains(joinedErr, "duplicate") || strings.Contains(joinedErr, "requires login") || strings.Contains(joinedErr, "login required") || strings.Contains(joinedErr, "404") || strings.Contains(joinedErr, "expired") {
 				break
 			}
 		}
@@ -1181,11 +1181,21 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		llmRationale := ""
 		// Smart Hybrid Mode: invoke Ollama deep replanner on:
 		// 1) Real fillable form with missing/validation issues, OR
-		// 2) Unknown/unlearned site where live DOM snapshot shows clickable buttons/tabs/inputs (skip known dead aggregators!)
+		// 2) Unknown/unlearned site where live DOM snapshot shows >= 2 visible clickables/inputs (skip dead aggregators & 404s!)
 		hasFillableFormIssue := resp != nil && len(resp.FilledFields) > 0 && (len(resp.MissingFields) > 0 || len(resp.ValidationErrors) > 0)
 		lowCurURL := strings.ToLower(currentURL)
 		isDeadAggregator := strings.Contains(lowCurURL, "remoteok.com") || strings.Contains(lowCurURL, "remotive.com") || strings.Contains(lowCurURL, "smartrecruiters.com") || strings.Contains(lowCurURL, "indeed.com")
-		hasUnknownDomOpportunity := resp != nil && resp.DOMSnapshot != nil && !isDeadAggregator && len(resp.DOMSnapshot) > 0
+		snapClicks := 0
+		snapInputs := 0
+		if resp != nil && resp.DOMSnapshot != nil {
+			if cList, ok := resp.DOMSnapshot["clickables"].([]any); ok {
+				snapClicks = len(cList)
+			}
+			if iList, ok := resp.DOMSnapshot["inputs"].([]any); ok {
+				snapInputs = len(iList)
+			}
+		}
+		hasUnknownDomOpportunity := resp != nil && resp.DOMSnapshot != nil && !isDeadAggregator && !strings.Contains(lowDiag, "404") && !strings.Contains(lowDiag, "expired") && (snapClicks >= 2 || snapInputs >= 2)
 		if e.router != nil && step == 0 && (hasFillableFormIssue || hasUnknownDomOpportunity) {
 			domJSON := ""
 			if resp.DOMSnapshot != nil {

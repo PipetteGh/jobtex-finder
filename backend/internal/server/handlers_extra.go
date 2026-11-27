@@ -412,6 +412,8 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%requires login%%'
 			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%captcha%%'
 			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%duplicate%%'
+			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%404%%'
+			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%expired%%'
 		)
 		SELECT id FROM ranked
 		ORDER BY tier ASC, emp_seq ASC, updated_at ASC
@@ -433,7 +435,7 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 	if len(ids) > 0 {
 		uidCopy := u.ID
 		go func(appIDs []string) {
-			sem := make(chan struct{}, 6)
+			sem := make(chan struct{}, 8)
 			for _, aid := range appIDs {
 				sem <- struct{}{}
 				go func(id string) {

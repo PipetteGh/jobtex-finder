@@ -339,16 +339,17 @@ export function resolveStrategyValue(strategy: string, label: string, inputType:
  */
 export function inferFieldKeyFromLabel(label: string): string {
   const s = label.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
-  if (!s || s.length > 200) return "";
-  // 1. Screening yes/no questions MUST be classified before generic city/country/location matches!
+  if (!s || s.length > 420) return "";
+  // 1. Screening yes/no & proficiency questions MUST be classified before generic city/country/location matches!
+  if (/by submitting my application|process my personal data|candidate privacy|privacy notice|data protection|gdpr|i hereby authorize|i acknowledge|i confirm/i.test(s)) return "affirmative_policy";
   if (/willing to relocate|open to relocat|relocate to|taşınmaya|şehir değişikliğ|umzugsbereit|prêt à déménager|dispuesto a traslad/.test(s)) return "willing_to_relocate";
-  if (/require.*(visa|sponsorship|immigration)|work authorization|legally authorized|eligible to work|çalışma izni|vize|arbeitserlaubnis|permis de travail|permiso de trabajo|werkvergunning|arbetstillstånd/.test(s)) return "visa_sponsorship";
+  if (/require.*(visa|sponsorship|immigration)|work authorization|legally authorized|eligible to work|valid work permit|work permit|right to work|çalışma izni|vize|arbeitserlaubnis|permis de travail|permiso de trabajo|werkvergunning|arbetstillstånd/.test(s)) return "visa_sponsorship";
   if (/currently (live|based|reside|located) in|are you (currently )?based in|şu anda .* yaşıyor|ikamet|wohnen sie|résidez-vous|reside en/.test(s)) return "currently_in_job_location";
-  if (/(fluent in|speak|proficiency in|languages?|dil bilgisi|yabancı dil|sprachen|langues|idiomas)/.test(s) && /(\?|seviye|level|fluent|akıcı)/.test(s)) return "language_question";
+  if (/(level of|proficiency in|fluent in|speak|languages?|dil bilgisi|yabancı dil|sprachen|langues|idiomas)/.test(s) && /(\?|seviye|level|fluent|akıcı|proficiency)/.test(s)) return "language_question";
   if (/minimum of \d+ years|years of experience|how many years|kaç yıl|deneyim süresi|berufserfahrung|années d'expérience|años de experiencia/.test(s)) return "years_experience_question";
 
   // 2. Identity & Name fields (20+ languages!)
-  if (/legal\s*name|yasal\s*ad/.test(s)) return "full_name";
+  if (/vor-?\s*und\s*nachname|legal\s*name|yasal\s*ad/.test(s)) return "full_name";
   if (/preferred\s*first\s*name/.test(s)) return "first_name";
   if (/\bfirst\s*name\b|\bgiven\s*name\b|\bvorname\b|\bprénom\b|\bprenom\b|\bvoornaam\b|\bförnamn\b|\bfornamn\b|\bfornavn\b|\betunimi\b|\bimię\b|\bimie\b|\bjméno\b|\bjmeno\b|\bmeno\b|\bvardas\b|\bόνομα\b|\bkeresztnév\b|\bprenume\b|^ad(ınız|in)?\s*\*?$|^isim\s*\*?$/.test(s)) return "first_name";
   if (/\blast\s*name\b|\bsurname\b|\bfamily\s*name\b|\bnachname\b|\bnom de famille\b|\bachternaam\b|\befternamn\b|\betternavn\b|\befternavn\b|\bsukunimi\b|\bnazwisko\b|\bpříjmení\b|\bprijmeni\b|\bpriezvisko\b|\bpavardė\b|\bεπώνυμο\b|\bapellido|\bcognome\b|\bsobrenome\b|\bvezetéknév\b|\bsoyad(ınız|in)?\b|\bsoyisim\b/.test(s)) return "last_name";
@@ -376,7 +377,7 @@ export function inferFieldKeyFromLabel(label: string): string {
   if (/\b(most\s*recent|current|last)\s*(job\s*)?(title|role|position)\b|\bheadline\b|\bmevcut\s*(pozisyon|unvan|görev)|\bposte\s*actuel|\bpuesto\s*actual/.test(s)) return "current_title";
   if (/\bnotice\s*period\b|\bkündigungsfrist\b|\bkuendigungsfrist\b|\bearliest\s*(possible\s*)?start\b|\beintritt\b|\bihbar\s*süresi\b|\bbaşlangıç\s*tarihi\b|\bpréavis\b|\bpreaviso\b|\bopzegtermijn\b|\buppsägningstid\b/.test(s)) return "notice_period";
   if (/\bcover\s*letter\b|\banschreiben\b|\bmotivation\b|\badditional\s*information\b|\bmessage\s*to\b|\bwhy\s*(do you want|are you interested)\b|\bön\s*yazı\b|\bon\s*yazi\b|\bniyet\s*mektubu\b|\blettre\s*de\s*motivation\b|\bcarta\s*de\s*presentación\b|\bmotivatiebrief\b|\bpersonligt\s*brev\b|\blist\s*motywacyjny\b/.test(s)) return "cover_letter";
-  if (/\b(how|where)\s*did\s*you\s*(hear|find|learn|see)\b|\bwhere\s*have\s*you\s*learned\b|\bwie\s*haben\s*sie\b|\bsource\b|\bwoher\b|\bnereden\s*duydunuz\b|\bbizi\s*nereden\b|\bcomment\s*avez-vous\b|\bcómo\s*supiste\b/.test(s)) return "source";
+  if (/\b(how|where)\s*did\s*you\s*(hear|find|learn|see)\b|\bfind\s*out\s*about\b|\bwhere\s*have\s*you\s*learned\b|\bwie\s*haben\s*sie\b|\bsource\b|\bwoher\b|\bnereden\s*duydunuz\b|\bbizi\s*nereden\b|\bcomment\s*avez-vous\b|\bcómo\s*supiste\b/.test(s)) return "source";
   return "";
 }
 
@@ -394,14 +395,16 @@ export function resolveTruthfulScreeningAnswer(fieldKey: string, label: string, 
   const isTurkeyQ = /turk|türk|istanbul|ankara|izmir|çalışma izni|vize/.test(low);
 
   switch (fieldKey) {
+    case "affirmative_policy":
+      return "Yes";
     case "willing_to_relocate":
       return "Yes";
     case "visa_sponsorship": {
       if (isTurkeyCand && isTurkeyQ) {
-        return /legally authorized|eligible to work|çalışma izni/.test(low) ? "Yes" : "No";
+        return /legally authorized|eligible to work|work permit|right to work|çalışma izni/.test(low) ? "Yes" : "No";
       }
       const needsVisa = (f.visa_sponsorship_req || "").toLowerCase() === "true" || (candCountry !== "" && !/germany|united states|usa|uk|united kingdom|sweden|netherlands|denmark|spain|france|uae/.test(candCountry));
-      if (/legally authorized|eligible to work/.test(low)) {
+      if (/legally authorized|eligible to work|valid work permit|work permit|right to work/.test(low)) {
         return needsVisa ? "No" : "Yes";
       }
       return needsVisa ? "Yes" : "No";
@@ -413,13 +416,16 @@ export function resolveTruthfulScreeningAnswer(fieldKey: string, label: string, 
       return "No";
     }
     case "language_question": {
+      const isLevelQ = /level of|proficiency|seviye/.test(low);
       const knownCheck = ["english", "german", "deutsch", "french", "spanish", "turkish", "türkçe", "arabic", "dutch", "swedish", "italian", "portuguese", "polish", "japanese", "chinese"];
       for (const lang of knownCheck) {
         if (low.includes(lang)) {
-          return candLangs.includes(lang) ? "Yes" : "No";
+          const speaks = candLangs.includes(lang);
+          if (isLevelQ) return speaks ? "Fluent" : "None";
+          return speaks ? "Yes" : "No";
         }
       }
-      return "Yes";
+      return isLevelQ ? "Fluent" : "Yes";
     }
     case "years_experience_question": {
       const m = low.match(/(\d+)\s*\+?\s*(?:years|yıl|jahre|ans|años)/);

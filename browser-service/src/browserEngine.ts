@@ -531,7 +531,7 @@ export class BrowserEngine {
 
       const dismissCookieBanner = async (t: Page | Frame) => {
         await safeEval(t, () => {
-          const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|tümünü kabul et|hepsini kabul et|kabul et|onayla|ok, got it|i agree)$/i;
+          const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|allen zustimmen|alle zulassen|alles zulassen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|tümünü kabul et|hepsini kabul et|kabul et|onayla|ok, got it|i agree)$/i;
           for (const b of Array.from(document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]')) as HTMLElement[]) {
             const txt = (b.textContent || (b as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
             if (txt && reConsent.test(txt)) { try { b.click(); } catch { } break; }
@@ -1003,6 +1003,36 @@ export class BrowserEngine {
           if (m && !isNonApplyEmail(m[0])) return m[0];
           return "";
         }, "");
+        // Fast-abort on dead 404 / expired / closed job postings WITHOUT returning dom_snapshot so LLM never wastes time on 404 pages!
+        const isExpiredOr404 = await safeEval(page, () => {
+          const title = (document.title || "").toLowerCase();
+          const txt = (document.body?.innerText || "").toLowerCase().slice(0, 1800);
+          return (
+            /\b404\b|page not found|file not found|this page doesn't exist|seite nicht gefunden/.test(title + " " + txt) ||
+            /job (is )?no longer available|position (has been )?(filled|closed)|no longer accepting applications|this job posting has expired|vacancy (is )?closed|stelle ist nicht mehr verfügbar/i.test(txt)
+          );
+        }, false);
+        if (isExpiredOr404) {
+          const shot = await this.saveScreenshot(page, "expired_404");
+          return {
+            ok: false,
+            submitted: false,
+            confirmed: false,
+            reference_number: "",
+            confirmation_text: "",
+            screenshot_path: shot,
+            final_url: page.url(),
+            strategy_used: strategy,
+            filled_fields: [] as string[],
+            missing_fields: [] as string[],
+            validation_errors: ["Job posting expired or 404 page not found; skipped cleanly."],
+            challenge_detected: false,
+            legal_consent_required: false,
+            steps_completed: 0,
+            error: "Job posting expired or 404 page not found",
+          };
+        }
+
         const shot = await this.saveScreenshot(page, "no_app_form");
         const domSnapshot = await extractDomSnapshot(page);
         return {
@@ -1078,37 +1108,70 @@ export class BrowserEngine {
             const options = activeFrame.locator(optSel);
             let optCount = await options.count().catch(() => 0);
 
+            // If "Turkiye" had 0 hits (many ATS country lists still spell it "Turkey"), try "Turkey"!
+            if (optCount === 0 && /turkiye|türkiye/i.test(value)) {
+              const altVal = value.replace(/t[uü]rkiye/gi, "Turkey");
+              await loc.fill(altVal, { timeout: 1500 }).catch(() => { });
+              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1200 }).catch(() => { });
+              optCount = await options.count().catch(() => 0);
+            }
+
             // If "Istanbul, Turkiye" had no autocomplete hit (e.g. Ashby Google Places expects "Istanbul"), retry with city only!
             if (optCount === 0 && value.includes(",")) {
               const shortVal = value.split(",")[0].trim();
               await loc.fill(shortVal, { timeout: 1500 }).catch(() => { });
-              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1500 }).catch(() => { });
+              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1400 }).catch(() => { });
               optCount = await options.count().catch(() => 0);
             }
 
+            // If still 0 options (e.g. typed "Yes" into a dropdown whose options are "I agree" / "C1 - Fluent" / "None"),
+            // clear the filter AND force-open the React-Select menu via ArrowDown + parent control click!
             if (optCount === 0) {
               await loc.fill("", { timeout: 1500 }).catch(() => { });
-              await page.waitForTimeout(450);
+              await page.waitForTimeout(150);
+              await loc.click({ timeout: 1500, force: true }).catch(() => { });
+              await page.keyboard.press("ArrowDown").catch(() => { });
+              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1000 }).catch(() => { });
               optCount = await options.count().catch(() => 0);
+              if (optCount === 0) {
+                const ctrl = loc.locator('xpath=ancestor::*[contains(@class,"select__control") or contains(@class,"select-shell")][1]');
+                if ((await ctrl.count().catch(() => 0)) > 0) {
+                  await ctrl.click({ timeout: 1500, force: true }).catch(() => { });
+                  await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
+                  optCount = await options.count().catch(() => 0);
+                }
+              }
             }
 
             if (optCount > 0) {
               const lowerVal = value.toLowerCase();
               const allTexts: string[] = [];
-              for (let i = 0; i < Math.min(optCount, 20); i++) {
+              for (let i = 0; i < Math.min(optCount, 30); i++) {
                 allTexts.push(((await options.nth(i).textContent().catch(() => "")) || "").trim());
               }
               let pickIdx = allTexts.findIndex((t) => t.toLowerCase() === lowerVal);
               if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().startsWith(lowerVal));
               if (pickIdx < 0) pickIdx = allTexts.findIndex((t) => t.toLowerCase().includes(lowerVal));
+              if (pickIdx < 0 && /turkiye|türkiye/i.test(lowerVal)) {
+                pickIdx = allTexts.findIndex((t) => /\bturkey\b|\btürkiye\b|\bturkiye\b/i.test(t));
+              }
+              if (pickIdx < 0 && /fluent|c1|proficient/i.test(lowerVal)) {
+                pickIdx = allTexts.findIndex((t) => /\bfluent\b|\bc1\b|\bc2\b|proficient|advanced|full professional|native|bilingual/i.test(t));
+              }
+              if (pickIdx < 0 && /none|basic|a1/i.test(lowerVal)) {
+                pickIdx = allTexts.findIndex((t) => /\bnone\b|no knowledge|not applicable|\ba1\b|\bbasic\b|beginner|elementary/i.test(t));
+              }
+              if (pickIdx < 0 && /job board/i.test(lowerVal)) {
+                pickIdx = allTexts.findIndex((t) => /job board|arbeitnow|linkedin|online|website|other|careers/i.test(t));
+              }
               if (pickIdx < 0 && lowerVal === "yes") {
-                pickIdx = allTexts.findIndex((t) => /willing to relocate|open to relocat|relocat|i acknowledge|acknowledge|i agree|agree|i accept|accept|confirm|yes|ja|oui|require/i.test(t));
+                pickIdx = allTexts.findIndex((t) => /willing to relocate|open to relocat|relocat|i acknowledge|acknowledge|i agree|agree|i accept|accept|i confirm|confirm|yes|ja|oui|require/i.test(t));
               }
               if (pickIdx < 0 && lowerVal === "no") {
-                pickIdx = allTexts.findIndex((t) => /\bno\b|\bnein\b|\bnej\b|not |do not|never/i.test(t));
+                pickIdx = allTexts.findIndex((t) => /\bno\b|\bnein\b|\bnej\b|not |do not|never|none|require sponsorship/i.test(t));
               }
               if (pickIdx < 0 && /decline|prefer not/i.test(lowerVal)) {
-                pickIdx = allTexts.findIndex((t) => /decline|prefer not|don't wish|do not wish|rather not|not to say|male/i.test(t));
+                pickIdx = allTexts.findIndex((t) => /decline|prefer not|don['’]t wish|do not wish|rather not|not to say|male/i.test(t));
               }
               if (pickIdx < 0) {
                 pickIdx = allTexts.findIndex((t) => !/^(select|choose|--|please select|none)$/i.test(t.trim()));
@@ -1179,9 +1242,10 @@ export class BrowserEngine {
         }
 
         // 2. Standard 20-language selectors (EN/DE/TR/FR/ES/IT/PT/NL/SV/NO/DA/FI/PL/CS/SK/EL)
-        await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]', 'input[id*="vorname" i]', 'input[name*="fornamn" i]', 'input[name*="prenom" i]', 'input[name*="voornaam" i]', 'input[name*="imie" i]', 'input[name*="jmeno" i]', 'input[name="ad"]', 'input[name*="isim" i]', 'input[name*="nombre" i]', 'input[placeholder*="vorname" i]', 'input[placeholder*="förnamn" i]', 'input[placeholder*="adınız" i]'], f.first_name, "first_name");
-        await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]', 'input[id*="nachname" i]', 'input[name*="efternamn" i]', 'input[name*="achternaam" i]', 'input[name*="nazwisko" i]', 'input[name*="prijmeni" i]', 'input[name*="soyad" i]', 'input[name*="apellido" i]', 'input[name*="cognome" i]', 'input[placeholder*="nachname" i]', 'input[placeholder*="efternamn" i]', 'input[placeholder*="soyad" i]'], f.last_name, "last_name");
-        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[name*="namn" i]', 'input[name*="ad_soyad" i]', 'input[name*="adsoyad" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]', 'input[placeholder*="ad soyad" i]'], f.full_name, "full_name");
+        // Check combined full-name fields FIRST (e.g. German "Vor- und Nachname") so last_name never overwrites full_name!
+        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[name*="vor_und_nachname" i]', 'input[placeholder*="vor- und nachname" i]', 'input[aria-label*="vor- und nachname" i]', 'input[name*="namn" i]', 'input[name*="ad_soyad" i]', 'input[name*="adsoyad" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]', 'input[placeholder*="ad soyad" i]'], f.full_name, "full_name");
+        await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]:not([name*="nachname" i])', 'input[id*="vorname" i]:not([id*="nachname" i])', 'input[name*="fornamn" i]', 'input[name*="prenom" i]', 'input[name*="voornaam" i]', 'input[name*="imie" i]', 'input[name*="jmeno" i]', 'input[name="ad"]', 'input[name*="isim" i]', 'input[name*="nombre" i]', 'input[placeholder*="vorname" i]:not([placeholder*="nachname" i])', 'input[placeholder*="förnamn" i]', 'input[placeholder*="adınız" i]'], f.first_name, "first_name");
+        await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]:not([name*="vor" i])', 'input[id*="nachname" i]:not([id*="vor" i])', 'input[name*="efternamn" i]', 'input[name*="achternaam" i]', 'input[name*="nazwisko" i]', 'input[name*="prijmeni" i]', 'input[name*="soyad" i]', 'input[name*="apellido" i]', 'input[name*="cognome" i]', 'input[placeholder*="nachname" i]:not([placeholder*="vor" i])', 'input[placeholder*="efternamn" i]', 'input[placeholder*="soyad" i]'], f.last_name, "last_name");
         await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[name*="eposta" i]', 'input[name*="correo" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]', 'input[placeholder*="e-posta" i]'], f.email, "email");
         await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[name*="mobil" i]', 'input[name*="gsm" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
         await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]', 'select[name*="ulke" i]', 'input[name*="ulke" i]', 'select[name*="pais" i]', 'select[name*="pays" i]'], f.country, "country");
@@ -1247,7 +1311,7 @@ export class BrowserEngine {
             else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
             else if (placeholder) selector = `${tag}[placeholder="${placeholder.replace(/"/g, '\\"')}"]`;
             if (selector && label) {
-              out.push({ selector, label: label.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim().slice(0, 160), placeholder: placeholder.slice(0, 80), tag, type, isCombobox: isCombobox || /start typing|search location|select\.\.\./i.test(placeholder), required: isVisuallyRequired });
+              out.push({ selector, label: label.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim().slice(0, 260), placeholder: placeholder.slice(0, 80), tag, type, isCombobox: isCombobox || /start typing|search location|select\.\.\./i.test(placeholder), required: isVisuallyRequired });
             }
           }
           return out.slice(0, 45);
@@ -1499,6 +1563,13 @@ export class BrowserEngine {
                 filledFields.push("cv_upload");
                 cvDone = true;
                 await page.waitForTimeout(2200);
+              }
+            } else if (aggressiveRepair && cvPayload && !/photo|foto|picture|bild|avatar|image/.test(meta) && /zeugnis|arbeitsprob|certif|document|anhang|attachment|portfolio|diploma|transcript/.test(meta)) {
+              // Required additional German/EU document slot (e.g. "Zeugnisse / Arbeitsproben *") -> upload CV with verified certs/education!
+              const ok = await inp.setInputFiles(cvPayload).then(() => true).catch(() => false);
+              if (ok) {
+                filledFields.push("extra_doc_upload");
+                await page.waitForTimeout(1000);
               }
             }
           }
