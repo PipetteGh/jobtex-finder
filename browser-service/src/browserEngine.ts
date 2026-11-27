@@ -531,7 +531,7 @@ export class BrowserEngine {
 
       const dismissCookieBanner = async (t: Page | Frame) => {
         await safeEval(t, () => {
-          const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|allen zustimmen|alle zulassen|alles zulassen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|tümünü kabul et|hepsini kabul et|kabul et|onayla|ok, got it|i agree)$/i;
+          const reConsent = /^(accept all|agree to all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|allen zustimmen|alle zulassen|alles zulassen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|tümünü kabul et|hepsini kabul et|kabul et|onayla|ok, got it|i agree)$/i;
           for (const b of Array.from(document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]')) as HTMLElement[]) {
             const txt = (b.textContent || (b as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
             if (txt && reConsent.test(txt)) { try { b.click(); } catch { } break; }
@@ -1124,19 +1124,22 @@ export class BrowserEngine {
               optCount = await options.count().catch(() => 0);
             }
 
-            // If still 0 options (e.g. typed "Yes" into a dropdown whose options are "I agree" / "C1 - Fluent" / "None"),
-            // clear the filter AND force-open the React-Select menu via ArrowDown + parent control click!
+            // If still 0 options (e.g. typed "Job Board" into a dropdown whose options are "LinkedIn / Indeed / Other"),
+            // clear the filter WITHOUT clicking the already-focused React-Select input (clicking toggles React-Select CLOSED!),
+            // wait for options to appear, and press ArrowDown only if menu is still closed!
             if (optCount === 0) {
               await loc.fill("", { timeout: 1500 }).catch(() => { });
-              await page.waitForTimeout(150);
-              await loc.click({ timeout: 1500, force: true }).catch(() => { });
-              await page.keyboard.press("ArrowDown").catch(() => { });
-              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1000 }).catch(() => { });
+              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 800 }).catch(() => { });
               optCount = await options.count().catch(() => 0);
               if (optCount === 0) {
-                const ctrl = loc.locator('xpath=ancestor::*[contains(@class,"select__control") or contains(@class,"select-shell")][1]');
-                if ((await ctrl.count().catch(() => 0)) > 0) {
-                  await ctrl.click({ timeout: 1500, force: true }).catch(() => { });
+                await page.keyboard.press("ArrowDown").catch(() => { });
+                await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
+                optCount = await options.count().catch(() => 0);
+              }
+              if (optCount === 0) {
+                const ind = loc.locator('xpath=ancestor::*[contains(@class,"select__control") or contains(@class,"select-shell")][1]//*[contains(@class,"dropdown-indicator") or contains(@class,"indicator")][last()]');
+                if ((await ind.count().catch(() => 0)) > 0) {
+                  await ind.click({ timeout: 1500, force: true }).catch(() => { });
                   await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 900 }).catch(() => { });
                   optCount = await options.count().catch(() => 0);
                 }
@@ -1191,10 +1194,16 @@ export class BrowserEngine {
           }
         }
 
+        await loc.click({ timeout: 1500, force: true }).catch(() => { });
         await loc.fill(value, { timeout: 2500 }).catch(() => { });
+        // Commit React Hook Form / Radix controlled numeric inputs reliably
+        const currentVal = await loc.inputValue().catch(() => "");
+        if (!currentVal && value.length <= 40) {
+          await loc.pressSequentially(value, { delay: 15 }).catch(() => { });
+        }
         await loc.dispatchEvent("input").catch(() => { });
         await loc.dispatchEvent("change").catch(() => { });
-        await loc.dispatchEvent("blur").catch(() => { });
+        await loc.blur().catch(() => { });
         return true;
       };
 
@@ -1266,7 +1275,6 @@ export class BrowserEngine {
           'textarea[placeholder*="cover" i]',
           'textarea[placeholder*="anschreiben" i]',
           'textarea[placeholder*="message" i]',
-          'form:not([action*="subscribe"]) textarea',
         ], f.cover_letter, "cover_letter_text");
 
         // 3. Self-Learning Universal Label Scanner across activeFrame
@@ -1334,7 +1342,7 @@ export class BrowserEngine {
           }
           // ARTEX Self-Learning Required Field & React-Select Combobox Repair (EN/DE/SV/FR/NL/GR/DA/TR!)
           if (!val && (aggressiveRepair || cand.required)) {
-            if (/gender|self-identification|race|ethnicity|veteran|disability|how do you identify/i.test(cand.label)) {
+            if (/gender|transgender|self-identification|race|ethnicity|hispanic|latino|veteran|disability|how do you identify/i.test(cand.label)) {
               val = "Decline to self-identify";
             } else if (/country of citizenship|citizenship|nationality/i.test(cand.label)) {
               val = f.citizenship || "Ghana";
@@ -1750,9 +1758,13 @@ export class BrowserEngine {
         'button:has-text("Envoyer ma candidature"):visible',
         'button:has-text("Postuler"):visible',
         'button:has-text("Sollicitatie versturen"):visible',
+        'button:has-text("Solliciteer"):visible',
+        'button:has-text("Versturen"):visible',
+        'button:has-text("Verzenden"):visible',
         'button:has-text("Jetzt bewerben"):visible',
         'button:has-text("Absenden"):visible',
         'button:has-text("Abschicken"):visible',
+        'button:has-text("Senden"):visible',
         'button:has-text("Odeslat"):visible',
         'button:has-text("Wyślij"):visible',
         'button:has-text("Başvuruyu Gönder"):visible',
