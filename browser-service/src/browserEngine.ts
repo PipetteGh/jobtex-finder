@@ -1036,7 +1036,7 @@ export class BrowserEngine {
             else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
             else if (placeholder) selector = `${tag}[placeholder="${placeholder.replace(/"/g, '\\"')}"]`;
             if (selector && label) {
-              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), placeholder: placeholder.slice(0, 80), tag, type, isCombobox: isCombobox || /start typing|search location|select\.\.\./i.test(placeholder), required: isVisuallyRequired });
+              out.push({ selector, label: label.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim().slice(0, 160), placeholder: placeholder.slice(0, 80), tag, type, isCombobox: isCombobox || /start typing|search location|select\.\.\./i.test(placeholder), required: isVisuallyRequired });
             }
           }
           return out.slice(0, 45);
@@ -1071,8 +1071,12 @@ export class BrowserEngine {
               val = f.degree || "Master's Degree";
             } else if (/\bdiscipline\b|\bmajor\b|\bfield of study\b/i.test(cand.label)) {
               val = f.discipline || "Cybersecurity";
-            } else if (/end_date\.year|graduation\s*year/i.test(cand.label)) {
+            } else if (/end_date\.year|end date.*year|graduation\s*year/i.test(cand.label)) {
               val = f.graduation_year || "2027";
+            } else if (/start_date\.year|start date.*year/i.test(cand.label)) {
+              val = "2025";
+            } else if (/start date.*month|end date.*month/i.test(cand.label)) {
+              val = "09";
             } else if (/u\.s\.\s*citizen|us citizen|lawful permanent resident|export control|previously worked|former employee|worked at|employed by|ever been employed|restrictive covenant|non-compete|non-solicitation|convictions|cautions|criminal|gaps? of|active patient|pre-booked|planned time off/i.test(cand.label)) {
               val = "No";
             } else if (/over the age of 18|18 years|legal age|at least 18|office-based|work from our office|days per week|on-site|in-office|commute|hybrid|ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|i confirm|confirm that|consent|policy|comfortable to undertake|willing to travel|travel for work|relocat/i.test(cand.label)) {
@@ -1145,8 +1149,8 @@ export class BrowserEngine {
               ((r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "").trim();
 
             let pick: HTMLInputElement | undefined;
-            if (/gender|race|ethnicity|veteran|disability|self-identif|equal employment|eeo|hispanic|latino/i.test(containerTxt)) {
-              pick = radios.find((r) => /decline|prefer not|do not wish|don't wish|not a protected veteran|rather not/i.test(getLbl(r)));
+            if (/gender|transgender|race|ethnicity|veteran|disability|self-identif|equal employment|eeo|hispanic|latino|sexual orientation/i.test(containerTxt)) {
+              pick = radios.find((r) => /decline|prefer not|do not wish|don['’]t wish|not a protected veteran|rather not/i.test(getLbl(r)));
             } else if (/english.*(level|proficiency)|level.*english/i.test(containerTxt)) {
               pick = radios.find((r) => /fluent|proficient|advanced|c1|c2|native|bilingual/i.test(getLbl(r)));
             } else if (/text message|sms|promotional/i.test(containerTxt)) {

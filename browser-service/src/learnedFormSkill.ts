@@ -315,7 +315,7 @@ export function resolveStrategyValue(strategy: string, label: string, inputType:
  * Arabic, and Japanese to verified candidate profile keys.
  */
 export function inferFieldKeyFromLabel(label: string): string {
-  const s = label.toLowerCase().replace(/\s+/g, " ").trim();
+  const s = label.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").toLowerCase().replace(/\s+/g, " ").trim();
   if (!s || s.length > 200) return "";
   // 1. Screening yes/no questions MUST be classified before generic city/country/location matches!
   if (/willing to relocate|open to relocat|relocate to|taşınmaya|şehir değişikliğ|umzugsbereit|prêt à déménager|dispuesto a traslad/.test(s)) return "willing_to_relocate";
