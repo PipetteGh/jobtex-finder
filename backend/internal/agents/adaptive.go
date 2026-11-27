@@ -363,6 +363,8 @@ func AdaptiveStrategyPivot(
 		isUSGoal := false
 		isUKGoal := false
 		isTRGoal := false
+		isNLGoal := false
+		isGRGoal := false
 		for _, c := range goal.Countries {
 			lc := strings.ToLower(strings.TrimSpace(c))
 			if strings.Contains(lc, "united states") || lc == "us" || lc == "usa" || strings.Contains(lc, "america") {
@@ -374,20 +376,32 @@ func AdaptiveStrategyPivot(
 			if strings.Contains(lc, "turk") || strings.Contains(lc, "türk") || strings.Contains(lc, "istanbul") {
 				isTRGoal = true
 			}
+			if strings.Contains(lc, "netherland") || strings.Contains(lc, "holland") || strings.Contains(lc, "amsterdam") || strings.Contains(lc, "rotterdam") {
+				isNLGoal = true
+			}
+			if strings.Contains(lc, "greece") || strings.Contains(lc, "athens") || strings.Contains(lc, "thessaloniki") || strings.Contains(lc, "hellas") {
+				isGRGoal = true
+			}
 		}
 		var extraPortals []string
 		var regionLabel string
-		if isTRGoal && !isUSGoal && !isUKGoal {
-			extraPortals = []string{"tr_direct", "remoteok", "remotive", "smartrecruiters"}
-			regionLabel = "Türkiye Direct ATS & <=72h Fresh Portals"
+		if isTRGoal && !isUSGoal && !isUKGoal && !isNLGoal && !isGRGoal {
+			extraPortals = []string{"tr_direct", "ashby", "workable", "arbeitnow", "greenhouse"}
+			regionLabel = "Türkiye Direct ATS, Warehouse & <=72h Fresh Portals"
+		} else if isNLGoal && !isUSGoal && !isUKGoal && !isGRGoal {
+			extraPortals = []string{"nl_direct", "arbeitnow", "ashby", "workable", "greenhouse"}
+			regionLabel = "Netherlands Direct ATS, Warehouse/Logistics & Tech Portals"
+		} else if isGRGoal && !isUSGoal && !isUKGoal && !isNLGoal {
+			extraPortals = []string{"gr_direct", "workable", "ashby", "arbeitnow", "greenhouse"}
+			regionLabel = "Greece Direct ATS (Athens/Thessaloniki), Warehouse & Tech Portals"
 		} else if isUKGoal && !isUSGoal {
-			extraPortals = []string{"uk_ashby", "arbeitnow", "remotive", "remoteok", "smartrecruiters", "lever", "uk_greenhouse"}
+			extraPortals = []string{"uk_ashby", "arbeitnow", "workable", "uk_greenhouse"}
 			regionLabel = "United Kingdom Direct ATS & Remote Tech Portals"
 		} else if isUSGoal {
-			extraPortals = []string{"us_ashby", "us_greenhouse", "remotive", "remoteok", "smartrecruiters", "lever"}
+			extraPortals = []string{"us_ashby", "us_greenhouse"}
 			regionLabel = "United States Direct ATS & Remote Tech Portals"
 		} else {
-			extraPortals = []string{"ashby", "workable", "platsbanken", "arbeitnow", "greenhouse", "smartrecruiters", "lever", "remotive", "remoteok"}
+			extraPortals = []string{"ashby", "workable", "platsbanken", "arbeitnow", "greenhouse"}
 			regionLabel = "Pan-European & Remote Tech Portals"
 		}
 		broadKeywords := []string{"IT", "Cybersecurity", "Cloud", "DevOps", "System Administrator", "Network Engineer", "Software Engineer", "IT Support", "Security Engineer", "Infrastructure", "Platform Engineer", "Data Engineer", "Site Reliability"}

@@ -97,6 +97,8 @@ func NewService(store *db.Store, egress *security.EgressGuard, browser BrowserDi
 		&usAshbyAdapter{http: hc},
 		&ukAshbyAdapter{http: hc},
 		&trDirectAdapter{http: hc},
+		&nlDirectAdapter{http: hc},
+		&grDirectAdapter{http: hc},
 		&greenhouseAdapter{http: hc},
 		&usGreenhouseAdapter{http: hc},
 		&ukGreenhouseAdapter{http: hc},
@@ -1592,6 +1594,389 @@ func (a *trDirectAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Disc
 				ApplicationURL: j.AbsoluteURL,
 				SourceURL:      j.AbsoluteURL,
 				SourcePortal:   "Turkiye & EMEA Greenhouse (<=72h)",
+			})
+		}
+	}
+	return out, nil
+}
+
+// nlDirectAdapter queries live Netherlands Workable, Ashby, Greenhouse & Arbeitnow NL direct ATS boards (all categories incl. warehouse/logistics & tech!).
+type nlDirectAdapter struct{ http *http.Client }
+
+func (a *nlDirectAdapter) Key() string                                  { return "nl_direct" }
+func (a *nlDirectAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *nlDirectAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
+func (a *nlDirectAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *nlDirectAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	var out []DiscoveredVacancy
+	seen := map[string]bool{}
+	push := func(v DiscoveredVacancy) {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			return
+		}
+		if v.ApplicationURL == "" || seen[v.ApplicationURL] {
+			return
+		}
+		seen[v.ApplicationURL] = true
+		out = append(out, v)
+	}
+
+	// 1. Live Dutch Ashby boards (ZERO-OTP direct /application URLs!)
+	ashbyNL := []struct{ slug, name string }{
+		{"miro", "Miro"}, {"framer", "Framer"}, {"bunq", "bunq"}, {"backbase", "Backbase"},
+		{"sendcloud", "Sendcloud"}, {"channable", "Channable"}, {"datasnipper", "DataSnipper"},
+		{"mollie", "Mollie"}, {"messagebird", "Bird"}, {"we-transfer", "WeTransfer"},
+		{"deel", "Deel"}, {"remote", "Remote"}, {"supabase", "Supabase"}, {"posthog", "PostHog"},
+	}
+	for _, b := range ashbyNL {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://api.ashbyhq.com/posting-api/job-board/%s", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID               string `json:"id"`
+				Title            string `json:"title"`
+				Location         string `json:"location"`
+				Department       string `json:"department"`
+				EmploymentType   string `json:"employmentType"`
+				IsRemote         bool   `json:"isRemote"`
+				DescriptionPlain string `json:"descriptionPlain"`
+				JobURL           string `json:"jobUrl"`
+				ApplyURL         string `json:"applyUrl"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, j := range payload.Jobs {
+			locLow := strings.ToLower(j.Location + " " + j.Title)
+			isNL := strings.Contains(locLow, "netherlands") || strings.Contains(locLow, "amsterdam") || strings.Contains(locLow, "rotterdam") || strings.Contains(locLow, "utrecht") || strings.Contains(locLow, "eindhoven") || strings.Contains(locLow, "groningen") || strings.Contains(locLow, "the hague") || strings.Contains(locLow, "holland") || strings.Contains(locLow, " nl") ||
+				(j.IsRemote && (strings.Contains(locLow, "europe") || strings.Contains(locLow, "emea") || strings.Contains(locLow, "eu")))
+			if !isNL {
+				continue
+			}
+			appURL := nonEmptyStr(j.ApplyURL, j.JobURL)
+			if appURL == "" {
+				continue
+			}
+			wm := "onsite"
+			if j.IsRemote {
+				wm = "remote"
+			}
+			push(DiscoveredVacancy{
+				ExternalID:     "nl_ashby_" + b.slug + "_" + j.ID,
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       nonEmptyStr(j.Location, "Amsterdam, Netherlands"),
+				Country:        "Netherlands",
+				WorkMode:       wm,
+				EmploymentType: nonEmptyStr(j.EmploymentType, "full-time"),
+				Description:    nonEmptyStr(j.DescriptionPlain, j.Title+" at "+b.name),
+				ApplicationURL: appURL,
+				SourceURL:      nonEmptyStr(j.JobURL, appURL),
+				SourcePortal:   "Netherlands Direct Ashby ATS",
+			})
+		}
+	}
+
+	// 2. Live Dutch Workable boards (fulfillment, warehouse, logistics, operations & tech!)
+	workableNL := []struct{ slug, name string }{
+		{"picnic", "Picnic"}, {"swapfiets", "Swapfiets"}, {"studocu", "StuDocu"},
+		{"tiqets", "Tiqets"}, {"sendcloud", "Sendcloud"}, {"homerr", "Homerr"},
+		{"felyx", "felyx"}, {"bunq", "bunq"}, {"orderchamp", "Orderchamp"}, {"temper", "Temper"},
+	}
+	for _, b := range workableNL {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://apply.workable.com/api/v3/accounts/%s/jobs", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(`{"query":"","location":[],"department":[],"worktype":[],"remote":[]}`))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Results []struct {
+				Shortcode  string   `json:"shortcode"`
+				Title      string   `json:"title"`
+				Remote     bool     `json:"remote"`
+				Department []string `json:"department"`
+				Type       string   `json:"type"`
+				Location   struct {
+					Country string `json:"country"`
+					City    string `json:"city"`
+				} `json:"location"`
+			} `json:"results"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, j := range payload.Results {
+			if strings.TrimSpace(j.Title) == "" || strings.TrimSpace(j.Shortcode) == "" {
+				continue
+			}
+			cLow := strings.ToLower(j.Location.Country + " " + j.Location.City)
+			if cLow != "" && !strings.Contains(cLow, "netherlands") && !strings.Contains(cLow, "amsterdam") && !strings.Contains(cLow, "rotterdam") && !strings.Contains(cLow, "utrecht") && !strings.Contains(cLow, "eindhoven") && !j.Remote {
+				continue
+			}
+			wm := "onsite"
+			if j.Remote {
+				wm = "remote"
+			}
+			applyURL := fmt.Sprintf("https://apply.workable.com/%s/j/%s/apply/", b.slug, j.Shortcode)
+			push(DiscoveredVacancy{
+				ExternalID:     "nl_wk_" + b.slug + "_" + j.Shortcode,
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       strings.TrimSpace(strings.Trim(j.Location.City+", Netherlands", ", ")),
+				Country:        "Netherlands",
+				WorkMode:       wm,
+				EmploymentType: nonEmptyStr(j.Type, "full-time"),
+				Description:    fmt.Sprintf("%s at %s (%s). Department: %s.", j.Title, b.name, nonEmptyStr(j.Location.City, "Netherlands"), nonEmptyStr(strings.Join(j.Department, ", "), "General")),
+				ApplicationURL: applyURL,
+				SourceURL:      fmt.Sprintf("https://apply.workable.com/%s/j/%s/", b.slug, j.Shortcode),
+				SourcePortal:   "Netherlands Direct Workable ATS",
+			})
+		}
+	}
+
+	// 3. Live Dutch Greenhouse boards (Adyen, Booking, TomTom, Catawiki, Just Eat Takeaway)
+	ghNL := []struct{ slug, name string }{
+		{"adyen", "Adyen"}, {"tomtom", "TomTom"}, {"catawiki", "Catawiki"}, {"justeattakeaway", "Just Eat Takeaway"},
+	}
+	for _, b := range ghNL {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs?content=true", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID          int    `json:"id"`
+				Title       string `json:"title"`
+				AbsoluteURL string `json:"absolute_url"`
+				Content     string `json:"content"`
+				Location    struct{ Name string `json:"name"` } `json:"location"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, j := range payload.Jobs {
+			locLow := strings.ToLower(j.Location.Name)
+			if !strings.Contains(locLow, "netherlands") && !strings.Contains(locLow, "amsterdam") && !strings.Contains(locLow, "rotterdam") && !strings.Contains(locLow, "utrecht") && !strings.Contains(locLow, "eindhoven") {
+				continue
+			}
+			push(DiscoveredVacancy{
+				ExternalID:     fmt.Sprintf("nl_gh_%s_%d", b.slug, j.ID),
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       nonEmptyStr(j.Location.Name, "Amsterdam, Netherlands"),
+				Country:        "Netherlands",
+				WorkMode:       inferWorkMode(j.Location.Name),
+				EmploymentType: "full-time",
+				Description:    stripHTML(j.Content),
+				ApplicationURL: j.AbsoluteURL,
+				SourceURL:      j.AbsoluteURL,
+				SourcePortal:   "Netherlands Direct Greenhouse ATS",
+			})
+		}
+	}
+	return out, nil
+}
+
+// grDirectAdapter queries live Greece Workable, Ashby & Greenhouse direct ATS boards (Athens & Thessaloniki — all categories incl. warehouse, logistics & tech!).
+type grDirectAdapter struct{ http *http.Client }
+
+func (a *grDirectAdapter) Key() string                                  { return "gr_direct" }
+func (a *grDirectAdapter) GetApplicationURL(v DiscoveredVacancy) string { return v.ApplicationURL }
+func (a *grDirectAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) {
+	return nil, nil
+}
+func (a *grDirectAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *grDirectAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	var out []DiscoveredVacancy
+	seen := map[string]bool{}
+	push := func(v DiscoveredVacancy) {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			return
+		}
+		if v.ApplicationURL == "" || seen[v.ApplicationURL] {
+			return
+		}
+		seen[v.ApplicationURL] = true
+		out = append(out, v)
+	}
+
+	// 1. Live Greek Workable boards (Workable was founded in Athens and powers Greece's top warehouse, e-commerce, logistics & tech employers!)
+	workableGR := []struct{ slug, name string }{
+		{"skroutz", "Skroutz"}, {"efood", "efood"}, {"kaizen-gaming", "Kaizen Gaming"},
+		{"workable", "Workable"}, {"blueground", "Blueground"}, {"dialectica", "Dialectica"},
+		{"orfium", "Orfium"}, {"epignosis", "Epignosis"}, {"agileactors", "Agile Actors"},
+		{"vivawallet", "Viva.com"}, {"hackthebox", "Hack The Box"}, {"novibet", "Novibet"},
+		{"persado", "Persado"}, {"plum", "Plum"}, {"instashop", "InstaShop"},
+		{"advantagefse", "Advantage FSE"}, {"public-group", "Public Group"}, {"boxnow", "BOX NOW"},
+	}
+	for _, b := range workableGR {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://apply.workable.com/api/v3/accounts/%s/jobs", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, strings.NewReader(`{"query":"","location":[],"department":[],"worktype":[],"remote":[]}`))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Results []struct {
+				Shortcode  string   `json:"shortcode"`
+				Title      string   `json:"title"`
+				Remote     bool     `json:"remote"`
+				Department []string `json:"department"`
+				Type       string   `json:"type"`
+				Location   struct {
+					Country string `json:"country"`
+					City    string `json:"city"`
+				} `json:"location"`
+			} `json:"results"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, j := range payload.Results {
+			if strings.TrimSpace(j.Title) == "" || strings.TrimSpace(j.Shortcode) == "" {
+				continue
+			}
+			cLow := strings.ToLower(j.Location.Country + " " + j.Location.City)
+			if cLow != "" && !strings.Contains(cLow, "greece") && !strings.Contains(cLow, "athens") && !strings.Contains(cLow, "thessaloniki") && !strings.Contains(cLow, "attica") && !strings.Contains(cLow, "piraeus") && !strings.Contains(cLow, "heraklion") && !strings.Contains(cLow, "patras") && !j.Remote {
+				continue
+			}
+			wm := "onsite"
+			if j.Remote {
+				wm = "remote"
+			}
+			applyURL := fmt.Sprintf("https://apply.workable.com/%s/j/%s/apply/", b.slug, j.Shortcode)
+			push(DiscoveredVacancy{
+				ExternalID:     "gr_wk_" + b.slug + "_" + j.Shortcode,
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       strings.TrimSpace(strings.Trim(j.Location.City+", Greece", ", ")),
+				Country:        "Greece",
+				WorkMode:       wm,
+				EmploymentType: nonEmptyStr(j.Type, "full-time"),
+				Description:    fmt.Sprintf("%s at %s (%s). Department: %s.", j.Title, b.name, nonEmptyStr(j.Location.City, "Athens, Greece"), nonEmptyStr(strings.Join(j.Department, ", "), "General")),
+				ApplicationURL: applyURL,
+				SourceURL:      fmt.Sprintf("https://apply.workable.com/%s/j/%s/", b.slug, j.Shortcode),
+				SourcePortal:   "Greece Direct Workable ATS",
+			})
+		}
+	}
+
+	// 2. Live Ashby EMEA/Greece boards (ZERO-OTP direct /application URLs!)
+	ashbyGR := []struct{ slug, name string }{
+		{"causaly", "Causaly"}, {"blueground", "Blueground"}, {"deel", "Deel"}, {"remote", "Remote"},
+		{"supabase", "Supabase"}, {"posthog", "PostHog"}, {"linear", "Linear"}, {"vanta", "Vanta"},
+	}
+	for _, b := range ashbyGR {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://api.ashbyhq.com/posting-api/job-board/%s", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID               string `json:"id"`
+				Title            string `json:"title"`
+				Location         string `json:"location"`
+				Department       string `json:"department"`
+				EmploymentType   string `json:"employmentType"`
+				IsRemote         bool   `json:"isRemote"`
+				DescriptionPlain string `json:"descriptionPlain"`
+				JobURL           string `json:"jobUrl"`
+				ApplyURL         string `json:"applyUrl"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, j := range payload.Jobs {
+			locLow := strings.ToLower(j.Location + " " + j.Title)
+			isGR := strings.Contains(locLow, "greece") || strings.Contains(locLow, "athens") || strings.Contains(locLow, "thessaloniki") ||
+				(j.IsRemote && (strings.Contains(locLow, "europe") || strings.Contains(locLow, "emea") || strings.Contains(locLow, "eu")))
+			if !isGR {
+				continue
+			}
+			appURL := nonEmptyStr(j.ApplyURL, j.JobURL)
+			if appURL == "" {
+				continue
+			}
+			wm := "onsite"
+			if j.IsRemote {
+				wm = "remote"
+			}
+			push(DiscoveredVacancy{
+				ExternalID:     "gr_ashby_" + b.slug + "_" + j.ID,
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       nonEmptyStr(j.Location, "Athens, Greece"),
+				Country:        "Greece",
+				WorkMode:       wm,
+				EmploymentType: nonEmptyStr(j.EmploymentType, "full-time"),
+				Description:    nonEmptyStr(j.DescriptionPlain, j.Title+" at "+b.name),
+				ApplicationURL: appURL,
+				SourceURL:      nonEmptyStr(j.JobURL, appURL),
+				SourcePortal:   "Greece Direct Ashby ATS",
 			})
 		}
 	}
