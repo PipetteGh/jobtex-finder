@@ -144,6 +144,23 @@ export class BrowserEngine {
       }).catch(() => { });
       await page.waitForTimeout(700);
 
+      // Zero-shot unknown career splash-page expander: click "View open roles / Open positions / Load more" & scroll to render lazy job cards!
+      await page.evaluate(() => {
+        const reReveal = /^(view open roles|see all jobs|open positions|view jobs|all open roles|explore careers|current openings|view openings|browse jobs|load more|show more|açık pozisyonlar|tüm ilanlar|offene stellen|alle stellen|voir les offres|alla jobb)$/i;
+        for (const el of Array.from(document.querySelectorAll('a, button, [role="button"]')) as HTMLElement[]) {
+          const txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+          if (txt && reReveal.test(txt)) {
+            const href = (el as HTMLAnchorElement).getAttribute?.("href") || "";
+            if (!href || href.startsWith("#") || el.tagName === "BUTTON") {
+              try { el.click(); } catch { }
+              break;
+            }
+          }
+        }
+        window.scrollBy(0, 900);
+      }).catch(() => { });
+      await page.waitForTimeout(800);
+
       // Attempt to fill search box if keywords provided and URL looks like a generic homepage without query params
       if (keywords.length > 0 && !/\/suche\/|\/jobs\/|\/prace\/|\/praca\/|\/JobAds\/|\?.*(q=|keyw=|term=|query=|k=|category=)/i.test(page.url())) {
         const searchInput = page.locator('input[type="search"], input[name*="q"], input[name*="search"], input[name*="keyw"], input[placeholder*="Search" i], input[placeholder*="Such" i], input[placeholder*="Job" i], input[placeholder*="Keyword" i]').first();
@@ -158,7 +175,17 @@ export class BrowserEngine {
       const shot = await this.saveScreenshot(page, "discover");
       const pageHost = new URL(page.url()).hostname;
 
-      const jobs = await page.evaluate((maxItems: number) => {
+      const extractJobsFromFrame = async (target: Page | Frame) => target.evaluate((maxItems: number) => {
+        // Shadow-DOM + Light-DOM universal selector walker
+        const queryAllDeep = (selector: string, root: Document | ShadowRoot | Element = document): Element[] => {
+          const out: Element[] = Array.from(root.querySelectorAll(selector));
+          const all = root.querySelectorAll("*");
+          for (let i = 0; i < all.length; i++) {
+            const sr = (all[i] as HTMLElement).shadowRoot;
+            if (sr) out.push(...queryAllDeep(selector, sr));
+          }
+          return out;
+        };
         const results: Array<Record<string, unknown>> = [];
         const seenUrls = new Set<string>();
         const reBoilerplate = /^(home|login|log in|sign in|sign up|register|privacy|cookies?|terms|about|contact|help|faq|blog|menu|next|previous|back|more|search|filter|all jobs|post a job|employers?|for employers?|my account|save|saved|share|apply|read more|view all|skip to|create alert)$/i;
@@ -276,8 +303,59 @@ export class BrowserEngine {
           });
         }
 
+        // 5. Zero-Shot Unknown-Site Structural Repetition & Shadow-DOM Card Detector
+        // Works on ANY brand-new unknown website even with obfuscated CSS classes or custom URL paths!
+        if (results.length < 3) {
+          const allAnchors = queryAllDeep("a[href]") as HTMLAnchorElement[];
+          const bySig = new Map<string, HTMLAnchorElement[]>();
+          for (const a of allAnchors) {
+            if (a.closest?.("header, nav, footer")) continue;
+            const href = a.href || "";
+            if (!href.startsWith("http") || reBadHref.test(href)) continue;
+            const txt = (a.textContent || "").replace(/\s+/g, " ").trim();
+            if (txt.length < 6 || txt.length > 140 || reBoilerplate.test(txt)) continue;
+            const parent = a.parentElement;
+            const sig = `${parent?.tagName || ""}|${(parent?.className || "").toString().split(/\s+/).slice(0, 2).join(".")}|${a.className?.toString().split(/\s+/).slice(0, 2).join(".")}`;
+            const arr = bySig.get(sig) || [];
+            arr.push(a);
+            bySig.set(sig, arr);
+          }
+          const reRoleHint = /(engineer|developer|manager|analyst|specialist|designer|director|lead|architect|consultant|coordinator|assistant|support|admin|technician|operator|warehouse|driver|sales|marketing|finance|hr|recruiter|product|data|security|devops|cloud|qa|intern|uzman|mühendis|depo|geliştirici|yönetici|entwickler|berater|mitarbeiter|ingeniör|utvecklare)/i;
+          for (const [, group] of bySig) {
+            if (group.length < 3) continue;
+            const roleHits = group.filter((a) => reRoleHint.test(a.textContent || "")).length;
+            if (roleHits < 2 && group.length < 5) continue;
+            for (const a of group) {
+              const title = (a.textContent || "").replace(/\s+/g, " ").trim();
+              const cardText = (a.closest?.("article, li, tr, section, div")?.textContent || title).replace(/\s+/g, " ").trim();
+              pushJob({
+                title,
+                employer_name: document.title.split(/[-|–]/)[0].trim() || window.location.hostname,
+                location: "",
+                description: cardText.slice(0, 1000),
+                application_url: a.href,
+                source_url: window.location.href,
+              });
+            }
+          }
+        }
+
         return results.slice(0, maxItems);
-      }, limit);
+      }, limit).catch(() => []);
+
+      let jobs: Array<Record<string, unknown>> = await extractJobsFromFrame(page);
+      // 6. Embedded career <iframe> scraper (catches unknown company sites embedding ATS boards inside iframes!)
+      if (jobs.length < 3) {
+        for (const fr of page.frames()) {
+          if (fr === page.mainFrame()) continue;
+          const fu = fr.url().toLowerCase();
+          if (!fu || fu === "about:blank" || /recaptcha|hcaptcha|turnstile|doubleclick|googletagmanager|facebook|twitter|cookiebot|onetrust/.test(fu)) continue;
+          const frameJobs = await extractJobsFromFrame(fr);
+          if (frameJobs.length > 0) {
+            jobs = [...jobs, ...frameJobs].slice(0, limit);
+          }
+        }
+      }
 
       const enriched = jobs.map((j) => ({
         ...j,
@@ -365,7 +443,12 @@ export class BrowserEngine {
     cover_letter_path?: string;
     submit: boolean;
     confirm_legal: boolean;
-    strategy?: "direct" | "deep_hunt" | "field_repair";
+    strategy?: "direct" | "deep_hunt" | "field_repair" | "dom_guided";
+    dom_actions?: {
+      click_selectors?: string[];
+      selector_values?: Record<string, string>;
+      submit_selector?: string;
+    };
   }) {
     await validateBrowserURL(req.url);
     const strategy = req.strategy || "direct";
@@ -473,22 +556,115 @@ export class BrowserEngine {
         };
       }
 
-      // Multilingual European form detector across BOTH main page AND embedded ATS iframes!
+      // Compact Interactive DOM Action Map Extractor (Light DOM + open Shadow DOM + iframes)
+      // Gives the Smart Hybrid ARTEX Planner complete visibility into ANY brand-new unknown website!
+      const extractDomSnapshot = async (target: Page | Frame) => {
+        const snap = await safeEval(target, () => {
+          const queryAllDeep = (sel: string, root: Document | ShadowRoot | Element = document): Element[] => {
+            const out: Element[] = Array.from(root.querySelectorAll(sel));
+            const all = root.querySelectorAll("*");
+            for (let i = 0; i < all.length; i++) {
+              const sr = (all[i] as HTMLElement).shadowRoot;
+              if (sr) out.push(...queryAllDeep(sel, sr));
+            }
+            return out;
+          };
+          const cssSel = (el: Element): string => {
+            const tag = el.tagName.toLowerCase();
+            if (el.id) return `${tag}#${CSS.escape(el.id)}`;
+            const dt = el.getAttribute("data-testid") || el.getAttribute("data-test");
+            if (dt) return `${tag}[data-testid="${dt.replace(/"/g, '\\"')}"]`;
+            const nm = el.getAttribute("name");
+            if (nm) return `${tag}[name="${nm.replace(/"/g, '\\"')}"]`;
+            const ph = el.getAttribute("placeholder");
+            if (ph) return `${tag}[placeholder="${ph.replace(/"/g, '\\"')}"]`;
+            const ar = el.getAttribute("aria-label");
+            if (ar) return `${tag}[aria-label="${ar.replace(/"/g, '\\"').slice(0, 60)}"]`;
+            return "";
+          };
+          const clickables: Array<Record<string, unknown>> = [];
+          for (const el of queryAllDeep('a[href], button, [role="button"], [role="tab"]')) {
+            if (clickables.length >= 24) break;
+            if (el.closest?.("footer, nav")) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width < 20 || r.height < 14) continue;
+            const txt = (el.textContent || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 70);
+            if (!txt) continue;
+            const sel = cssSel(el) || `${el.tagName.toLowerCase()}:has-text("${txt.replace(/"/g, '\\"').slice(0, 40)}")`;
+            clickables.push({
+              tag: el.tagName.toLowerCase(),
+              role: el.getAttribute("role") || "",
+              text: txt,
+              href: (el as HTMLAnchorElement).href || "",
+              selector: sel,
+            });
+          }
+          const inputs: Array<Record<string, unknown>> = [];
+          for (const el of queryAllDeep('input, textarea, select, [contenteditable="true"], [role="combobox"]')) {
+            if (inputs.length >= 24) break;
+            const tag = el.tagName.toLowerCase();
+            const type = (el.getAttribute("type") || "text").toLowerCase();
+            if (["hidden", "submit", "button", "password"].includes(type)) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            const lbl =
+              (el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent : "") ||
+              el.closest?.("label, .field, [class*='field'], [class*='question']")?.querySelector("label")?.textContent ||
+              el.getAttribute("aria-label") ||
+              el.getAttribute("placeholder") ||
+              el.getAttribute("name") ||
+              "";
+            inputs.push({
+              tag,
+              type,
+              role: el.getAttribute("role") || "",
+              label: lbl.replace(/[\u200B-\u200D\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim().slice(0, 90),
+              required: el.hasAttribute("required") || el.getAttribute("aria-required") === "true",
+              filled: Boolean((el as HTMLInputElement).value && (el as HTMLInputElement).value.trim()),
+              selector: cssSel(el),
+            });
+          }
+          return {
+            url: window.location.href,
+            title: (document.title || "").slice(0, 100),
+            language: document.documentElement?.lang || "",
+            clickables,
+            inputs,
+          };
+        }, { url: page.url(), title: "", language: "", clickables: [], inputs: [] });
+        const iframes = page.frames()
+          .filter((f) => f !== page.mainFrame())
+          .map((f) => f.url())
+          .filter((u) => u && u.startsWith("http") && !/recaptcha|hcaptcha|turnstile|doubleclick|googletagmanager|cookiebot|onetrust/i.test(u))
+          .slice(0, 6);
+        return { ...snap, iframes };
+      };
+
+      // Multilingual European + Shadow-DOM form detector across BOTH main page AND embedded ATS iframes!
       const findFormFrame = async (): Promise<Page | Frame | null> => {
         const frameHasForm = async (f: Page | Frame): Promise<boolean> =>
           safeEval(f, () => {
-            const strong = document.querySelectorAll(
+            const queryAllDeep = (sel: string, root: Document | ShadowRoot | Element = document): Element[] => {
+              const out: Element[] = Array.from(root.querySelectorAll(sel));
+              const all = root.querySelectorAll("*");
+              for (let i = 0; i < all.length; i++) {
+                const sr = (all[i] as HTMLElement).shadowRoot;
+                if (sr) out.push(...queryAllDeep(sel, sr));
+              }
+              return out;
+            };
+            const strong = queryAllDeep(
               'input[name*="first" i], input[name*="last" i], input[name*="vorname" i], input[name*="nachname" i], input[name*="fornamn" i], input[name*="efternamn" i], input[name*="namn" i], input[name*="prenom" i], input[name*="voornaam" i], input[name*="achternaam" i], input[name*="imie" i], input[name*="jmeno" i], input[name="full_name"], input[name="name"], input[id^="_systemfield_"], [class*="ashby-application-form"] input, input[id*="first_name" i], input[id*="vorname" i], input[type="file"], #next-step-btn, #submit-application-btn'
             );
             if (strong.length > 0) return true;
-            // Secondary check: any non-newsletter/non-login form with an email input + another visible input/textarea + submit button
-            const forms = Array.from(document.querySelectorAll("form"));
+            // Secondary check: any non-newsletter/non-login form with an email input + another visible input/textarea/contenteditable
+            const forms = queryAllDeep("form");
             for (const form of forms) {
               const act = (form.getAttribute("action") || "").toLowerCase();
               if (/newsletter|subscribe|alert|login|signin|sign-in|search|cookie/.test(act)) continue;
               if (form.querySelector('input[type="password"]')) continue;
-              const email = form.querySelector('input[type="email"], input[name*="email" i], input[name*="e-mail" i], input[name*="epost" i]');
-              const others = form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]), textarea, select');
+              const email = form.querySelector('input[type="email"], input[name*="email" i], input[name*="e-mail" i], input[name*="epost" i], input[name*="eposta" i]');
+              const others = form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="checkbox"]), textarea, select, [contenteditable="true"]');
               if (email && others.length >= 2) return true;
             }
             return false;
@@ -506,6 +682,39 @@ export class BrowserEngine {
 
       await page.waitForTimeout(450 + Math.floor(Math.random() * 400));
       await dismissCookieBanner(page);
+
+      // Zero-Shot Adaptation: replay previously self-learned DOM click sequence OR LLM-planned dom_actions.click_selectors!
+      const initHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
+      const learnedInitDomain = this.learnedSkill.getDomain(initHost);
+      const clickQueue = [
+        ...(req.dom_actions?.click_selectors || []),
+        ...((!req.dom_actions?.click_selectors?.length && learnedInitDomain?.dom_click_selectors) ? learnedInitDomain.dom_click_selectors : []),
+      ].slice(0, 4);
+      for (const clickSel of clickQueue) {
+        if (!clickSel || !clickSel.trim()) continue;
+        try {
+          const loc = page.locator(clickSel).first();
+          if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
+            const popupPromise = page.context().waitForEvent("page", { timeout: 4500 }).catch(() => null);
+            await Promise.all([
+              page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 7000 }).catch(() => { }),
+              loc.click({ timeout: 3500, force: true }).catch(() => { }),
+            ]);
+            const popup = await popupPromise;
+            if (popup) {
+              await popup.waitForLoadState("domcontentloaded", { timeout: 12000 }).catch(() => { });
+              try {
+                await validateBrowserURL(popup.url());
+                await this.attachEgressFilter(popup);
+                attachPageListeners(popup);
+                page = popup;
+              } catch { }
+            }
+            await page.waitForTimeout(800);
+            if (await detectChallenge()) break;
+          }
+        } catch { }
+      }
 
       let foundFrame = await findFormFrame();
       const maxHops = strategy === "deep_hunt" ? 6 : 3;
@@ -614,7 +823,7 @@ export class BrowserEngine {
         const isDeep = strategy === "deep_hunt" || hop >= 1;
         const applyTrigger = await safeEval(page, () => {
           const curH = window.location.hostname;
-          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|direkt bewerben|jetzt online bewerben|zur bewerbung|weiter zur bewerbung|online bewerben|zur unternehmenswebsite|zum stellenangebot|zum angebot|company portal|company website|apply on company|apply externally|external apply|go to job|continue to apply|apply for this|apply for job|apply now|apply on|easy apply|postuler|candidater|solliciteren|ansök|till ansökan|ansök här|gå till ansökan|sök jobbet|søk på stillingen|søg stillingen|αίτηση|υποβολή αίτησης|odpovědět|reagovať|poslať životopis|aplikuj|kandidatuoti|siųsti cv|hae työpaikkaa|hae paikkaa|hemen başvur|şimdi başvur|ilana başvur|kolay başvuru|iş başvurusu|^başvur$|^apply$|^bewerben$/i;
+          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|direkt bewerben|jetzt online bewerben|zur bewerbung|weiter zur bewerbung|online bewerben|bewerbung starten|zur unternehmenswebsite|zum stellenangebot|zum angebot|company portal|company website|apply on company|apply externally|external apply|go to job|continue to apply|start application|submit (your )?(resume|cv|application)|send (your )?(cv|resume)|apply for (this|role|position|job)|apply now|apply on|easy apply|join our team|postuler|candidater|solliciteren|ansök|till ansökan|ansök här|gå till ansökan|sök jobbet|søk på stillingen|søg stillingen|αίτηση|υποβολή αίτησης|odpovědět|reagovať|poslať životopis|aplikuj|kandidatuoti|siųsti cv|hae työpaikkaa|hae paikkaa|hemen başvur|şimdi başvur|ilana başvur|ilana git|başvuru formu|kolay başvuru|iş başvurusu|^application$|^başvur$|^apply$|^bewerben$/i;
           const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq|login|sign in|register|jobalert|job-alert|newsletter|impressum|datenschutz|with indeed|with linkedin|with xing|via indeed|via linkedin|indeed\.com|linkedin\.com\/oauth/i;
           const reAtsHost = /(greenhouse|lever|smartrecruiters|softgarden|personio|teamtailor|reachmee|visma|zerolime|ponty|ashby|workable|recruitee|breezy|myworkdayjobs|icims|taleo|successfactors|bamboohr|jobvite|varbi|contactrh|aplitrak|careers\.|jobs\.)/i;
 
@@ -644,8 +853,8 @@ export class BrowserEngine {
               }
             } catch { }
           }
-          // Priority 3: Buttons triggering JS navigation / modal / popup
-          const buttons = Array.from(document.querySelectorAll('button, [role="button"], input[type="button"]')) as HTMLElement[];
+          // Priority 3: Buttons & SPA Tabs triggering JS navigation / modal / popup / form tab
+          const buttons = Array.from(document.querySelectorAll('button, [role="button"], [role="tab"], input[type="button"]')) as HTMLElement[];
           for (const b of buttons) {
             const txt = (b.textContent || (b as HTMLInputElement).value || b.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
             if (reExclude.test(txt)) continue;
@@ -795,6 +1004,7 @@ export class BrowserEngine {
           return "";
         }, "");
         const shot = await this.saveScreenshot(page, "no_app_form");
+        const domSnapshot = await extractDomSnapshot(page);
         return {
           ok: false,
           submitted: false,
@@ -811,6 +1021,7 @@ export class BrowserEngine {
           challenge_detected: false,
           legal_consent_required: false,
           steps_completed: 0,
+          dom_snapshot: domSnapshot,
           error: mailtoAddr ? `Email-only application detected (${mailtoAddr})` : "No application form detected on page",
         };
       }
@@ -1310,6 +1521,33 @@ export class BrowserEngine {
             }
           }
         }
+
+        // 5. Zero-Shot Unknown-Site Custom Widgets: rich-text [contenteditable="true"] editors & LLM-planned selector_values!
+        if (!filledFields.includes("cover_letter_text") && f.cover_letter && f.cover_letter.trim()) {
+          const ce = activeFrame.locator('form [contenteditable="true"]:visible, [contenteditable="true"][role="textbox"]:visible').first();
+          if ((await ce.count().catch(() => 0)) > 0) {
+            const curTxt = ((await ce.textContent().catch(() => "")) || "").trim();
+            if (!curTxt) {
+              await ce.click({ timeout: 1500 }).catch(() => { });
+              await ce.fill(f.cover_letter.slice(0, 1200)).catch(async () => {
+                await page.keyboard.type(f.cover_letter.slice(0, 900), { delay: 5 }).catch(() => { });
+              });
+              filledFields.push("cover_letter_text");
+            }
+          }
+        }
+        if (req.dom_actions?.selector_values) {
+          for (const [sel, val] of Object.entries(req.dom_actions.selector_values)) {
+            if (!sel || !val || !String(val).trim()) continue;
+            try {
+              const loc = activeFrame.locator(sel).first();
+              if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
+                const ok = await fillSmartControl(loc, String(val), false);
+                if (ok) filledFields.push(`dom_guided:${sel.slice(0, 32)}`);
+              }
+            } catch { }
+          }
+        }
       };
 
       await fillCurrentStep(strategy === "field_repair");
@@ -1457,7 +1695,11 @@ export class BrowserEngine {
         'button:has-text("Apply"):visible',
       ];
       const findSubmitBtn = async () => {
-        for (const sel of submitSelectors) {
+        const customSubmitSels: string[] = [];
+        if (req.dom_actions?.submit_selector) customSubmitSels.push(req.dom_actions.submit_selector);
+        const learnedSub = this.learnedSkill.getDomain(formHost)?.submit_selector;
+        if (learnedSub) customSubmitSels.push(learnedSub);
+        for (const sel of [...customSubmitSels, ...submitSelectors]) {
           const all = activeFrame.locator(sel);
           const cnt = await all.count().catch(() => 0);
           for (let i = cnt - 1; i >= 0; i--) {
@@ -1705,7 +1947,13 @@ export class BrowserEngine {
       if (!verify.confirmed && !verify.duplicate && (verify.missing.length > 0 || verify.errors.length > 0)) {
         this.learnedSkill.learnFromSubmissionErrors(formHost, verify.missing, verify.errors);
       }
+      // Permanent Zero-Shot Adaptation: if dom_guided actions led to a confirmed submission on an unknown site,
+      // save the click sequence & submit selector so every future job on this domain runs 100% deterministically!
+      if (verify.confirmed && !verify.duplicate && req.dom_actions) {
+        this.learnedSkill.recordDomWorkflow(formHost, req.dom_actions.click_selectors || [], req.dom_actions.submit_selector);
+      }
       this.learnedSkill.recordOutcome(formHost, verify.confirmed && !verify.duplicate, finalBlockers);
+      const unconfirmedSnap = !verify.confirmed && !verify.duplicate ? await extractDomSnapshot(activeFrame) : undefined;
 
       return {
         ok: !verify.duplicate,
@@ -1722,6 +1970,7 @@ export class BrowserEngine {
         challenge_detected: false,
         legal_consent_required: false,
         steps_completed: stepsCompleted,
+        dom_snapshot: unconfirmedSnap,
       };
     } finally {
       if (!keepAliveForOtp) {

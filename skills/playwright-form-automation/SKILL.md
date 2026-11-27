@@ -1,24 +1,25 @@
 ---
 name: playwright-form-automation
-description: Multi-step employer ATS form inspection, truthful field mapping, CV/cover-letter upload staging, legal confirmation pausing, and submission verification.
+description: Zero-shot multi-step employer ATS and unknown-website form inspection (Light DOM + Shadow DOM + iframes), truthful field mapping, professional CV_FirstName_LastName.pdf upload staging, LLM dom_guided action replay, legal confirmation pausing, and submission verification.
 license: MIT
 metadata:
   author: jobtex-finder
-  version: "1.0.0"
+  version: "2.0.0"
   category: browser-automation
 ---
 
 # Playwright Employer Form Automation Playbook
 
 ## Core Invariants
-1. **Truthful Mapping Only**: Map form fields strictly from approved `candidate_profiles` fields (`full_name`, `email`, `phone`, `city`, `country`, `linkedin`, `github`, `notice_period`, `work_authorization`). Never invent salary history, citizenship, or certifications.
-2. **Never Bypass Challenges**: If CAPTCHA, Cloudflare Turnstile, MFA, SSO login, or anti-bot gates are detected, capture a screenshot, transition the application to `pending_approval`, and pause for human assistance.
-3. **Legal & Compliance Gate**: Any checkbox or question concerning work authorization, GDPR consent, criminal background, diversity/EEO, or legal declarations MUST pause for explicit operator approval unless already signed off for that application.
-4. **Submission Proof Mandate**: Never mark an application `submitted` solely because a button was clicked. Capture confirmation page text, reference number (e.g., `APP-YYYY-...`), and screenshot into `application_evidence` so the independent Verification Auditor can validate it.
-5. **Low-Noise Precision**: Scope all field fills and submit clicks strictly to genuine application `<form>` containers — never fill footer/newsletter inputs or click unrelated links. Abort cleanly if no application form exists on the page.
+1. **Truthful Mapping Only**: Map form fields strictly from approved `candidate_profiles` fields (`full_name`, `email`, `phone`, `city`, `country`, `linkedin`, `github`, `current_employer`, `current_title`, `school`, `degree`, `discipline`, `graduation_year`, `citizenship`, `notice_period`, `work_authorization`). Never invent credentials or legal eligibility.
+2. **Never Bypass Challenges**: If visible interactive CAPTCHA, hCaptcha, Cloudflare Turnstile, FriendlyCaptcha, MFA, Email OTP, or login walls (`Giriş Yap & Başvur`) are detected, capture a screenshot, transition the application to `pending_approval`, and pause cleanly for human assistance.
+3. **Professional Human Document Filenames**: Always generate and upload candidate documents as `CV_<FirstName>_<LastName>.pdf` and `Cover_Letter_<FirstName>_<LastName>.pdf` (never internal random hashes), and never fire duplicate `change` events after Playwright `setInputFiles()`.
+4. **Zero-Shot Unknown Website Adaptation**: Walk both Light DOM and open Shadow DOM (`shadowRoot`), inspect embedded iframes, switch SPA `[role="tab"]` panels, fill `[contenteditable="true"]` editors, replay learned `dom_click_selectors` / `submit_selector` workflows, and emit compact `dom_snapshot` payloads whenever an unknown site requires `dom_guided` LLM adaptation.
+5. **Submission Proof Mandate**: Never mark an application `submitted` solely because a button was clicked. Capture confirmation page text, reference number, confirmation URL, or verified HTTP 2xx submission response + screenshot into `application_evidence`.
+6. **Low-Noise Precision**: Scope all fills and clicks strictly to genuine application forms — never click `"Apply with Indeed/LinkedIn/Xing"` OAuth buttons, never treat ADA/accessibility `mailto:` links as email applications, and never check conflicting checkboxes in multi-checkbox screening groups.
 
 ## Multi-Step Execution Pattern
-- Step 1: Validate target URL against `EgressGuard` (block RFC1918/loopback/metadata unless explicitly allowlisted).
-- Step 2: Inspect DOM across visible and multi-step hidden panels (`textContent` + form inputs + `input[type=file]`).
-- Step 3: Stage CV PDF and Cover Letter PDF uploads and record a pre-submit screenshot.
-- Step 4: Only click final submit when `submission_policy` and operator approval authorize it, then extract confirmation receipt evidence.
+- Step 1: Validate every URL against `EgressGuard` (5-minute cached SSRF check blocking RFC1918/loopback/metadata unless explicitly allowlisted).
+- Step 2: Replay learned domain click sequence or LLM `dom_actions.click_selectors`, then inspect Light DOM + Shadow DOM + iframes.
+- Step 3: Fill verified fields (stripping zero-width Unicode characters, enforcing `YYYY-MM-DD` date inputs, forcing autocomplete selection on `"Start typing..."` comboboxes, uploading `CV_<FirstName>_<LastName>.pdf` & `Cover_Letter_<FirstName>_<LastName>.pdf`).
+- Step 4: If unconfirmed, learn missing required fields via `learnFromSubmissionErrors()`, run targeted repair or `dom_guided` replay, and persist winning selectors to `data/learned_form_mappings.json` so all future jobs on that unknown website succeed automatically.

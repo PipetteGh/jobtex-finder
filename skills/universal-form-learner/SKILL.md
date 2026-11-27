@@ -1,35 +1,38 @@
 ---
 name: universal-form-learner
-description: Generalized self-learning form intelligence skill capable of inspecting, learning, filling, uploading documents to, and submitting ANY web application form (Greenhouse, Lever, SmartRecruiters, Workday, Ashby, Softgarden, Personio, Arbeitnow, Recruitee, and custom employer career portals).
+description: Zero-shot universal self-adapting web discovery and form automation skill capable of discovering jobs, inspecting Light DOM + Shadow DOM + iframes, clicking unknown tabs/buttons, filling arbitrary custom widgets, uploading professionally named CVs/Cover Letters, and permanently self-learning any brand-new unknown website without ever creating separate per-site skills.
 license: MIT
 metadata:
   author: jobtex-self-learning
-  version: "1.0.0"
+  version: "2.0.0"
   category: universal-automation
 ---
 
-# Universal Self-Learning Form Filler & Applicator
+# Universal Zero-Shot Website & Form Self-Learner
 
-## Architecture (Generalized Across All Web Forms)
-Instead of hardcoding brittle per-site scripts or fragmenting knowledge across narrow role skills, `universal-form-learner` uses a **6-phase adaptive control loop** that works on any web form and continuously improves its persistent knowledge store (`data/learned_form_mappings.json`):
+## Architecture (Adapts Automatically to ANY Unknown Website)
+Instead of writing brittle per-site scripts or creating separate skills for each new website, `universal-form-learner` adapts to **any brand-new unknown career site or ATS** automatically through a **7-phase zero-shot adaptive loop** backed by one unified persistent memory store (`data/learned_form_mappings.json` + `skills/learned-ats-form-mappings/SKILL.md`):
 
-1. **Multi-Hop Entry Discovery (Query-String-Safe)**:
-   - Follows up to 6 ATS entry hops across `<a>` links, `<button>` triggers, and canonical `URL.pathname` fast-paths (`arbeitnow.* -> /apply`, `remoteok.com -> /l/:id`, `recruitee.com -> /c/new`, `lever.co -> /apply`, `ashbyhq.com -> /application`, `workable.com -> /apply/`) while strictly excluding blog/guide/policy links and third-party `"Apply with Indeed/LinkedIn/Xing"` traps.
-   - Re-checks visible interactive anti-bot gates (reCAPTCHA v2, hCaptcha, Cloudflare Turnstile, FriendlyCaptcha, login-to-apply modals like `Giriş Yap & Başvur`) after every hop and after Submit/Repair, pausing cleanly without bypassing.
-2. **Self-Correcting Domain & Error-to-Skill Memory**:
-   - Loads previously learned `(domain, selector, label, field_key)` rules AND `error_fix_rules` (both per-domain and global `"*"`) from `data/learned_form_mappings.json`, automatically syncing `skills/learned-ats-form-mappings/SKILL.md`.
-   - Whenever any submission hits missing required fields or validation errors, `learnFromSubmissionErrors()` extracts the missing labels, persists reusable truthful fix strategies, and immediately re-runs fill+submit in the same session.
-3. **Accessibility-First Semantic Control Classification** *(aligned with `skills.sh` Playwright best practices)*:
-   - Resolves human intent for every form control using accessible names (`<label for>`, ancestor `<label>`, `aria-label`, field wrapper `<label>`, `placeholder`, `name`, `id`).
-   - Distinguishes screening questions (`willing_to_relocate`, `visa_sponsorship`, `currently_in_job_location`, `language_question`, `years_experience_question`) from contact/identity fields (`first_name`, `last_name`, `full_name`, `email`, `phone`, `country`, `city`, `linkedin`, `github`, `portfolio`, `current_employer`, `cover_letter`, `source`).
-4. **Universal Widget Handling**:
-   - **Native `<select>`**: matches label, value, or safe international fallback.
-   - **React-Select & ARIA Combobox (`role="combobox"`, `aria-autocomplete="list"`)**: clicks input → types filter → waits for `[role="option"]` → if 0 options match (e.g. phrasing like `"I am willing to relocate"` vs `"Yes"`), clears the filter so all options open and semantically picks the truthful matching option!
-   - **Documents & Uploads**: handles both visible and visually-hidden `<input type="file">` controls behind custom Attach buttons, plus `"Enter manually"` cover-letter textareas.
-   - **Styled & ARIA Checkboxes**: checks authorized legal/privacy/GDPR boxes via Playwright, `[role="checkbox"][aria-checked="false"]`, and direct DOM `.click()` while skipping marketing/newsletter opt-ins.
-5. **Priority-Ordered Multi-Step & Submit Resolution**:
-   - Advances multi-step wizards (`Next Step`, `Continue`, `Weiter`) up to 4 pages, re-running the universal filler on every step.
-   - Selects the real bottom-of-form Submit control (`#submit-application-btn`, `form button[type="submit"]`, `Submit application`, `Bewerbung absenden`) in strict priority order so top-of-page `"Apply"` jump buttons are never mistaken for Submit!
-6. **Post-Submit Self-Healing Repair Pass & Audit Verification**:
-   - If confirmation is not detected and `:invalid` fields or `[role="alert"]` errors remain, runs a targeted repair pass, persists newly discovered selectors/blockers, and retries Submit once.
-   - Marks `submitted` **ONLY** with verified confirmation text or reference number; otherwise logs exact missing required fields and validation errors.
+1. **Zero-Shot Unknown-Site Discovery (`discoverVacancies`)**:
+   - Dismisses cookie banners across 25+ languages, auto-clicks unknown career splash triggers (`View open roles`, `Open positions`, `See all jobs`, `Açık Pozisyonlar`, `Offene Stellen`, `Load more`), and scrolls to mount lazy-loaded listings.
+   - Traverses **Light DOM, open Shadow DOM roots (`shadowRoot`), AND embedded career `<iframe>`s**.
+   - Runs a **Structural Repetition Detector** that identifies repeating sibling job cards even on completely unknown sites with obfuscated CSS classes and custom URL paths.
+2. **Multi-Hop Entry Discovery & Learned Click Replay**:
+   - Replays any previously learned `dom_click_selectors` for the domain first, then follows query-string-safe canonical `URL.pathname` redirects (`arbeitnow.* -> /apply`, `recruitee.com -> /c/new`, `lever.co -> /apply`, `ashbyhq.com -> /application`, `workable.com -> /apply/`) and multilingual `<a>` / `<button>` / `[role="tab"]` triggers while excluding blog/policy/OAuth (`Apply with Indeed/LinkedIn/Xing`) traps.
+   - Re-checks visible interactive anti-bot & auth gates (reCAPTCHA, hCaptcha, Turnstile, FriendlyCaptcha, login modals like `Giriş Yap & Başvur`) after every click/hop and pauses cleanly without bypassing.
+3. **Self-Correcting Domain & Error-to-Skill Memory**:
+   - Loads learned `(domain, selector, label, field_key)` rules, `dom_click_selectors`, `submit_selector`, and global/per-domain `error_fix_rules` from `data/learned_form_mappings.json`.
+   - Strips zero-width Unicode joiners (`\u2060`, `\u200B`, `\uFEFF`) before 20+ language label classification.
+   - Whenever any form fails with `Missing required` / `Missing entry for required field`, `learnFromSubmissionErrors()` classifies the missing field into a truthful candidate-grounded strategy (`education_school`, `education_degree`, `education_discipline`, `education_year`, `citizenship`, `language_fluent`, `salary_numeric`, `current_employer`, `current_title`, `source_channel`, `date_or_immediate`, `affirmative_policy`, `negative_declaration`, `eeo_decline`, `location_city`) and immediately applies it in-session and across all future sites.
+4. **Universal Widget & Professional Document Handling**:
+   - **Native `<select>`, React-Select, ARIA Combobox & `"Start typing..."` Async Autocompletes**: clicks → types value → waits up to `1500ms` for `[role="option"] / [role="listbox"]` → falls back to city-only (`"Istanbul"`) before picking the best truthful match.
+   - **Rich-Text `[contenteditable="true"]` Editors, Radios, Ashby Yes/No Toggles & Smart Multi-Checkbox Groups**: fills empty cover-letter rich-text boxes; selects `Fluent / Proficient` on English proficiency radios; truthfully declines voluntary EEO/DEI questions; checks ONLY the single matching checkbox inside multi-checkbox screening groups (never both `Yes` and `No`).
+   - **Professional Human Document Filenames**: always uploads CVs and Cover Letters as `CV_<FirstName>_<LastName>.pdf` and `Cover_Letter_<FirstName>_<LastName>.pdf` (never internal random hashes), waits `2200ms` for async S3 uploads without firing duplicate `change` events.
+5. **Live Interactive DOM Snapshot & Zero-Shot LLM `dom_guided` Adaptation**:
+   - When deterministic heuristics encounter an unknown site layout (custom apply button, non-standard tab, or custom widget), Playwright extracts a compact **Interactive DOM Action Map** (`dom_snapshot`: visible clickables, inputs, labels, roles, iframes across Light + Shadow DOM).
+   - Smart Hybrid ARTEX (`gemma4:12b`) inspects `dom_snapshot` and returns exact `click_selectors`, `selector_values`, and `submit_selector`.
+   - Playwright executes `dom_guided` safely (still obeying SSRF + CAPTCHA + legal consent rules) and on confirmed submission calls `recordDomWorkflow()` so every future job on that newly learned site runs **100% deterministically with zero LLM calls and zero new skills**.
+6. **Priority-Ordered Multi-Step & Submit Resolution**:
+   - Honors learned `submit_selector` first, then advances multi-step wizards up to 4 pages and resolves the bottom-of-form Submit control across 20+ languages.
+7. **Post-Submit Verification & Employer-Interleaved Recovery**:
+   - Marks `submitted` **ONLY** with verified confirmation text, reference number, confirmation URL, or HTTP 2xx submission POST with zero validation errors; interleaves retries across distinct employers and serializes Greenhouse Email OTPs 1-at-a-time.

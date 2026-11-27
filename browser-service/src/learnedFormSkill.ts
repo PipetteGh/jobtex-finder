@@ -18,6 +18,8 @@ export interface LearnedErrorFixRule {
 export interface LearnedDomainProfile {
   domain: string;
   apply_button_texts: string[];
+  dom_click_selectors?: string[];
+  submit_selector?: string;
   field_rules: LearnedFieldRule[];
   error_fix_rules?: LearnedErrorFixRule[];
   known_blockers: string[];
@@ -95,6 +97,12 @@ export class LearnedFormSkill {
         if (d.apply_button_texts.length > 0) {
           lines.push(`- Apply entry triggers: ${d.apply_button_texts.slice(0, 5).join(", ")}`);
         }
+        if (d.dom_click_selectors && d.dom_click_selectors.length > 0) {
+          lines.push(`- Learned DOM click sequence: ${d.dom_click_selectors.slice(0, 4).map((s) => `\`${s}\``).join(" -> ")}`);
+        }
+        if (d.submit_selector) {
+          lines.push(`- Learned submit selector: \`${d.submit_selector}\``);
+        }
         if (d.field_rules.length > 0) {
           const topRules = d.field_rules
             .sort((a, b) => b.hits - a.hits)
@@ -144,6 +152,21 @@ export class LearnedFormSkill {
     const clean = triggerText.trim().slice(0, 60);
     if (clean && !prof.apply_button_texts.includes(clean)) {
       prof.apply_button_texts.push(clean);
+    }
+    prof.updated_at = new Date().toISOString();
+    this.persist();
+  }
+
+  recordDomWorkflow(domain: string, clickSelectors: string[], submitSelector?: string) {
+    if (!domain) return;
+    const prof = this.ensure(domain);
+    if (clickSelectors.length > 0) {
+      prof.dom_click_selectors = Array.from(
+        new Set([...(prof.dom_click_selectors || []), ...clickSelectors.map((s) => s.trim()).filter(Boolean)])
+      ).slice(0, 6);
+    }
+    if (submitSelector && submitSelector.trim()) {
+      prof.submit_selector = submitSelector.trim().slice(0, 140);
     }
     prof.updated_at = new Date().toISOString();
     this.persist();

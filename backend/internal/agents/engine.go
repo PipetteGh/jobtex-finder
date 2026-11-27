@@ -1104,7 +1104,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	var resp *browserclient.ApplyResponse
 	var lastErr error
 
-	runAttempt := func(strategy, targetURL string) (*browserclient.ApplyResponse, error) {
+	runAttempt := func(strategy, targetURL string, domActions *browserclient.DOMActions) (*browserclient.ApplyResponse, error) {
 		triedStrategies = append(triedStrategies, strategy)
 		// Automatically reuse any authenticated Browser Session (/browser) saved for this domain (e.g. techcareer.net, kariyer.net, youthall.com)!
 		var savedSessionID string
@@ -1126,6 +1126,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			Submit:          shouldSubmit,
 			ConfirmLegal:    operatorApproved,
 			Strategy:        strategy,
+			DOMActions:      domActions,
 		})
 	}
 
@@ -1137,7 +1138,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			initialStrategy = fs
 		}
 	}
-	resp, lastErr = runAttempt(initialStrategy, currentURL)
+	resp, lastErr = runAttempt(initialStrategy, currentURL, nil)
 
 	// ARTEX Replanning Loop: if NOT confirmed/OTP/challenge/staged-approval, diagnose & pivot up to 4 more approaches!
 	for step := 0; step < 4; step++ {
@@ -1166,36 +1167,53 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		}
 		lowDiag := strings.ToLower(errMsg)
 
-		// Deep-thinking Ollama ARTEX Diagnostic & Strategy Replanner (45s timeout so gemma4:12b completes full chain-of-thought!)
+		// Deep-thinking Ollama ARTEX Zero-Shot Unknown-Site DOM & Strategy Replanner (45s timeout so gemma4:12b completes full chain-of-thought!)
 		type artexPlan struct {
 			Diagnosis      string            `json:"diagnosis"`
 			NextStrategy   string            `json:"next_strategy"`
 			FieldOverrides map[string]string `json:"field_overrides"`
+			ClickSelectors []string          `json:"click_selectors"`
+			SelectorValues map[string]string `json:"selector_values"`
+			SubmitSelector string            `json:"submit_selector"`
 			Reasoning      string            `json:"reasoning"`
 		}
 		var llmPlan artexPlan
 		llmRationale := ""
-		// Smart Hybrid Mode: invoke Ollama deep replanner specifically when a real form was detected with field/validation issues
-		// (skip burning 15s on blank/redirect/login pages so deterministic deep_hunt & canonical ATS rewrites fly at full speed!)
+		// Smart Hybrid Mode: invoke Ollama deep replanner on:
+		// 1) Real fillable form with missing/validation issues, OR
+		// 2) Unknown/unlearned site where live DOM snapshot shows clickable buttons/tabs/inputs (skip known dead aggregators!)
 		hasFillableFormIssue := resp != nil && len(resp.FilledFields) > 0 && (len(resp.MissingFields) > 0 || len(resp.ValidationErrors) > 0)
-		if e.router != nil && step == 0 && hasFillableFormIssue {
+		lowCurURL := strings.ToLower(currentURL)
+		isDeadAggregator := strings.Contains(lowCurURL, "remoteok.com") || strings.Contains(lowCurURL, "remotive.com") || strings.Contains(lowCurURL, "smartrecruiters.com") || strings.Contains(lowCurURL, "indeed.com")
+		hasUnknownDomOpportunity := resp != nil && resp.DOMSnapshot != nil && !isDeadAggregator && len(resp.DOMSnapshot) > 0
+		if e.router != nil && step == 0 && (hasFillableFormIssue || hasUnknownDomOpportunity) {
+			domJSON := ""
+			if resp.DOMSnapshot != nil {
+				if b, jErr := json.Marshal(resp.DOMSnapshot); jErr == nil {
+					domJSON = string(b)
+					if len(domJSON) > 3200 {
+						domJSON = domJSON[:3200]
+					}
+				}
+			}
 			pCtx, pCancel := context.WithTimeout(ctx, 45*time.Second)
 			if _, lErr := e.router.CompleteJSON(pCtx, llm.ChatRequest{
 				TaskID:       ci.TaskID,
 				WorkerID:     workerID,
 				AgentRole:    "planner",
-				SystemPrompt: `You are Jobtex-Finder's ARTEX Deep-Thinking Recovery Planner. Analyze why a job application attempt failed and output ONLY valid JSON:
-{"diagnosis":"root cause","next_strategy":"deep_hunt|field_repair|ats_web_search_fallback","field_overrides":{},"reasoning":"concrete tactical fix for next retry"}
-Choose:
-- "deep_hunt" when SPA didn't mount, form wasn't found, or external Apply redirect/popup/iframe must be hunted;
-- "field_repair" when form was found but required fields/dropdowns/radios/phone/location failed validation;
-- "ats_web_search_fallback" when the current board URL has no direct form and we should discover the employer's direct ATS page.`,
+				SystemPrompt: `You are Jobtex-Finder's Zero-Shot Universal Website Adapter & ARTEX Replanner. Given a failed/unknown job page and its live DOM snapshot (clickables, inputs, iframes), output ONLY valid JSON:
+{"diagnosis":"root cause","next_strategy":"dom_guided|deep_hunt|field_repair|ats_web_search_fallback","click_selectors":[],"selector_values":{},"submit_selector":"","field_overrides":{},"reasoning":"concrete tactical fix"}
+Rules:
+- Use "dom_guided" whenever the live DOM snapshot reveals an Apply/Tab/Form button selector to click ("click_selectors"), specific unfilled input selectors to populate ("selector_values", strictly truthful to candidate facts), or a custom Submit button ("submit_selector").
+- Use "deep_hunt" to chase popups/iframes; "field_repair" for standard validation retries; "ats_web_search_fallback" only when the page has no form and no Apply trigger at all.
+- NEVER invent selectors not present in the DOM snapshot; NEVER attempt to bypass CAPTCHA/login walls.`,
 				Messages: []llm.ChatMessage{{
 					Role: "user",
-					Content: fmt.Sprintf("Attempt #%d failed.\nRole: %s @ %s\nURL: %s\nAlready Tried: %v\nError/Outcome: %s\nFilled Fields: %v\nMissing Fields: %v",
+					Content: fmt.Sprintf("Attempt #%d failed.\nRole: %s @ %s\nURL: %s\nAlready Tried: %v\nError/Outcome: %s\nFilled Fields: %v\nMissing Fields: %v\nLive DOM Snapshot: %s",
 						step+1, pos, emp, currentURL, triedStrategies, errMsg,
 						func() []string { if resp != nil { return resp.FilledFields }; return nil }(),
-						func() []string { if resp != nil { return resp.MissingFields }; return nil }()),
+						func() []string { if resp != nil { return resp.MissingFields }; return nil }(),
+						domJSON),
 				}},
 			}, &llmPlan); lErr == nil {
 				llmRationale = strings.TrimSpace(llmPlan.Diagnosis + " -> " + llmPlan.Reasoning)
@@ -1213,13 +1231,14 @@ Choose:
 						VALUES ($1,$2,'planner','self_learned_lesson',$3,$4)
 					`, ci.TaskID, workerID, fmt.Sprintf("[Self-Learned on %s] %s", emp, llmRationale), map[string]any{
 						"employer": emp, "position": pos, "url": currentURL, "chosen_strategy": llmPlan.NextStrategy, "diagnosis": llmPlan.Diagnosis,
+						"click_selectors": llmPlan.ClickSelectors, "submit_selector": llmPlan.SubmitSelector,
 					})
 				}
 			}
 			pCancel()
 		}
 
-		// Choose next distinct strategy: honor Ollama's deep-thinking choice first if untried, else deterministic escalation!
+		// Choose next distinct strategy: honor Ollama's deep-thinking zero-shot DOM choice first if untried, else deterministic escalation!
 		noForm := lastErr != nil || resp == nil || !resp.Submitted || strings.Contains(lowDiag, "no application form") || strings.Contains(lowDiag, "no employer application form") || strings.Contains(lowDiag, "submit button not found")
 		hasStrat := func(s string) bool {
 			for _, x := range triedStrategies {
@@ -1230,9 +1249,20 @@ Choose:
 			return false
 		}
 
+		var domActions *browserclient.DOMActions
+		if len(llmPlan.ClickSelectors) > 0 || len(llmPlan.SelectorValues) > 0 || strings.TrimSpace(llmPlan.SubmitSelector) != "" {
+			domActions = &browserclient.DOMActions{
+				ClickSelectors: llmPlan.ClickSelectors,
+				SelectorValues: llmPlan.SelectorValues,
+				SubmitSelector: strings.TrimSpace(llmPlan.SubmitSelector),
+			}
+		}
+
 		nextStrategy := ""
 		llmChoice := strings.ToLower(strings.TrimSpace(llmPlan.NextStrategy))
-		if (llmChoice == "deep_hunt" || llmChoice == "field_repair" || llmChoice == "ats_web_search_fallback") && !hasStrat(llmChoice) {
+		if domActions != nil && !hasStrat("dom_guided") {
+			nextStrategy = "dom_guided"
+		} else if (llmChoice == "deep_hunt" || llmChoice == "field_repair" || llmChoice == "ats_web_search_fallback") && !hasStrat(llmChoice) {
 			nextStrategy = llmChoice
 		} else if noForm && !hasStrat("deep_hunt") {
 			nextStrategy = "deep_hunt"
@@ -1276,9 +1306,9 @@ Choose:
 					return map[string]any{"summary": note, "status": "ready_for_review", "otp_queued": true}, nil, nil
 				}
 			}
-			resp, lastErr = runAttempt("deep_hunt", currentURL)
+			resp, lastErr = runAttempt("deep_hunt", currentURL, nil)
 			if lastErr == nil && resp != nil && !resp.Confirmed && resp.Submitted && !resp.OTPRequired && !resp.ChallengeDetected {
-				resp, lastErr = runAttempt("field_repair", currentURL)
+				resp, lastErr = runAttempt("field_repair", currentURL, nil)
 			}
 			break
 		}
@@ -1287,7 +1317,11 @@ Choose:
 		if resp != nil && strings.HasPrefix(resp.FinalURL, "http") && resp.FinalURL != currentURL {
 			currentURL = resp.FinalURL
 		}
-		resp, lastErr = runAttempt(nextStrategy, currentURL)
+		if nextStrategy == "dom_guided" {
+			resp, lastErr = runAttempt("dom_guided", currentURL, domActions)
+		} else {
+			resp, lastErr = runAttempt(nextStrategy, currentURL, nil)
+		}
 	}
 
 	if lastErr != nil {

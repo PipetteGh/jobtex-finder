@@ -103,6 +103,13 @@ func (c *Client) AnalyzeForm(ctx context.Context, sessionID *string, appID, task
 	return &out, nil
 }
 
+// DOMActions carries zero-shot LLM-planned DOM interactions for adapting to unknown websites.
+type DOMActions struct {
+	ClickSelectors []string          `json:"click_selectors,omitempty"`
+	SelectorValues map[string]string `json:"selector_values,omitempty"`
+	SubmitSelector string            `json:"submit_selector,omitempty"`
+}
+
 // ApplyRequest sends verified candidate fields and generated CV/Cover Letter file paths to Playwright.
 type ApplyRequest struct {
 	URL             string            `json:"url"`
@@ -112,30 +119,32 @@ type ApplyRequest struct {
 	CoverLetterPath string            `json:"cover_letter_path,omitempty"`
 	Submit          bool              `json:"submit"` // false = fill & review only; true = submit authorized application
 	ConfirmLegal    bool              `json:"confirm_legal"`
-	Strategy        string            `json:"strategy,omitempty"` // direct, deep_hunt, field_repair
+	Strategy        string            `json:"strategy,omitempty"` // direct, deep_hunt, field_repair, dom_guided
+	DOMActions      *DOMActions       `json:"dom_actions,omitempty"`
 }
 
 // ApplyResponse captures real Playwright form completion, submission evidence, confirmation reference, and screenshots.
 type ApplyResponse struct {
-	OK                   bool     `json:"ok"`
-	Submitted            bool     `json:"submitted"`
-	Confirmed            bool     `json:"confirmed"`
-	OTPRequired          bool     `json:"otp_required"`
-	OTPSessionID         string   `json:"otp_session_id"`
-	OTPPrompt            string   `json:"otp_prompt"`
-	ReferenceNumber      string   `json:"reference_number"`
-	ConfirmationText     string   `json:"confirmation_text"`
-	ScreenshotPath       string   `json:"screenshot_path"`
-	FinalURL             string   `json:"final_url"`
-	MailtoAddress        string   `json:"mailto_address"`
-	StrategyUsed         string   `json:"strategy_used"`
-	FilledFields         []string `json:"filled_fields"`
-	MissingFields        []string `json:"missing_fields"`
-	ValidationErrors     []string `json:"validation_errors"`
-	ChallengeDetected    bool     `json:"challenge_detected"`
-	LegalConsentRequired bool     `json:"legal_consent_required"`
-	StepsCompleted       int      `json:"steps_completed"`
-	Error                string   `json:"error"`
+	OK                   bool           `json:"ok"`
+	Submitted            bool           `json:"submitted"`
+	Confirmed            bool           `json:"confirmed"`
+	OTPRequired          bool           `json:"otp_required"`
+	OTPSessionID         string         `json:"otp_session_id"`
+	OTPPrompt            string         `json:"otp_prompt"`
+	ReferenceNumber      string         `json:"reference_number"`
+	ConfirmationText     string         `json:"confirmation_text"`
+	ScreenshotPath       string         `json:"screenshot_path"`
+	FinalURL             string         `json:"final_url"`
+	MailtoAddress        string         `json:"mailto_address"`
+	StrategyUsed         string         `json:"strategy_used"`
+	FilledFields         []string       `json:"filled_fields"`
+	MissingFields        []string       `json:"missing_fields"`
+	ValidationErrors     []string       `json:"validation_errors"`
+	ChallengeDetected    bool           `json:"challenge_detected"`
+	LegalConsentRequired bool           `json:"legal_consent_required"`
+	StepsCompleted       int            `json:"steps_completed"`
+	DOMSnapshot          map[string]any `json:"dom_snapshot,omitempty"`
+	Error                string         `json:"error"`
 }
 
 // SubmitOTP enters a user-provided email verification code into a kept-alive Playwright application session and finishes submission.

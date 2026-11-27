@@ -381,7 +381,7 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 		incFailed = *body.IncludeFailed
 	}
 	u := currentUser(r)
-	_, _ = s.Skills.InvokeSkill(r.Context(), "autonomous-ats-self-healing", "browser_automation", nil, nil, "batch-self-healing")
+	_, _ = s.Skills.InvokeSkill(r.Context(), "universal-form-learner", "browser_automation", nil, nil, "batch-zero-shot-self-learning")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "artex-adaptive-application-loop", "browser_automation", nil, nil, "batch-adaptive-recovery")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "uncertain-submission-recovery", "browser_automation", nil, nil, "batch-retry")
 

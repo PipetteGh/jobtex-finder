@@ -13,11 +13,12 @@ Never mark an application `failed` or `submission_uncertain` after a single atte
    - Captures `target="_blank"` / `window.open` popups (`context.waitForEvent("page")`) across European aggregators (`karriere.at`, `stepstone.at`, `jobs.ch`, `jobup.ch`, `jobted.at`, `jooble.org`, `arbeitnow.com`, `arbeidsplassen.nav.no`).
    - Hunts up to 5 hops across main frames, iframes, and outbound ATS links (`Apply on company site`, `Zur Unternehmenswebsite`, `Weiter zur Bewerbung`, `Till ansökan`, `Ansök här`, `Postuler`, `Solliciteren`).
    - Switches automation context seamlessly into any embedded ATS `<iframe>` (`greenhouse`, `softgarden`, `personio`, `reachmee`, `zerolime`, `visma`, `teamtailor`).
-3. **Strategy 3 (`field_repair`)**: Triggered whenever a form was found & Submit was clicked, but validation errors, missing required fields, or `submission_uncertain` occurred.
-   - Repairs unfilled required radio groups, `<select>`, ARIA comboboxes, required `<textarea>` (inserts tailored cover letter), `<input type="number">`, `<input type="date">`.
-   - Fires synthetic `input`/`change`/`blur` events for React/Vue/Angular forms and falls back to `form.requestSubmit()` when button click does not trigger submission.
-   - Checks 15-language European confirmation text, confirmation URL paths, and HTTP 2xx submission API responses.
-4. **Strategy 4 (`ats_web_search_fallback`)**: Triggered when an aggregator URL has no form and no reachable external Apply redirect.
+3. **Strategy 3 (`dom_guided` — Zero-Shot Unknown Website Adaptation)**: Triggered automatically when a brand-new unknown website has a custom button, SPA tab, Shadow DOM widget, or non-standard submit button that deterministic heuristics did not match.
+   - Inspects Playwright's compact live `dom_snapshot` (visible clickables, inputs, labels, roles, iframes) via Smart Hybrid `gemma4:12b` to produce concrete `click_selectors`, `selector_values`, and `submit_selector`.
+   - Replays those actions safely (obeying SSRF, CAPTCHA, and legal consent gates) and on confirmed submission permanently records the workflow into `data/learned_form_mappings.json` (`recordDomWorkflow()`) so future jobs on that site execute deterministically with zero new skills!
+4. **Strategy 4 (`field_repair`)**: Triggered whenever a form was found & Submit was clicked, but validation errors, missing required fields, or `submission_uncertain` occurred.
+   - Automatically calls `learnFromSubmissionErrors()` to persist missing-field fix rules globally and per-domain, repairs unfilled required radio groups, `<select>`, ARIA/`"Start typing..."` comboboxes, `[contenteditable="true"]` boxes, ISO dates, numeric annual salaries, verified education/citizenship fields, and falls back to `form.requestSubmit()`.
+5. **Strategy 5 (`ats_web_search_fallback`)**: Triggered when an aggregator URL has no form and no reachable external Apply redirect.
    - If the employer accepts email applications (`mailto:`), stages a clean approval with the exact recipient email and prepared CV/CL PDFs.
    - Otherwise uses in-house SSRF-safe Web Search (`web-search-intelligence`) to find the employer's direct ATS posting (`greenhouse`, `lever`, `ashby`, `softgarden`, `personio`, `teamtailor`, `smartrecruiters`, `workable`, `recruitee`, `breezy`), updates `application_url`, and re-executes Strategy 2/3 on the direct employer ATS!
 
