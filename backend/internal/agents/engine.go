@@ -1085,8 +1085,20 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 
 	runAttempt := func(strategy, targetURL string) (*browserclient.ApplyResponse, error) {
 		triedStrategies = append(triedStrategies, strategy)
+		// Automatically reuse any authenticated Browser Session (/browser) saved for this domain (e.g. techcareer.net, kariyer.net, youthall.com)!
+		var savedSessionID string
+		if parsedU, pErr := url.Parse(targetURL); pErr == nil && parsedU.Hostname() != "" {
+			host := strings.TrimPrefix(strings.ToLower(parsedU.Hostname()), "www.")
+			_ = e.store.Pool.QueryRow(ctx, `
+				SELECT id FROM browser_sessions
+				WHERE auth_status = 'authenticated'
+				  AND (LOWER(TRIM(LEADING 'www.' FROM domain)) = $1 OR $1 LIKE '%.' || LOWER(TRIM(LEADING 'www.' FROM domain)))
+				ORDER BY updated_at DESC LIMIT 1
+			`, host).Scan(&savedSessionID)
+		}
 		return e.browser.FillOrSubmitApplication(ctx, nil, &appID, &ci.TaskID, workerID, browserclient.ApplyRequest{
 			URL:             targetURL,
+			SessionID:       savedSessionID,
 			Fields:          fields,
 			CVFilePath:      cvPDF,
 			CoverLetterPath: clPDF,

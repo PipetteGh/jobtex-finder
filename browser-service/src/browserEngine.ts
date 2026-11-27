@@ -681,11 +681,19 @@ export class BrowserEngine {
       }
 
       if (!foundFrame) {
-        // Detect if the employer portal explicitly requires account login (so planner logs login_required cleanly instead of "no form")
+        // Detect BOTH password login walls AND login-to-apply modals across all languages (e.g. Techcareer "Giriş Yap & Başvur", Kariyer.net, Indeed, LinkedIn)
         const isLoginWall = await safeEval(page, () => {
           const txt = (document.body?.innerText || "").toLowerCase();
           const hasPw = Boolean(document.querySelector('input[type="password"]'));
-          return hasPw && /sign in|log in|login|giriş yap|üye girişi|create an account|oturum aç/i.test(txt);
+          if (hasPw && /sign in|log in|login|giriş yap|üye girişi|create an account|oturum aç|anmelden|se connecter|iniciar sesión/.test(txt)) return true;
+          // Modal/dialog prompting login before applying (like Techcareer.net "Giriş Yap & Başvur"!)
+          const modalTxt = Array.from(document.querySelectorAll('[role="dialog"], [class*="modal" i], [class*="Modal"], [class*="drawer" i]'))
+            .map((el) => (el.textContent || "").toLowerCase())
+            .join(" ");
+          if (/giriş yap\s*&\s*başvur|giriş yap.*başvur|üye girişi|oturum aç|sign in to apply|log in to apply|login to apply|sign in & apply|create an account to apply|anmelden.*bewerben|se connecter pour postuler|iniciar sesión para postular/.test(modalTxt || txt)) {
+            return true;
+          }
+          return false;
         }, false);
         if (isLoginWall) {
           const shot = await this.saveScreenshot(page, "login_required");
@@ -700,11 +708,11 @@ export class BrowserEngine {
             strategy_used: strategy,
             filled_fields: [] as string[],
             missing_fields: [] as string[],
-            validation_errors: ["Portal requires account login to apply; paused cleanly."],
+            validation_errors: ["Portal requires account login to apply (e.g. Giriş Yap & Başvur). Sign in once under Browser Sessions (/browser) so Jobtex can apply automatically with your saved session."],
             challenge_detected: false,
             legal_consent_required: false,
             steps_completed: 0,
-            error: "Portal requires login/authentication to apply",
+            error: "Portal requires login/authentication to apply — connect session in /browser",
           };
         }
         // Check if employer accepts email applications (mailto:), strictly ignoring job-board footer emails!
@@ -875,14 +883,14 @@ export class BrowserEngine {
           }
         }
 
-        // 2. Standard multilingual European selectors (EN/DE/SV/NO/DA/FR/NL/PL/CS/SK)
-        await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]', 'input[id*="vorname" i]', 'input[name*="fornamn" i]', 'input[name*="prenom" i]', 'input[name*="voornaam" i]', 'input[name*="imie" i]', 'input[name*="jmeno" i]', 'input[placeholder*="vorname" i]', 'input[placeholder*="förnamn" i]'], f.first_name, "first_name");
-        await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]', 'input[id*="nachname" i]', 'input[name*="efternamn" i]', 'input[name*="achternaam" i]', 'input[name*="nazwisko" i]', 'input[name*="prijmeni" i]', 'input[placeholder*="nachname" i]', 'input[placeholder*="efternamn" i]'], f.last_name, "last_name");
-        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[name*="namn" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]'], f.full_name, "full_name");
-        await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]'], f.email, "email");
-        await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[name*="mobil" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
-        await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]'], f.country, "country");
-        await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name*="ort" i]', 'input[name*="stad" i]'], f.city, "city");
+        // 2. Standard 20-language selectors (EN/DE/TR/FR/ES/IT/PT/NL/SV/NO/DA/FI/PL/CS/SK/EL)
+        await tryFill(['input[name="first_name"]', 'input[id="first_name"]', 'input[name*="first" i]', 'input[name*="vorname" i]', 'input[id*="vorname" i]', 'input[name*="fornamn" i]', 'input[name*="prenom" i]', 'input[name*="voornaam" i]', 'input[name*="imie" i]', 'input[name*="jmeno" i]', 'input[name="ad"]', 'input[name*="isim" i]', 'input[name*="nombre" i]', 'input[placeholder*="vorname" i]', 'input[placeholder*="förnamn" i]', 'input[placeholder*="adınız" i]'], f.first_name, "first_name");
+        await tryFill(['input[name="last_name"]', 'input[id="last_name"]', 'input[name*="last" i]', 'input[name*="nachname" i]', 'input[id*="nachname" i]', 'input[name*="efternamn" i]', 'input[name*="achternaam" i]', 'input[name*="nazwisko" i]', 'input[name*="prijmeni" i]', 'input[name*="soyad" i]', 'input[name*="apellido" i]', 'input[name*="cognome" i]', 'input[placeholder*="nachname" i]', 'input[placeholder*="efternamn" i]', 'input[placeholder*="soyad" i]'], f.last_name, "last_name");
+        await tryFill(['input[name="full_name"]', 'input[name="name"]', 'input[name*="namn" i]', 'input[name*="ad_soyad" i]', 'input[name*="adsoyad" i]', 'input[placeholder*="ihr name" i]', 'input[placeholder*="full name" i]', 'input[placeholder*="ad soyad" i]'], f.full_name, "full_name");
+        await tryFill(['form:not([action*="subscribe"]) input[type="email"]', 'form:not([action*="newsletter"]) input[name="email"]', 'input[id="email"]', 'input[name*="e-mail" i]', 'input[name*="epost" i]', 'input[name*="eposta" i]', 'input[name*="correo" i]', 'input[placeholder*="e-mail" i]', 'input[placeholder*="e-post" i]', 'input[placeholder*="e-posta" i]'], f.email, "email");
+        await tryFill(['input[type="tel"]', 'input[name*="phone" i]', 'input[name*="tel" i]', 'input[name*="mobil" i]', 'input[name*="gsm" i]', 'input[placeholder*="telefon" i]'], f.phone, "phone");
+        await tryFill(['select[name*="country" i]', 'input[name*="country" i]', 'select[name*="land" i]', 'input[name*="land" i]', 'select[name*="ulke" i]', 'input[name*="ulke" i]', 'select[name*="pais" i]', 'select[name*="pays" i]'], f.country, "country");
+        await tryFill(['input[name*="city" i]', 'input[name*="stadt" i]', 'input[name*="ort" i]', 'input[name*="stad" i]', 'input[name*="sehir" i]', 'input[name*="ville" i]', 'input[name*="ciudad" i]'], f.city, "city");
         await tryFill(['input[name*="linkedin" i]'], f.linkedin, "linkedin");
         await tryFill(['input[name*="github" i]'], f.github, "github");
         await tryFill(['input[name*="notice" i]', 'input[name*="eintritt" i]', 'input[name*="kuendigung" i]'], f.notice_period, "notice_period");
