@@ -401,10 +401,10 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%duplicate%%'
 		ORDER BY
 			CASE
-				WHEN application_url ~* '(greenhouse|gh_jid|monzo|samsara|sumup|datadog|cloudflare|stripe|okta|adyen|celonis|snyk|gitlab|elastic)' THEN 3
-				WHEN application_url ~* '(workable|recruitee|lever|teamtailor|personio|softgarden)' THEN 0
+				WHEN application_url ~* '(greenhouse|gh_jid|monzo|samsara|sumup|datadog|cloudflare|stripe|okta|adyen|celonis|snyk|gitlab|elastic|lever\.co|mollie)' THEN 3
+				WHEN application_url ~* '(arbeitnow|personio|teamtailor|softgarden|remoteok|remotive)' THEN 0
 				WHEN application_url ~* '(ashbyhq|ashby)' THEN 1
-				WHEN application_url ~* '(arbeitnow|remoteok|remotive|jobs\.ch|karriere\.at)' THEN 2
+				WHEN application_url ~* '(workable|recruitee|jobs\.ch|karriere\.at)' THEN 2
 				ELSE 4
 			END,
 			updated_at ASC

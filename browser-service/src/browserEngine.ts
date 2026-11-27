@@ -819,8 +819,8 @@ export class BrowserEngine {
       await dismissCookieBanner(activeFrame);
       const filledFields: string[] = [];
 
-      // Universal smart control filler: supports native <select>, React-Select / ARIA comboboxes, and text inputs!
-      const fillSmartControl = async (loc: ReturnType<Frame["locator"]>, value: string): Promise<boolean> => {
+      // Universal smart control filler: supports native <select>, React-Select / ARIA comboboxes, Ashby "Start typing..." async autocompletes, and text inputs!
+      const fillSmartControl = async (loc: ReturnType<Frame["locator"]>, value: string, forceCombobox = false): Promise<boolean> => {
         if (!value || !value.trim()) return false;
         const info = await loc.evaluate((el) => ({
           tag: el.tagName.toLowerCase(),
@@ -828,7 +828,8 @@ export class BrowserEngine {
           autoComplete: (el.getAttribute("aria-autocomplete") || "").toLowerCase(),
           cls: (el.className || "").toString().toLowerCase(),
           hasPopup: (el.getAttribute("aria-haspopup") || "").toLowerCase(),
-        })).catch(() => ({ tag: "input", role: "", autoComplete: "", cls: "", hasPopup: "" }));
+          placeholder: (el.getAttribute("placeholder") || "").toLowerCase(),
+        })).catch(() => ({ tag: "input", role: "", autoComplete: "", cls: "", hasPopup: "", placeholder: "" }));
 
         if (info.tag === "select") {
           await loc.selectOption({ label: value }, { timeout: 1500 }).catch(async () => {
@@ -844,7 +845,15 @@ export class BrowserEngine {
         }
 
         // React-Select / ARIA Combobox / Ashby Async Location Autocomplete (Greenhouse, Lever, Ashby, SmartRecruiters, Workday!)
-        if (info.role === "combobox" || info.autoComplete === "list" || info.autoComplete === "both" || info.cls.includes("select__input") || info.hasPopup === "listbox") {
+        const isComboControl =
+          forceCombobox ||
+          info.role === "combobox" ||
+          info.autoComplete === "list" ||
+          info.autoComplete === "both" ||
+          info.cls.includes("select__input") ||
+          info.hasPopup === "listbox" ||
+          /start typing|search location|select\.\.\./i.test(info.placeholder);
+        if (isComboControl) {
           try {
             await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
             await loc.click({ timeout: 2000, force: true });
@@ -852,8 +861,8 @@ export class BrowserEngine {
             await loc.fill(value, { timeout: 2000 }).catch(async () => {
               await page.keyboard.type(value, { delay: 20 }).catch(() => { });
             });
-            const optSel = '[role="option"]:visible, .select__option:visible, [role="listbox"] li:visible, [role="listbox"] button:visible';
-            await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1400 }).catch(() => { });
+            const optSel = '[role="option"]:visible, .select__option:visible, [role="listbox"] li:visible, [role="listbox"] button:visible, [class*="autocomplete" i] li:visible, [class*="menu" i] [class*="option" i]:visible';
+            await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1500 }).catch(() => { });
 
             const options = activeFrame.locator(optSel);
             let optCount = await options.count().catch(() => 0);
@@ -862,7 +871,7 @@ export class BrowserEngine {
             if (optCount === 0 && value.includes(",")) {
               const shortVal = value.split(",")[0].trim();
               await loc.fill(shortVal, { timeout: 1500 }).catch(() => { });
-              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1400 }).catch(() => { });
+              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1500 }).catch(() => { });
               optCount = await options.count().catch(() => 0);
             }
 
@@ -1102,7 +1111,7 @@ export class BrowserEngine {
           try {
             const loc = activeFrame.locator(cand.selector).first();
             if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
-              const ok = await fillSmartControl(loc, val);
+              const ok = await fillSmartControl(loc, val, cand.isCombobox);
               if (ok) {
                 if (isDateInput) await page.keyboard.press("Enter").catch(() => { });
                 const tagKey = key || "repair_required";
@@ -1138,6 +1147,8 @@ export class BrowserEngine {
             let pick: HTMLInputElement | undefined;
             if (/gender|race|ethnicity|veteran|disability|self-identif|equal employment|eeo|hispanic|latino/i.test(containerTxt)) {
               pick = radios.find((r) => /decline|prefer not|do not wish|don't wish|not a protected veteran|rather not/i.test(getLbl(r)));
+            } else if (/english.*(level|proficiency)|level.*english/i.test(containerTxt)) {
+              pick = radios.find((r) => /fluent|proficient|advanced|c1|c2|native|bilingual/i.test(getLbl(r)));
             } else if (/text message|sms|promotional/i.test(containerTxt)) {
               pick = radios.find((r) => /\bno\b|do not consent/i.test(getLbl(r)));
             } else if (reNegativeQ.test(containerTxt)) {
@@ -1340,39 +1351,71 @@ export class BrowserEngine {
       }
 
       // User explicitly authorized submission & legal declarations!
+      // Smart Checkbox Handler: handles BOTH privacy/GDPR consent checkboxes AND multi-checkbox screening groups
+      // (NEVER checks both "Yes" and "No" or every option in "How did you hear about us?"!).
       const checkAuthorizedConsents = async () => {
-        const cbs = activeFrame.locator('form input[type="checkbox"], input[type="checkbox"]');
-        const cnt = await cbs.count().catch(() => 0);
-        for (let i = 0; i < cnt; i++) {
-          const cb = cbs.nth(i);
-          const meta = await cb.evaluate((el) => {
-            const id = el.id || "";
-            const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || el.closest("label")?.textContent || el.closest("div")?.textContent || "";
-            return { checked: (el as HTMLInputElement).checked, text: lbl.toLowerCase().slice(0, 180) };
-          }).catch(() => ({ checked: true, text: "" }));
-          if (meta.checked) continue;
-          if (/newsletter|marketing|promotional|updates/.test(meta.text) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz|integritet|personuppgift/.test(meta.text)) {
-            continue;
+        await safeEval(activeFrame, () => {
+          const allCbs = Array.from(document.querySelectorAll<HTMLInputElement>('form input[type="checkbox"], input[type="checkbox"]'));
+          const getCbLabel = (cb: HTMLInputElement) =>
+            ((cb.id ? document.querySelector(`label[for="${CSS.escape(cb.id)}"]`)?.textContent : "") || cb.closest("label")?.textContent || cb.value || "").replace(/\s+/g, " ").trim();
+          const byGroup = new Map<Element, HTMLInputElement[]>();
+          const standalone: HTMLInputElement[] = [];
+          for (const cb of allCbs) {
+            const grp = cb.closest('fieldset, [role="group"], [class*="question" i], [class*="fieldEntry" i], [class*="field-entry" i]');
+            if (grp && grp.querySelectorAll('input[type="checkbox"]').length > 1) {
+              const arr = byGroup.get(grp) || [];
+              arr.push(cb);
+              byGroup.set(grp, arr);
+            } else {
+              standalone.push(cb);
+            }
           }
-          await cb.check({ force: true, timeout: 1500 }).catch(async () => {
-            await cb.click({ force: true, timeout: 1500 }).catch(() => { });
+          // 1. Multi-checkbox screening groups: pick ONLY the single truthful matching option!
+          byGroup.forEach((cbs, grp) => {
+            if (cbs.some((c) => c.checked)) return;
+            const qText = (grp.textContent || "").toLowerCase();
+            let pick: HTMLInputElement | undefined;
+            if (/how did you hear|where did you hear|source/i.test(qText)) {
+              pick = cbs.find((c) => /job board|other job|linkedin|career|online/i.test(getCbLabel(c))) || cbs[0];
+            } else if (/language|fluent/i.test(qText)) {
+              pick = cbs.find((c) => /\benglish\b/i.test(getCbLabel(c))) || cbs[0];
+            } else if (/relocat|willing|office|hybrid|remote|confirm|agree/i.test(qText)) {
+              pick = cbs.find((c) => /^(yes|ja|evet|oui|i agree|i confirm)\b/i.test(getCbLabel(c))) || cbs[0];
+            } else if (/previously worked|former employee|convictions|non-compete|gaps? of/i.test(qText)) {
+              pick = cbs.find((c) => /^(no|nein|hayır|non)\b/i.test(getCbLabel(c))) || cbs[cbs.length - 1];
+            } else {
+              pick = cbs.find((c) => /^(yes|other|english)/i.test(getCbLabel(c))) || cbs[0];
+            }
+            if (pick && !pick.checked) {
+              try {
+                const lbl = pick.id ? (document.querySelector(`label[for="${CSS.escape(pick.id)}"]`) as HTMLElement | null) : null;
+                if (lbl) lbl.click();
+                if (!pick.checked) pick.click();
+              } catch { }
+            }
           });
-        }
+          // 2. Standalone legal/privacy/GDPR/confirmation checkboxes
+          for (const cb of standalone) {
+            if (cb.checked) continue;
+            const lbl = (getCbLabel(cb) + " " + (cb.closest("div, fieldset, label")?.textContent || "")).toLowerCase();
+            if (/newsletter|marketing|promotional|updates/.test(lbl) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz|integritet|personuppgift|agree|true and complete/.test(lbl)) {
+              continue;
+            }
+            try {
+              const lblEl = cb.id ? (document.querySelector(`label[for="${CSS.escape(cb.id)}"]`) as HTMLElement | null) : null;
+              if (lblEl) lblEl.click();
+              if (!cb.checked) cb.click();
+            } catch { }
+          }
+        }, undefined);
         const ariaCbs = activeFrame.locator('[role="checkbox"][aria-checked="false"]:visible');
         const ariaCnt = await ariaCbs.count().catch(() => 0);
-        for (let i = 0; i < Math.min(ariaCnt, 6); i++) {
-          await ariaCbs.nth(i).click({ force: true, timeout: 1500 }).catch(() => { });
+        for (let i = 0; i < Math.min(ariaCnt, 3); i++) {
+          const txt = ((await ariaCbs.nth(i).textContent().catch(() => "")) || "").toLowerCase();
+          if (/privacy|agree|confirm|consent|terms|gdpr|acknowledge|true and complete/i.test(txt) || ariaCnt === 1) {
+            await ariaCbs.nth(i).click({ force: true, timeout: 1500 }).catch(() => { });
+          }
         }
-        await safeEval(activeFrame, () => {
-          document.querySelectorAll<HTMLInputElement>('form input[type="checkbox"], input[type="checkbox"]').forEach((cb) => {
-            if (cb.checked) return;
-            const id = cb.id || "";
-            const lbl = (id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent : "") || cb.closest("label, div, fieldset")?.textContent || "";
-            const txt = lbl.toLowerCase();
-            if (/newsletter|marketing|promotional/.test(txt) && !/privacy|acknowledge|confirm|consent|terms|gdpr|datenschutz|integritet|personuppgift/.test(txt)) return;
-            cb.click();
-          });
-        }, undefined);
       };
 
       await checkAuthorizedConsents();
