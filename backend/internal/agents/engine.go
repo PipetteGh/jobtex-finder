@@ -668,13 +668,18 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		cid := strVal("candidate_id")
 		kws := strSlice("keywords")
 		countries := strSlice("countries")
+		maxAgeHours := 0
+		if v, ok := ci.Payload["max_age_hours"].(float64); ok && v > 0 {
+			maxAgeHours = int(v)
+		}
+		allCats, _ := ci.Payload["all_categories"].(bool)
 		e.hub.Publish(ctx, ActivityEvent{
 			TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "job_discovery", EventType: "searching", Severity: "info",
 			Message: fmt.Sprintf("%s started searching portal adapter %q.", workerID, adapterKey),
-			Data:    map[string]any{"intent_id": ci.ID, "adapter": adapterKey},
+			Data:    map[string]any{"intent_id": ci.ID, "adapter": adapterKey, "max_age_hours": maxAgeHours, "all_categories": allCats},
 		})
 		vacs, err := e.portalSvc.SearchAcrossAdapter(ctx, adapterKey, &ci.TaskID, cid, portals.SearchQuery{
-			Keywords: kws, Countries: countries, Limit: 120,
+			Keywords: kws, Countries: countries, Limit: 120, MaxAgeHours: maxAgeHours, AllCategories: allCats,
 		})
 		if err != nil {
 			return nil, nil, err

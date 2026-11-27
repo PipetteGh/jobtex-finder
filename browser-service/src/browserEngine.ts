@@ -230,7 +230,7 @@ export class BrowserEngine {
 
         // 3. Pan-European job-detail link extractor (all 20 European countries' URL patterns)
         if (results.length < 3) {
-          const reJobHref = /(\/job\/|\/jobs\/[^/?#]+|\/jobad|\/vacancy\/|\/vacancies\/[^/?#]+|\/vacature|\/stellenangebot|\/stelle\/|\/inserat|\/emplois\/|\/offre|\/praca\/[^/?#]+|\/prace\/[^/?#]+|\/rpd\/|\/nabidka\/|\/oferta\/|\/oferty\/|\/stillinger\/|\/annonser\/|\/darbo-skelbimai\/|\/darbas\/|\/ergasia\/|\/theseis-ergasias\/|\/ad\.html|\/job-detail|\/job-offer|\/jv-details\/|\/applications\/|\/position\/|\/careers\/[^/?#]+|profesia\.sk\/O\d+|cvbankas\.lt\/[^/?#]+-\d+)/i;
+          const reJobHref = /(\/job\/|\/jobs\/[^/?#]+|\/jobs\/detail\/|\/is-ilani\/|\/is-ilanlari\/[^/?#]+|\/ilan\/|\/jobad|\/vacancy\/|\/vacancies\/[^/?#]+|\/vacature|\/stellenangebot|\/stelle\/|\/inserat|\/emplois\/|\/offre|\/praca\/[^/?#]+|\/prace\/[^/?#]+|\/rpd\/|\/nabidka\/|\/oferta\/|\/oferty\/|\/stillinger\/|\/annonser\/|\/darbo-skelbimai\/|\/darbas\/|\/ergasia\/|\/theseis-ergasias\/|\/ad\.html|\/job-detail|\/job-offer|\/jv-details\/|\/applications\/|\/position\/|\/careers\/[^/?#]+|profesia\.sk\/O\d+|cvbankas\.lt\/[^/?#]+-\d+)/i;
           document.querySelectorAll("a[href]").forEach((el) => {
             const a = el as HTMLAnchorElement;
             if (a.closest("header, nav, footer")) return;
@@ -440,7 +440,7 @@ export class BrowserEngine {
 
       const dismissCookieBanner = async (t: Page | Frame) => {
         await safeEval(t, () => {
-          const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|ok, got it|i agree)$/i;
+          const reConsent = /^(accept all|accept|agree|allow all|alle akzeptieren|akzeptieren|zustimmen|alles akzeptieren|tout accepter|accepter|godta alle|godta|godkänn alla|acceptera|αποδοχή όλων|αποδοχή|souhlasím|přijmout vše|súhlasím|akceptuj wszystko|akceptuj|sutinku|hyväksy kaikki|akkoord|accepteer alles|tümünü kabul et|hepsini kabul et|kabul et|onayla|ok, got it|i agree)$/i;
           for (const b of Array.from(document.querySelectorAll('button, a[role="button"], [role="button"], input[type="button"], input[type="submit"]')) as HTMLElement[]) {
             const txt = (b.textContent || (b as HTMLInputElement).value || "").replace(/\s+/g, " ").trim();
             if (txt && reConsent.test(txt)) { try { b.click(); } catch { } break; }
@@ -528,7 +528,7 @@ export class BrowserEngine {
         const isDeep = strategy === "deep_hunt" || hop >= 1;
         const applyTrigger = await safeEval(page, () => {
           const curH = window.location.hostname;
-          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|direkt bewerben|jetzt online bewerben|zur bewerbung|weiter zur bewerbung|online bewerben|zur unternehmenswebsite|zum stellenangebot|zum angebot|company portal|company website|apply on company|apply externally|external apply|go to job|continue to apply|apply for this|apply for job|apply now|apply on|easy apply|postuler|candidater|solliciteren|ansök|till ansökan|ansök här|gå till ansökan|sök jobbet|søk på stillingen|søg stillingen|αίτηση|υποβολή αίτησης|odpovědět|reagovať|poslať životopis|aplikuj|kandidatuoti|siųsti cv|hae työpaikkaa|hae paikkaa|^apply$|^bewerben$/i;
+          const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|direkt bewerben|jetzt online bewerben|zur bewerbung|weiter zur bewerbung|online bewerben|zur unternehmenswebsite|zum stellenangebot|zum angebot|company portal|company website|apply on company|apply externally|external apply|go to job|continue to apply|apply for this|apply for job|apply now|apply on|easy apply|postuler|candidater|solliciteren|ansök|till ansökan|ansök här|gå till ansökan|sök jobbet|søk på stillingen|søg stillingen|αίτηση|υποβολή αίτησης|odpovědět|reagovať|poslať životopis|aplikuj|kandidatuoti|siųsti cv|hae työpaikkaa|hae paikkaa|hemen başvur|şimdi başvur|ilana başvur|kolay başvuru|iş başvurusu|^başvur$|^apply$|^bewerben$/i;
           const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq|login|sign in|register|jobalert|job-alert|newsletter|impressum|datenschutz/i;
           const reAtsHost = /(greenhouse|lever|smartrecruiters|softgarden|personio|teamtailor|reachmee|visma|zerolime|ponty|ashby|workable|recruitee|breezy|myworkdayjobs|icims|taleo|successfactors|bamboohr|jobvite|varbi|contactrh|aplitrak|careers\.|jobs\.)/i;
 
@@ -908,16 +908,16 @@ export class BrowserEngine {
               val = "No";
             } else if (/ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|consent|policy|willing to travel|travel for work|relocat/i.test(cand.label)) {
               val = "Yes";
-            } else if (/zip|postal|postleitzahl|postcode/i.test(cand.label)) {
-              val = "00233";
+            } else if (/zip|postal|postleitzahl|postcode|posta kodu/i.test(cand.label)) {
+              val = /turk|türk/i.test(f.country || "") ? "34083" : "00233";
             } else if (/most recent employer|current employer|current company|recent company|company name/i.test(cand.label)) {
               val = f.current_employer || "IT Security & Infrastructure Consultant";
             } else if (/job title|current title|recent title|current role/i.test(cand.label)) {
               val = f.current_title || "IT & Cybersecurity Engineer";
             } else if (/where have you learned|how did you hear|heard about|learn about/i.test(cand.label)) {
               val = f.source || "Job Board";
-            } else if (/location|city|residence|stadt|ort/i.test(cand.label)) {
-              val = f.city ? `${f.city}, ${f.country || "Ghana"}` : "Accra, Ghana";
+            } else if (/location|city|residence|stadt|ort|şehir|konum/i.test(cand.label)) {
+              val = f.city ? `${f.city}, ${f.country || "Turkiye"}` : "Istanbul, Turkiye";
             } else if (/start|starta|available|tillgänglig|eintritt|beginn|verfügbar/i.test(cand.label)) {
               val = f.notice_period || "Immediately";
             } else if (/work permit|arbeitserlaubnis|visa|authorization|sponsorship/i.test(cand.label)) {
@@ -1164,6 +1164,10 @@ export class BrowserEngine {
         'button:has-text("Abschicken"):visible',
         'button:has-text("Odeslat"):visible',
         'button:has-text("Wyślij"):visible',
+        'button:has-text("Başvuruyu Gönder"):visible',
+        'button:has-text("Başvuruyu Tamamla"):visible',
+        'button:has-text("Başvur"):visible',
+        'button:has-text("Gönder"):visible',
         'button[type="submit"]:visible',
         'input[type="submit"]:visible',
         'button:has-text("Submit"):visible',
@@ -1205,8 +1209,8 @@ export class BrowserEngine {
             const m = text.match(/(?:APP|REF|REQ|CONF)[-_][A-Z0-9-]{4,20}/i);
             if (m) ref = m[0];
           }
-          // 15-language European + English confirmation verification!
-          const confirmed = /successfully submitted|thank you for applying|thank you for your application|thanks for applying|application received|application confirmed|application submitted|we have received your application|application has been sent|we've received your application|your application has been submitted|eingangsbestätigung|vielen dank für ihre bewerbung|vielen dank für deine bewerbung|bewerbung.*erfolgreich|wir haben ihre bewerbung erhalten|bewerbung eingegangen|erfolgreich gesendet|tack för din ansökan|din ansökan har skickats|ansökan mottagen|vi har tagit emot din ansökan|takk for din søknad|tak for din ansøgning|merci pour votre candidature|votre candidature a bien été envoyée|candidature enregistrée|bedankt voor je sollicitatie|sollicitatie ontvangen|děkujeme za vaši odpověď|ďakujeme za vašu reakciu|dziękujemy za aplikację|ευχαριστούμε για την αίτησή σας|kiitos hakemuksestasi/i.test(text);
+          // 16-language European + Turkish + English confirmation verification!
+          const confirmed = /successfully submitted|thank you for applying|thank you for your application|thanks for applying|application received|application confirmed|application submitted|we have received your application|application has been sent|we've received your application|your application has been submitted|eingangsbestätigung|vielen dank für ihre bewerbung|vielen dank für deine bewerbung|bewerbung.*erfolgreich|wir haben ihre bewerbung erhalten|bewerbung eingegangen|erfolgreich gesendet|tack för din ansökan|din ansökan har skickats|ansökan mottagen|vi har tagit emot din ansökan|takk for din søknad|tak for din ansøgning|merci pour votre candidature|votre candidature a bien été envoyée|candidature enregistrée|bedankt voor je sollicitatie|sollicitatie ontvangen|děkujeme za vaši odpověď|ďakujeme za vašu reakciu|dziękujemy za aplikację|ευχαριστούμε για την αίτησή σας|kiitos hakemuksestasi|başvurunuz alınmıştır|başvurunuz başarıyla|başvurunuz iletildi|başvurunuz gönderildi|başvurunuz için teşekkür/i.test(text);
           const duplicate = /duplicate application|already applied|already received|bereits beworben|redan ansökt/i.test(text);
           const otpMatch = text.match(/(?:a verification code was sent[^\n.]{0,180}\.?|enter the \d+-character code[^\n.]{0,140}\.?|verification code[^\n.]{0,120})/i);
           const hasOtpInputs = document.querySelectorAll('input[maxlength="1"], input[id*="security-input" i], input[name*="security_code" i], input[autocomplete="one-time-code"]').length > 0;

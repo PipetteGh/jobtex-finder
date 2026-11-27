@@ -30,6 +30,8 @@ type StructuredGoal struct {
 	MinMatchThreshold  int      `json:"min_match_threshold"`
 	ApplicationTarget  int      `json:"application_target"`
 	UnlimitedTarget    bool     `json:"unlimited_target"`
+	MaxAgeHours        int      `json:"max_age_hours,omitempty"`
+	AllCategories      bool     `json:"all_categories,omitempty"`
 	PermittedPortals   []string `json:"permitted_portals"`
 	CustomURLs         []string `json:"custom_urls"`
 	MissingInformation []string `json:"missing_information"`
@@ -137,6 +139,14 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 		if n, err := strconv.Atoi(m[1]); err == nil && n >= 40 && n <= 95 {
 			g.MinMatchThreshold = n
 		}
+	}
+	if strings.Contains(low, "72 hour") || strings.Contains(low, "72h") || strings.Contains(low, "3 day") || strings.Contains(low, "three day") {
+		g.MaxAgeHours = 72
+	} else if strings.Contains(low, "24 hour") || strings.Contains(low, "24h") || strings.Contains(low, "1 day") {
+		g.MaxAgeHours = 24
+	}
+	if strings.Contains(low, "not limit") || strings.Contains(low, "don't limit") || strings.Contains(low, "any open job") || strings.Contains(low, "all open job") || strings.Contains(low, "all categories") || strings.Contains(low, "not only it") {
+		g.AllCategories = true
 	}
 
 	// Extract explicit URLs embedded in instruction (e.g. "Visit https://www.stellenanzeigen.de/")
@@ -307,11 +317,13 @@ func PlannerRound(ctx context.Context, store *db.Store, candSvc *candidate.Servi
 	// Step 2: Dispatch portal discovery intents (Mode B)
 	for _, portalKey := range goal.PermittedPortals {
 		enqueueIntent("discover_portal", "job_discovery", "discover_portal:"+portalKey, "Search vacancies via portal adapter "+portalKey, 90, nil, map[string]any{
-			"adapter_key":  portalKey,
-			"keywords":     goal.JobCategories,
-			"countries":    goal.Countries,
-			"candidate_id": candID,
-			"limit":        120,
+			"adapter_key":    portalKey,
+			"keywords":       goal.JobCategories,
+			"countries":      goal.Countries,
+			"candidate_id":   candID,
+			"limit":          120,
+			"max_age_hours":  goal.MaxAgeHours,
+			"all_categories": goal.AllCategories,
 		})
 	}
 	todos = append(todos, TodoItem{Key: "discovery", Title: "Discover vacancies across configured portals & URLs", Status: "in_progress"})

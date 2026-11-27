@@ -21,12 +21,14 @@ import (
 
 // SearchQuery parameterizes a portal vacancy search.
 type SearchQuery struct {
-	Keywords  []string `json:"keywords"`
-	Countries []string `json:"countries"`
-	Cities    []string `json:"cities"`
-	Remote    bool     `json:"remote"`
-	CustomURL string   `json:"custom_url"`
-	Limit     int      `json:"limit"`
+	Keywords      []string `json:"keywords"`
+	Countries     []string `json:"countries"`
+	Cities        []string `json:"cities"`
+	Remote        bool     `json:"remote"`
+	CustomURL     string   `json:"custom_url"`
+	Limit         int      `json:"limit"`
+	MaxAgeHours   int      `json:"max_age_hours,omitempty"`
+	AllCategories bool     `json:"all_categories,omitempty"`
 }
 
 // DiscoveredVacancy represents a normalized vacancy extracted from a live API or browser workflow.
@@ -94,6 +96,7 @@ func NewService(store *db.Store, egress *security.EgressGuard, browser BrowserDi
 		&ashbyAdapter{http: hc},
 		&usAshbyAdapter{http: hc},
 		&ukAshbyAdapter{http: hc},
+		&trDirectAdapter{http: hc},
 		&greenhouseAdapter{http: hc},
 		&usGreenhouseAdapter{http: hc},
 		&ukGreenhouseAdapter{http: hc},
@@ -640,6 +643,19 @@ func (a *remoteOKAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]Disc
 		company, _ := item["company"].(string)
 		if title == "" || company == "" {
 			continue
+		}
+		if q.MaxAgeHours > 0 {
+			var posted time.Time
+			if ep, ok := item["epoch"].(float64); ok && ep > 0 {
+				posted = time.Unix(int64(ep), 0).UTC()
+			} else if ds, ok := item["date"].(string); ok && ds != "" {
+				if t, err := time.Parse(time.RFC3339, ds); err == nil {
+					posted = t.UTC()
+				}
+			}
+			if !isWithinMaxAge(posted, q.MaxAgeHours) {
+				continue
+			}
 		}
 		descRaw, _ := item["description"].(string)
 		desc := stripHTML(descRaw)
@@ -1298,6 +1314,317 @@ func (a *ukGreenhouseAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]
 	return out, nil
 }
 
+// trDirectAdapter discovers fresh (<= MaxAgeHours, e.g. 72h) ALL-category open jobs in Türkiye (Istanbul, Ankara, Izmir, Bursa, Kocaeli, Remote TR/EMEA)
+// across SmartRecruiters Türkiye, Greenhouse Türkiye/EMEA, Ashby Türkiye/EMEA, and Remotive <=72h feeds!
+type trDirectAdapter struct{ http *http.Client }
+
+func (a *trDirectAdapter) Key() string                                               { return "tr_direct" }
+func (a *trDirectAdapter) GetApplicationURL(v DiscoveredVacancy) string              { return v.ApplicationURL }
+func (a *trDirectAdapter) GetJobDetails(ctx context.Context, u string) (*DiscoveredVacancy, error) { return nil, nil }
+func (a *trDirectAdapter) DiscoverJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	return a.SearchJobs(ctx, q)
+}
+func (a *trDirectAdapter) SearchJobs(ctx context.Context, q SearchQuery) ([]DiscoveredVacancy, error) {
+	maxHours := q.MaxAgeHours
+	if maxHours <= 0 {
+		maxHours = 72
+	}
+	var out []DiscoveredVacancy
+	seen := map[string]bool{}
+	push := func(v DiscoveredVacancy) {
+		k := strings.ToLower(strings.TrimSpace(v.ApplicationURL))
+		if k == "" || seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, v)
+	}
+
+	// 1. SmartRecruiters Türkiye (country=tr) — ALL job categories, strictly filtered by releasedDate <= maxHours!
+	srCompanies := []string{"BoschGroup", "AveryDennison", "Eurofins", "Visa", "PublicisGroupe", "Sodexo", "IKEA", "Experian", "WesternDigital", "ServiceNow"}
+	for _, comp := range srCompanies {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://api.smartrecruiters.com/v1/companies/%s/postings?country=tr&limit=40", comp)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Content []struct {
+				ID           string `json:"id"`
+				Name         string `json:"name"`
+				ReleasedDate string `json:"releasedDate"`
+				Company      struct{ Name string `json:"name"` } `json:"company"`
+				Department   struct{ Label string `json:"label"` } `json:"department"`
+				Location     struct {
+					City    string `json:"city"`
+					Country string `json:"country"`
+					Remote  bool   `json:"remote"`
+				} `json:"location"`
+			} `json:"content"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, p := range payload.Content {
+			posted, err := time.Parse(time.RFC3339, p.ReleasedDate)
+			if err != nil {
+				continue
+			}
+			if !isWithinMaxAge(posted, maxHours) {
+				continue
+			}
+			loc := strings.TrimSpace(strings.Trim(p.Location.City+", Turkiye", ", "))
+			wm := "onsite"
+			if p.Location.Remote {
+				wm = "remote"
+			}
+			applyURL := fmt.Sprintf("https://jobs.smartrecruiters.com/%s/%s", comp, p.ID)
+			push(DiscoveredVacancy{
+				ExternalID:     "tr_sr_" + comp + "_" + p.ID,
+				Title:          p.Name,
+				EmployerName:   nonEmptyStr(p.Company.Name, comp),
+				Location:       loc,
+				Country:        "Turkiye",
+				WorkMode:       wm,
+				EmploymentType: "full-time",
+				Description:    fmt.Sprintf("%s at %s (%s). Department: %s. Posted: %s.", p.Name, nonEmptyStr(p.Company.Name, comp), loc, nonEmptyStr(p.Department.Label, "General"), posted.Format("2006-01-02")),
+				ApplicationURL: applyURL,
+				SourceURL:      applyURL,
+				SourcePortal:   "Turkiye Direct ATS (<=72h)",
+			})
+		}
+	}
+
+	// 2. Live Remotive API — ALL categories open to Turkiye / EMEA / Europe / Worldwide posted <= maxHours!
+	if q.Limit == 0 || len(out) < q.Limit {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://remotive.com/api/remote-jobs?limit=150", nil)
+		if err == nil {
+			req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+			if resp, err := a.http.Do(req); err == nil && resp.StatusCode == http.StatusOK {
+				var payload struct {
+					Jobs []struct {
+						ID                int    `json:"id"`
+						URL               string `json:"url"`
+						Title             string `json:"title"`
+						CompanyName       string `json:"company_name"`
+						Category          string `json:"category"`
+						JobType           string `json:"job_type"`
+						PublicationDate   string `json:"publication_date"`
+						CandidateRequired string `json:"candidate_required_location"`
+						Description       string `json:"description"`
+					} `json:"jobs"`
+				}
+				_ = json.NewDecoder(resp.Body).Decode(&payload)
+				resp.Body.Close()
+				for _, j := range payload.Jobs {
+					if q.Limit > 0 && len(out) >= q.Limit {
+						break
+					}
+					posted, err := parseFlexTime(j.PublicationDate)
+					if err != nil || !isWithinMaxAge(posted, maxHours) {
+						continue
+					}
+					locLow := strings.ToLower(j.CandidateRequired)
+					if locLow != "" && !strings.Contains(locLow, "worldwide") && !strings.Contains(locLow, "anywhere") && !strings.Contains(locLow, "emea") && !strings.Contains(locLow, "europe") && !strings.Contains(locLow, "turkey") && !strings.Contains(locLow, "türkiye") && !strings.Contains(locLow, "turkiye") {
+						continue
+					}
+					push(DiscoveredVacancy{
+						ExternalID:     fmt.Sprintf("tr_remotive_%d", j.ID),
+						Title:          j.Title,
+						EmployerName:   j.CompanyName,
+						Location:       nonEmptyStr(j.CandidateRequired, "Remote (Turkiye / Worldwide)"),
+						Country:        "Turkiye",
+						WorkMode:       "remote",
+						EmploymentType: nonEmptyStr(j.JobType, "full-time"),
+						Description:    stripHTML(j.Description),
+						ApplicationURL: j.URL,
+						SourceURL:      j.URL,
+						SourcePortal:   "Remotive <=72h (Turkiye Eligible)",
+					})
+				}
+			} else if resp != nil {
+				resp.Body.Close()
+			}
+		}
+	}
+
+	// 3. Live Ashby EMEA/Turkiye/Remote boards (zero-OTP!) — ALL job categories posted <= maxHours!
+	ashbyTR := []struct{ slug, name string }{
+		{"deel", "Deel"}, {"remote", "Remote"}, {"supabase", "Supabase"}, {"posthog", "PostHog"},
+		{"linear", "Linear"}, {"elevenlabs", "ElevenLabs"}, {"synthesia", "Synthesia"}, {"vanta", "Vanta"},
+		{"snyk", "Snyk"}, {"pleo", "Pleo"}, {"mollie", "Mollie"}, {"qonto", "Qonto"},
+		{"paddle", "Paddle"}, {"multiverse", "Multiverse"}, {"attio", "Attio"}, {"incident", "incident.io"},
+		{"wayve", "Wayve"}, {"oaknorth", "OakNorth"}, {"quantexa", "Quantexa"}, {"trainline", "Trainline"},
+	}
+	for _, b := range ashbyTR {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		endpoint := fmt.Sprintf("https://api.ashbyhq.com/posting-api/job-board/%s", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", "Jobtex-Finder/1.0")
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID               string `json:"id"`
+				Title            string `json:"title"`
+				Location         string `json:"location"`
+				Department       string `json:"department"`
+				Team             string `json:"team"`
+				EmploymentType   string `json:"employmentType"`
+				IsRemote         bool   `json:"isRemote"`
+				PublishedAt      string `json:"publishedAt"`
+				DescriptionPlain string `json:"descriptionPlain"`
+				JobURL           string `json:"jobUrl"`
+				ApplyURL         string `json:"applyUrl"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, j := range payload.Jobs {
+			if q.Limit > 0 && len(out) >= q.Limit {
+				break
+			}
+			posted, err := parseFlexTime(j.PublishedAt)
+			if err != nil || !isWithinMaxAge(posted, maxHours) {
+				continue
+			}
+			locLow := strings.ToLower(j.Location + " " + j.Title)
+			isEligible := strings.Contains(locLow, "turkey") || strings.Contains(locLow, "türkiye") || strings.Contains(locLow, "turkiye") || strings.Contains(locLow, "istanbul") || strings.Contains(locLow, "ankara") || strings.Contains(locLow, "izmir") ||
+				(j.IsRemote && (strings.Contains(locLow, "emea") || strings.Contains(locLow, "europe") || strings.Contains(locLow, "global") || strings.Contains(locLow, "worldwide") || strings.Contains(locLow, "remote") && !strings.Contains(locLow, "u.s.") && !strings.Contains(locLow, "us only") && !strings.Contains(locLow, "united states")))
+			if !isEligible {
+				continue
+			}
+			appURL := nonEmptyStr(j.ApplyURL, j.JobURL)
+			if appURL == "" {
+				continue
+			}
+			wm := "onsite"
+			if j.IsRemote || strings.Contains(locLow, "remote") {
+				wm = "remote"
+			}
+			push(DiscoveredVacancy{
+				ExternalID:     "tr_ashby_" + b.slug + "_" + j.ID,
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       nonEmptyStr(j.Location, "Istanbul / Remote EMEA (Turkiye)"),
+				Country:        "Turkiye",
+				WorkMode:       wm,
+				EmploymentType: nonEmptyStr(j.EmploymentType, "full-time"),
+				Description:    nonEmptyStr(j.DescriptionPlain, j.Title+" at "+b.name+" ("+j.Location+")"),
+				ApplicationURL: appURL,
+				SourceURL:      nonEmptyStr(j.JobURL, appURL),
+				SourcePortal:   "Turkiye & EMEA Ashby (<=72h)",
+			})
+		}
+	}
+
+	// 4. Live Greenhouse Türkiye / EMEA Remote boards — ALL categories updated <= maxHours!
+	ghTR := []struct{ slug, name string }{
+		{"cloudflare", "Cloudflare"}, {"gitlab", "GitLab"}, {"datadog", "Datadog"}, {"snyk", "Snyk"},
+		{"elastic", "Elastic"}, {"adyen", "Adyen"}, {"stripe", "Stripe"}, {"sumup", "SumUp"},
+	}
+	for _, b := range ghTR {
+		if q.Limit > 0 && len(out) >= q.Limit {
+			break
+		}
+		u := fmt.Sprintf("https://boards-api.greenhouse.io/v1/boards/%s/jobs?content=true", b.slug)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := a.http.Do(req)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			if resp != nil {
+				resp.Body.Close()
+			}
+			continue
+		}
+		var payload struct {
+			Jobs []struct {
+				ID          int    `json:"id"`
+				Title       string `json:"title"`
+				AbsoluteURL string `json:"absolute_url"`
+				UpdatedAt   string `json:"updated_at"`
+				Content     string `json:"content"`
+				Location    struct{ Name string `json:"name"` } `json:"location"`
+			} `json:"jobs"`
+		}
+		_ = json.NewDecoder(resp.Body).Decode(&payload)
+		resp.Body.Close()
+		for _, j := range payload.Jobs {
+			if q.Limit > 0 && len(out) >= q.Limit {
+				break
+			}
+			posted, err := parseFlexTime(j.UpdatedAt)
+			if err != nil || !isWithinMaxAge(posted, maxHours) {
+				continue
+			}
+			locLow := strings.ToLower(j.Location.Name + " " + j.Title)
+			if !strings.Contains(locLow, "turkey") && !strings.Contains(locLow, "türkiye") && !strings.Contains(locLow, "turkiye") && !strings.Contains(locLow, "istanbul") && !strings.Contains(locLow, "ankara") && !strings.Contains(locLow, "izmir") && !(strings.Contains(locLow, "remote") && (strings.Contains(locLow, "emea") || strings.Contains(locLow, "europe"))) {
+				continue
+			}
+			push(DiscoveredVacancy{
+				ExternalID:     fmt.Sprintf("tr_gh_%s_%d", b.slug, j.ID),
+				Title:          j.Title,
+				EmployerName:   b.name,
+				Location:       nonEmptyStr(j.Location.Name, "Turkiye / Remote EMEA"),
+				Country:        "Turkiye",
+				WorkMode:       inferWorkMode(j.Location.Name),
+				EmploymentType: "full-time",
+				Description:    stripHTML(j.Content),
+				ApplicationURL: j.AbsoluteURL,
+				SourceURL:      j.AbsoluteURL,
+				SourcePortal:   "Turkiye & EMEA Greenhouse (<=72h)",
+			})
+		}
+	}
+	return out, nil
+}
+
+func isWithinMaxAge(posted time.Time, maxAgeHours int) bool {
+	if maxAgeHours <= 0 {
+		return true
+	}
+	if posted.IsZero() {
+		return false
+	}
+	age := time.Since(posted)
+	return age <= time.Duration(maxAgeHours)*time.Hour && age >= -24*time.Hour
+}
+
+func parseFlexTime(raw string) (time.Time, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return time.Time{}, fmt.Errorf("empty time")
+	}
+	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("unparsed time %q", raw)
+}
+
 type greenhouseAdapter struct{ http *http.Client }
 
 func (a *greenhouseAdapter) Key() string                                  { return "greenhouse" }
@@ -1661,20 +1988,22 @@ func extractJobPostingsFromHTML(pageURL, rawHTML string) []DiscoveredVacancy {
 
 func matchesFilters(haystack, loc string, q SearchQuery) bool {
 	low := strings.ToLower(haystack)
-	// Reject clearly non-IT Sales/HR/Legal/Marketing titles when searching IT/Tech/Support roles
-	firstLine := low
-	if idx := strings.IndexAny(firstLine, "\n."); idx > 0 && idx < 140 {
-		firstLine = firstLine[:idx]
+	// Reject clearly non-IT Sales/HR/Legal/Marketing titles ONLY when running an IT-targeted search (skip when AllCategories=true!)
+	if !q.AllCategories && len(q.Keywords) > 0 {
+		firstLine := low
+		if idx := strings.IndexAny(firstLine, "\n."); idx > 0 && idx < 140 {
+			firstLine = firstLine[:idx]
+		}
+		if len(firstLine) > 120 {
+			firstLine = firstLine[:120]
+		}
+		nonITTitle := regexp.MustCompile(`(?i)\b(vp of sales|account executive|business development representative|bdr|sdr|people operations|human resources|hr partner|hr manager|recruiter|recruiting manager|talent acquisition|legal counsel|governance counsel|finance business partner|brand manager|growth marketing|paid media|content writer|payroll|sales manager|commercial strategy|event manager|marketing operations|office manager|medical writer)\b`)
+		itTitleKeep := regexp.MustCompile(`(?i)\b(it|ict|engineer|developer|software|security|cyber|cloud|devops|devsecops|sre|network|system|sysadmin|admin|support|helpdesk|service desk|technician|architect|data|analyst|qa|tester|infrastructure|platform|database|linux|endpoint|application)\b`)
+		if nonITTitle.MatchString(firstLine) && !itTitleKeep.MatchString(firstLine) {
+			return false
+		}
 	}
-	if len(firstLine) > 120 {
-		firstLine = firstLine[:120]
-	}
-	nonITTitle := regexp.MustCompile(`(?i)\b(vp of sales|account executive|business development representative|bdr|sdr|people operations|human resources|hr partner|hr manager|recruiter|recruiting manager|talent acquisition|legal counsel|governance counsel|finance business partner|brand manager|growth marketing|paid media|content writer|payroll|sales manager|commercial strategy|event manager|marketing operations|office manager|medical writer)\b`)
-	itTitleKeep := regexp.MustCompile(`(?i)\b(it|ict|engineer|developer|software|security|cyber|cloud|devops|devsecops|sre|network|system|sysadmin|admin|support|helpdesk|service desk|technician|architect|data|analyst|qa|tester|infrastructure|platform|database|linux|endpoint|application)\b`)
-	if nonITTitle.MatchString(firstLine) && !itTitleKeep.MatchString(firstLine) {
-		return false
-	}
-	if len(q.Keywords) > 0 {
+	if !q.AllCategories && len(q.Keywords) > 0 {
 		matched := false
 		shortTech := map[string]bool{"it": true, "qa": true, "ai": true, "ml": true, "bi": true, "ui": true, "ux": true}
 		for _, kw := range q.Keywords {
@@ -1773,7 +2102,7 @@ func inferCountry(s string) string {
 		{"spain", "Spain"}, {"madrid", "Spain"}, {"barcelona", "Spain"},
 		{"italy", "Italy"}, {"milan", "Italy"}, {"rome", "Italy"},
 		{"portugal", "Portugal"}, {"lisbon", "Portugal"}, {"porto", "Portugal"},
-		{"türkiye", "Türkiye"}, {"turkey", "Türkiye"}, {"istanbul", "Türkiye"},
+		{"türkiye", "Turkiye"}, {"turkiye", "Turkiye"}, {"turkey", "Turkiye"}, {"istanbul", "Turkiye"}, {"i̇stanbul", "Turkiye"}, {"ankara", "Turkiye"}, {"izmir", "Turkiye"}, {"i̇zmir", "Turkiye"}, {"bursa", "Turkiye"}, {"antalya", "Turkiye"}, {"kocaeli", "Turkiye"}, {"manisa", "Turkiye"}, {"gebze", "Turkiye"},
 		{"united states", "United States"}, {"usa", "United States"}, {"u.s.", "United States"}, {"remote us", "United States"}, {"remote, us", "United States"}, {"san francisco", "United States"}, {"new york", "United States"}, {"nyc", "United States"}, {"seattle", "United States"}, {"austin", "United States"}, {"boston", "United States"}, {"chicago", "United States"}, {"los angeles", "United States"}, {"denver", "United States"}, {"atlanta", "United States"}, {"miami", "United States"}, {"dallas", "United States"}, {"houston", "United States"}, {"washington, dc", "United States"}, {"california", "United States"}, {"texas", "United States"}, {"massachusetts", "United States"}, {"virginia", "United States"}, {"colorado", "United States"}, {"washington", "United States"},
 		{"canada", "Canada"}, {"australia", "Australia"}, {"europe", "Europe"},
 	}

@@ -312,11 +312,12 @@ func AdaptiveStrategyPivot(
 		}
 	}
 
-	// Strategy 5: Region-Aware Broad Multi-Portal Expansion Scout (US vs UK vs Europe!)
+	// Strategy 5: Region-Aware Broad Multi-Portal Expansion Scout (US vs UK vs Türkiye vs Europe!)
 	if !tried["broad_portal_expansion"] {
 		workerKey := fmt.Sprintf("auto_portal_expander_%s", short)
 		isUSGoal := false
 		isUKGoal := false
+		isTRGoal := false
 		for _, c := range goal.Countries {
 			lc := strings.ToLower(strings.TrimSpace(c))
 			if strings.Contains(lc, "united states") || lc == "us" || lc == "usa" || strings.Contains(lc, "america") {
@@ -325,10 +326,16 @@ func AdaptiveStrategyPivot(
 			if strings.Contains(lc, "united kingdom") || lc == "uk" || strings.Contains(lc, "britain") || strings.Contains(lc, "england") || strings.Contains(lc, "scotland") {
 				isUKGoal = true
 			}
+			if strings.Contains(lc, "turk") || strings.Contains(lc, "türk") || strings.Contains(lc, "istanbul") {
+				isTRGoal = true
+			}
 		}
 		var extraPortals []string
 		var regionLabel string
-		if isUKGoal && !isUSGoal {
+		if isTRGoal && !isUSGoal && !isUKGoal {
+			extraPortals = []string{"tr_direct", "remoteok", "remotive", "smartrecruiters"}
+			regionLabel = "Türkiye Direct ATS & <=72h Fresh Portals"
+		} else if isUKGoal && !isUSGoal {
 			extraPortals = []string{"uk_ashby", "arbeitnow", "remotive", "remoteok", "smartrecruiters", "lever", "uk_greenhouse"}
 			regionLabel = "United Kingdom Direct ATS & Remote Tech Portals"
 		} else if isUSGoal {
@@ -339,16 +346,21 @@ func AdaptiveStrategyPivot(
 			regionLabel = "Pan-European & Remote Tech Portals"
 		}
 		broadKeywords := []string{"IT", "Cybersecurity", "Cloud", "DevOps", "System Administrator", "Network Engineer", "Software Engineer", "IT Support", "Security Engineer", "Infrastructure", "Platform Engineer", "Data Engineer", "Site Reliability"}
-		rationale := fmt.Sprintf("Application target still unmet; auto-created region-aware expansion worker %s to discover fresh IT roles across %d live adapters (%s).", workerKey, len(extraPortals), regionLabel)
+		if goal.AllCategories {
+			broadKeywords = nil
+		}
+		rationale := fmt.Sprintf("Application target still unmet; auto-created region-aware expansion worker %s to discover fresh roles across %d live adapters (%s).", workerKey, len(extraPortals), regionLabel)
 		registerAutoWorker(ctx, store, workerKey, "Adaptive Multi-Portal Expansion Scout", rationale, "broad_portal_expansion", taskID, `["discover_portal","vacancy_match_score"]`)
 		added := 0
 		for _, pk := range extraPortals {
-			if enqueueIntent("discover_portal", workerKey, "expand_portal:"+pk, "[Adaptive Portal Expander] Broad IT search via "+pk, 70, nil, map[string]any{
-				"adapter_key":  pk,
-				"keywords":     broadKeywords,
-				"countries":    goal.Countries,
-				"candidate_id": candID,
-				"limit":        120,
+			if enqueueIntent("discover_portal", workerKey, "expand_portal:"+pk, "[Adaptive Portal Expander] Broad search via "+pk, 70, nil, map[string]any{
+				"adapter_key":    pk,
+				"keywords":       broadKeywords,
+				"countries":      goal.Countries,
+				"candidate_id":   candID,
+				"limit":          120,
+				"max_age_hours":  goal.MaxAgeHours,
+				"all_categories": goal.AllCategories,
 			}) {
 				added++
 			}
