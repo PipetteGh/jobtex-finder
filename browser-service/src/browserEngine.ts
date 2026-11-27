@@ -112,7 +112,11 @@ export class BrowserEngine {
       try {
         await validateBrowserURL(u);
         return route.continue();
-      } catch {
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        if (/SSRF Egress Guard/i.test(msg)) {
+          console.warn(`[egress] blocked ${u.slice(0, 100)}: ${msg}`);
+        }
         return route.abort("blockedbyclient");
       }
     });
@@ -593,7 +597,7 @@ export class BrowserEngine {
         const applyTrigger = await safeEval(page, () => {
           const curH = window.location.hostname;
           const reApply = /i'm interested|ich bin interessiert|jetzt bewerben|direkt bewerben|jetzt online bewerben|zur bewerbung|weiter zur bewerbung|online bewerben|zur unternehmenswebsite|zum stellenangebot|zum angebot|company portal|company website|apply on company|apply externally|external apply|go to job|continue to apply|apply for this|apply for job|apply now|apply on|easy apply|postuler|candidater|solliciteren|ansök|till ansökan|ansök här|gå till ansökan|sök jobbet|søk på stillingen|søg stillingen|αίτηση|υποβολή αίτησης|odpovědět|reagovať|poslať životopis|aplikuj|kandidatuoti|siųsti cv|hae työpaikkaa|hae paikkaa|hemen başvur|şimdi başvur|ilana başvur|kolay başvuru|iş başvurusu|^başvur$|^apply$|^bewerben$/i;
-          const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq|login|sign in|register|jobalert|job-alert|newsletter|impressum|datenschutz/i;
+          const reExclude = /citizenship|pension|renten|visa|blog|guide|article|privacy|cookie|terms|faq|login|sign in|register|jobalert|job-alert|newsletter|impressum|datenschutz|with indeed|with linkedin|with xing|via indeed|via linkedin|indeed\.com|linkedin\.com\/oauth/i;
           const reAtsHost = /(greenhouse|lever|smartrecruiters|softgarden|personio|teamtailor|reachmee|visma|zerolime|ponty|ashby|workable|recruitee|breezy|myworkdayjobs|icims|taleo|successfactors|bamboohr|jobvite|varbi|contactrh|aplitrak|careers\.|jobs\.)/i;
 
           const anchors = Array.from(document.querySelectorAll("a[href]")) as HTMLAnchorElement[];
@@ -1017,7 +1021,9 @@ export class BrowserEngine {
           if (!val && (aggressiveRepair || cand.required)) {
             if (/gender|self-identification|race|ethnicity|veteran|disability/i.test(cand.label)) {
               val = "Decline to self-identify";
-            } else if (/previously worked|former employee|worked at|employed by|ever been employed|restrictive covenant|non-compete|non-solicitation|convictions|cautions|criminal|gaps? of|active patient|pre-booked|planned time off/i.test(cand.label)) {
+            } else if (/country of citizenship|citizenship|nationality/i.test(cand.label)) {
+              val = "Ghana";
+            } else if (/u\.s\.\s*citizen|us citizen|lawful permanent resident|export control|previously worked|former employee|worked at|employed by|ever been employed|restrictive covenant|non-compete|non-solicitation|convictions|cautions|criminal|gaps? of|active patient|pre-booked|planned time off/i.test(cand.label)) {
               val = "No";
             } else if (/over the age of 18|18 years|legal age|at least 18|office-based|work from our office|days per week|on-site|in-office|commute|hybrid|ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|consent|policy|willing to travel|travel for work|relocat/i.test(cand.label)) {
               val = "Yes";
@@ -1152,6 +1158,8 @@ export class BrowserEngine {
         }, f.country || "Turkiye").catch(() => undefined);
 
         // 4. Universal File Upload Handler (handles Ashby _systemfield_resume, iframes, async S3 upload wait, skips Autofill box safely!)
+        // NOTE: NEVER call dispatchEvent("change") after Playwright's setInputFiles() — setInputFiles() ALREADY fires
+        // input+change natively, and a duplicate change event collides Ashby's GraphQL/S3 upload!
         const fileInputs = activeFrame.locator('input[type="file"]');
         const fileCount = await fileInputs.count().catch(() => 0);
         if (fileCount > 0) {
@@ -1163,10 +1171,9 @@ export class BrowserEngine {
             if ((await explicitCv.count().catch(() => 0)) > 0) {
               const ok = await explicitCv.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
               if (ok) {
-                await explicitCv.dispatchEvent("change").catch(() => { });
                 filledFields.push("cv_upload");
                 cvDone = true;
-                await page.waitForTimeout(1200);
+                await page.waitForTimeout(2200);
               }
             }
           }
@@ -1188,18 +1195,16 @@ export class BrowserEngine {
             if (!clDone && req.cover_letter_path && fs.existsSync(req.cover_letter_path) && /cover|anschreiben|letter|motivation|personligt|ön yazı/.test(meta)) {
               const ok = await inp.setInputFiles(req.cover_letter_path).then(() => true).catch(() => false);
               if (ok) {
-                await inp.dispatchEvent("change").catch(() => { });
                 filledFields.push("cover_letter_upload");
                 clDone = true;
-                await page.waitForTimeout(700);
+                await page.waitForTimeout(1200);
               }
             } else if (!cvDone && req.cv_file_path && fs.existsSync(req.cv_file_path)) {
               const ok = await inp.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
               if (ok) {
-                await inp.dispatchEvent("change").catch(() => { });
                 filledFields.push("cv_upload");
                 cvDone = true;
-                await page.waitForTimeout(1200);
+                await page.waitForTimeout(2200);
               }
             }
           }
@@ -1208,10 +1213,9 @@ export class BrowserEngine {
             const lastInp = fileInputs.nth(fileCount - 1);
             const ok = await lastInp.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
             if (ok) {
-              await lastInp.dispatchEvent("change").catch(() => { });
               filledFields.push("cv_upload");
               cvDone = true;
-              await page.waitForTimeout(1200);
+              await page.waitForTimeout(2200);
             }
           }
           if (!clDone && !filledFields.includes("cover_letter_text") && f.cover_letter && f.cover_letter.trim()) {
@@ -1339,8 +1343,13 @@ export class BrowserEngine {
       ];
       const findSubmitBtn = async () => {
         for (const sel of submitSelectors) {
-          const loc = activeFrame.locator(sel).last();
-          if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
+          const all = activeFrame.locator(sel);
+          const cnt = await all.count().catch(() => 0);
+          for (let i = cnt - 1; i >= 0; i--) {
+            const loc = all.nth(i);
+            if (!(await loc.isVisible().catch(() => false))) continue;
+            const txt = ((await loc.textContent().catch(() => "")) || "").trim();
+            if (/with indeed|with linkedin|with xing|via indeed|via linkedin|indeed|linkedin|sign in|log in/i.test(txt)) continue;
             return loc;
           }
         }

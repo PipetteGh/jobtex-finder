@@ -7,6 +7,9 @@ const defaultAllowedPrivate = (process.env.BROWSER_ALLOW_PRIVATE_HOSTS || "127.0
   .filter(Boolean);
 
 const allowSet = new Set(defaultAllowedPrivate);
+const dnsCache = new Map<string, { ok: boolean; reason?: string; expiresAt: number }>();
+const dnsInFlight = new Map<string, Promise<void>>();
+const DNS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export function isBlockedIP(ip: string, allowPrivate: boolean): string | null {
   if (net.isIPv4(ip)) {
@@ -58,11 +61,43 @@ export async function validateBrowserURL(rawURL: string): Promise<URL> {
     return parsed;
   }
 
-  const addrs = await dns.lookup(host, { all: true });
-  if (!addrs.length) throw new Error(`Host ${host} failed DNS lookup`);
-  for (const addr of addrs) {
-    const reason = isBlockedIP(addr.address, privateAllowed);
-    if (reason) throw new Error(`SSRF Egress Guard blocked ${host} (${addr.address}): ${reason}`);
+  const cacheKey = `${host}:${privateAllowed ? "1" : "0"}`;
+  const cached = dnsCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    if (!cached.ok) throw new Error(cached.reason || `SSRF Egress Guard blocked ${host}`);
+    return parsed;
   }
+
+  let pending = dnsInFlight.get(cacheKey);
+  if (!pending) {
+    pending = (async () => {
+      let addrs: Array<{ address: string }> = [];
+      let lastErr: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          addrs = await dns.lookup(host, { all: true });
+          if (addrs.length > 0) break;
+        } catch (e) {
+          lastErr = e;
+          await new Promise((r) => setTimeout(r, 120));
+        }
+      }
+      if (!addrs.length) {
+        throw lastErr instanceof Error ? lastErr : new Error(`Host ${host} failed DNS lookup`);
+      }
+      for (const addr of addrs) {
+        const reason = isBlockedIP(addr.address, privateAllowed);
+        if (reason) {
+          const msg = `SSRF Egress Guard blocked ${host} (${addr.address}): ${reason}`;
+          dnsCache.set(cacheKey, { ok: false, reason: msg, expiresAt: Date.now() + 60_000 });
+          throw new Error(msg);
+        }
+      }
+      dnsCache.set(cacheKey, { ok: true, expiresAt: Date.now() + DNS_CACHE_TTL_MS });
+    })();
+    dnsInFlight.set(cacheKey, pending);
+    pending.finally(() => dnsInFlight.delete(cacheKey)).catch(() => { });
+  }
+  await pending;
   return parsed;
 }
