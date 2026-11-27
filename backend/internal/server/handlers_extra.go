@@ -1613,6 +1613,38 @@ func (s *Server) handleUpdateSettingsPreferences(w http.ResponseWriter, r *http.
 			}
 			_, _ = s.Store.Pool.Exec(ctx, `UPDATE candidate_preferences SET default_submission_policy=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, pol)
 		}
+		// When switching to Auto-Approve All, automatically clear stale pending approvals and dispatch non-CAPTCHA applications!
+		if mode == "auto_consent_all" {
+			var autoAppIDs []string
+			if rows, qErr := s.Store.Pool.Query(ctx, `
+				UPDATE approval_requests
+				SET status='approved', decided_by=$1, decision_source='auto_policy', decision_note='Auto-approved by user Auto-Approve All setting', decided_at=NOW()
+				WHERE status='pending' AND request_type IN ('application_submission','sensitive_declaration')
+				RETURNING COALESCE(application_id::text,'')
+			`, u.ID); qErr == nil {
+				for rows.Next() {
+					var aid string
+					if rows.Scan(&aid) == nil && aid != "" {
+						autoAppIDs = append(autoAppIDs, aid)
+					}
+				}
+				rows.Close()
+			}
+			// Clear pending CAPTCHA queue entries cleanly without bypassing any CAPTCHA
+			_, _ = s.Store.Pool.Exec(ctx, `
+				UPDATE approval_requests
+				SET status='rejected', decided_by=$1, decision_source='auto_policy', decision_note='Cleared automatically under Auto-Approve All (interactive CAPTCHA skipped safely without bypass)', decided_at=NOW()
+				WHERE status='pending' AND request_type='browser_challenge'
+			`, u.ID)
+			if len(autoAppIDs) > 0 {
+				uidCopy := u.ID
+				go func(ids []string) {
+					for _, id := range ids {
+						_, _ = s.Engine.AuthorizeApplication(context.Background(), id, uidCopy, "Auto-approved via Auto-Approve All setting")
+					}
+				}(autoAppIDs)
+			}
+		}
 	}
 
 	// Gmail Auto-OTP configuration (AES-256-GCM encrypted in Vault!)
@@ -1730,6 +1762,19 @@ func (s *Server) handleTestGmailIMAP(w http.ResponseWriter, r *http.Request) {
 		"email":            email,
 		"mailbox_messages": msgCount,
 		"message":          fmt.Sprintf("Connected to Gmail IMAP (%s) over TLS 1.2+ — INBOX has %d messages. Auto-OTP is ready!", email, msgCount),
+	})
+}
+
+func (s *Server) handleProcessGmailFollowUps(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	uid := u.ID
+	go func() {
+		_, _, _ = s.Engine.ProcessGmailFollowUpEmails(context.Background(), uid)
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"ok":        true,
+		"processed": 0,
+		"message":   "Gmail follow-up link scan started in background — employer continuation links will be opened and completed automatically (watch Live Activity).",
 	})
 }
 

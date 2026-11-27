@@ -1207,35 +1207,129 @@ func (s *Service) GenerateMasterCV(ctx context.Context, cid, roleFocus, language
 		langs = append(langs, ExtractedLanguage{Language: l.Language, Proficiency: l.Proficiency})
 	}
 
+	// Keep Education, LinkedIn, Email, Phone, Location/Country, Employers & Dates 100% immutable!
+	// Dynamically tailor ONLY: Headline/Tag, Professional Summary, Skills ordering, and Experience bullet framing to suit the vacancy (strictly grounded — zero fabrications!).
+	tailoredHeadline := nonEmpty(prof.Headline, roleFocus)
 	summary := prof.ProfessionalSummary
 	if summary == "" {
-		summary = fmt.Sprintf("%s with proven expertise in %s.", nonEmpty(prof.Headline, roleFocus), strings.Join(skills[:minInt(len(skills), 6)], ", "))
+		summary = fmt.Sprintf("%s with proven expertise in %s.", tailoredHeadline, strings.Join(skills[:minInt(len(skills), 6)], ", "))
 	}
-	// Smart Hybrid Mode: generate verified CV summaries deterministically in <5ms (zero LLM wait on routine docs)
-	// so Playwright submission workers move 5-10x faster while reserving Ollama strictly for deep failure diagnosis & replanning!
-	if false && vacancyTitle != "" && s.router != nil {
-		// Tailor summary strictly from verified facts using connected LLM (55s timeout so local/LAN reasoning models like gemma4:12b always finish cleanly)
-		llmCtx, cancelLLM := context.WithTimeout(ctx, 55*time.Second)
-		resp, err := s.router.Complete(llmCtx, llm.ChatRequest{
-			AgentRole:         "cv_extraction",
-			ContainsPrivateCV: true,
-			CloudDataConsent:  s.getCloudConsent(ctx, cid),
-			SystemPrompt:      "Rewrite the candidate's professional summary in 3 concise sentences tailored to the target role. Use ONLY verified facts from the provided profile. Never invent skills, employers, certifications, or years of experience.",
-			Messages: []llm.ChatMessage{{
-				Role: "user",
-				Content: fmt.Sprintf("Target language: %s\nTarget role: %s\nVerified Summary: %s\nVerified Skills: %s\n%s",
-					language, vacancyTitle, summary, strings.Join(skills, ", "), security.WrapUntrusted("vacancy_description", vacancyDesc)),
-			}},
-		})
-		cancelLLM()
-		if err == nil && strings.TrimSpace(resp.Content) != "" {
-			summary = strings.TrimSpace(resp.Content)
+
+	if vacancyTitle != "" {
+		// Step 1: Deterministic job-relevance tailoring (always succeeds in <5ms, reorders real bullets & aligns headline/summary!)
+		tailoredHeadline, summary, exps = TailorCVContentForVacancy(prof, vacancyTitle, vacancyDesc, skills, exps, language)
+
+		// Step 2: Deep LLM enhancement via connected provider (e.g. LAN Ollama gemma4:12b) with strict factual allowlist enforcement
+		if s.router != nil {
+			type llmTailorResp struct {
+				Headline            string   `json:"headline"`
+				ProfessionalSummary string   `json:"professional_summary"`
+				PrioritizedSkills   []string `json:"prioritized_skills"`
+				ExperienceFraming   []struct {
+					Employer string   `json:"employer"`
+					Bullets  []string `json:"bullets"`
+				} `json:"experience_framing"`
+			}
+			var expContext []string
+			for i, ex := range exps {
+				if i >= 4 {
+					break
+				}
+				bullets := ex.Responsibilities
+				if len(ex.Achievements) > 0 {
+					bullets = append(append([]string{}, ex.Achievements...), bullets...)
+				}
+				expContext = append(expContext, fmt.Sprintf("- Employer: %s | Real Title: %s (%s - %s) | Real Bullets: %s",
+					ex.Employer, ex.JobTitle, ex.StartDate, nonEmpty(ex.EndDate, "Present"), strings.Join(bullets[:minInt(len(bullets), 5)], " ; ")))
+			}
+			var tr llmTailorResp
+			llmCtx, cancelLLM := context.WithTimeout(ctx, 35*time.Second)
+			_, llmErr := s.router.CompleteJSON(llmCtx, llm.ChatRequest{
+				AgentRole:         "cv_extraction",
+				ContainsPrivateCV: true,
+				CloudDataConsent:  s.getCloudConsent(ctx, cid),
+				SystemPrompt: `You are an expert ATS Resume & Career Positioning Specialist.
+Tailor the candidate's CV specifically to suit the target vacancy using ONLY verified facts from the candidate's real profile.
+STRICT RULES:
+1. NEVER lie or invent employers, degrees, certifications, years of experience, or skills the candidate does not possess.
+2. Education, LinkedIn, Email, Phone, Country, Employers, and Dates remain untouched and immutable.
+3. Craft a sharp, job-aligned "headline" (tag/title, max 95 chars) bridging the candidate's verified expertise to the target role.
+4. Rewrite "professional_summary" (3 concise, high-impact sentences) positioning the candidate's real experience directly for this vacancy.
+5. Order "prioritized_skills" using ONLY exact skill names from the candidate's verified skills list, putting the most job-relevant ones first.
+6. For "experience_framing", rephrase/prioritize up to 4 concise action-oriented bullets per real employer to highlight transferable impact relevant to the target job without fabricating duties.
+Output ONLY valid JSON: {"headline":"...","professional_summary":"...","prioritized_skills":["..."],"experience_framing":[{"employer":"...","bullets":["..."]}]}`,
+				Messages: []llm.ChatMessage{{
+					Role: "user",
+					Content: fmt.Sprintf("Target Language: %s\nTarget Vacancy Title: %s\nCandidate Current Headline: %s\nVerified Summary: %s\nVerified Skills: %s\nVerified Experience:\n%s\n\n%s",
+						language, vacancyTitle, prof.Headline, prof.ProfessionalSummary, strings.Join(skills, ", "),
+						strings.Join(expContext, "\n"), security.WrapUntrusted("vacancy_description", truncateText(vacancyDesc, 2400))),
+				}},
+			}, &tr)
+			cancelLLM()
+			if llmErr == nil {
+				if h := strings.TrimSpace(tr.Headline); h != "" && len(h) <= 130 && !strings.Contains(strings.ToLower(h), "[") {
+					tailoredHeadline = h
+				}
+				if ps := strings.TrimSpace(tr.ProfessionalSummary); len(ps) >= 50 && !strings.Contains(strings.ToLower(ps), "[") {
+					summary = ps
+				}
+				// Enforce strict verified-skill allowlist (never let LLM invent unverified skills!)
+				if len(tr.PrioritizedSkills) > 0 {
+					verifiedMap := map[string]string{}
+					for _, sk := range skills {
+						verifiedMap[strings.ToLower(strings.TrimSpace(sk))] = sk
+					}
+					var ordered []string
+					seen := map[string]bool{}
+					for _, sk := range tr.PrioritizedSkills {
+						lk := strings.ToLower(strings.TrimSpace(sk))
+						if orig, ok := verifiedMap[lk]; ok && !seen[lk] {
+							ordered = append(ordered, orig)
+							seen[lk] = true
+						}
+					}
+					for _, sk := range skills {
+						lk := strings.ToLower(strings.TrimSpace(sk))
+						if !seen[lk] {
+							ordered = append(ordered, sk)
+							seen[lk] = true
+						}
+					}
+					if len(ordered) > 0 {
+						skills = ordered
+					}
+				}
+				// Apply strictly grounded experience bullet reframing ONLY to matching real employers!
+				if len(tr.ExperienceFraming) > 0 {
+					for _, ef := range tr.ExperienceFraming {
+						empKey := strings.ToLower(strings.TrimSpace(ef.Employer))
+						if empKey == "" || len(ef.Bullets) == 0 {
+							continue
+						}
+						for idx := range exps {
+							if strings.ToLower(strings.TrimSpace(exps[idx].Employer)) == empKey {
+								var cleanBullets []string
+								for _, b := range ef.Bullets {
+									bt := strings.TrimSpace(strings.TrimLeft(b, "•-* "))
+									if len(bt) >= 15 && !strings.Contains(bt, "[") {
+										cleanBullets = append(cleanBullets, bt)
+									}
+								}
+								if len(cleanBullets) >= 2 {
+									exps[idx].Responsibilities = cleanBullets
+								}
+								break
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 
 	docData := CVDocumentData{
 		FullName:            prof.FullName,
-		Headline:            nonEmpty(prof.Headline, roleFocus),
+		Headline:            tailoredHeadline,
 		Email:               prof.Email,
 		Telephone:           prof.Telephone,
 		Location:            strings.Join(compactStrings(prof.City, prof.Country), ", "),
@@ -1369,23 +1463,23 @@ func (s *Service) GenerateCoverLetter(ctx context.Context, cid string, appID *st
 		}
 	}
 
-	// Smart Hybrid Mode: build verified role-matched cover letters deterministically in <5ms (zero LLM wait/tokens on routine letters)
-	// while reserving Ollama strictly for deep problem-solving (ARTEX failure replanning, Adaptive Strategy pivots, Interview Prep & Chat)!
+	// Tailor the cover letter specifically to this employer & job description using connected LLM (strictly grounded in verified facts),
+	// with a rich job-requirement-aware deterministic fallback if the LLM is unavailable or times out.
 	letterBody := ""
-	if false && s.router != nil {
+	if s.router != nil {
 		sys := `You are Jobtex-Finder's Cover Letter Specialist.
-Write an authentic, specific, professional cover letter ready to send to the employer.
+Write an authentic, specific, professional 3-4 paragraph cover letter ready to send directly to the employer.
 Strict rules:
-- Use ONLY verified facts from the candidate's CV and LinkedIn profile.
-- NEVER ask the user for missing information, placeholders, or job descriptions — always output the finished cover letter directly.
-- NEVER claim certifications, employers, or skills the candidate does not possess.
-- Avoid generic filler clichés.
+- Use ONLY verified facts from the candidate's profile (real employers, real achievements, real education, real contact/country).
+- NEVER lie or claim certifications, degrees, employers, or skills the candidate does not possess.
+- Tailor the opening, value proposition, and achievement highlights directly to the employer's exact role and job description requirements.
+- NEVER ask the user for missing information, placeholders (like [Company] or [Date]), or job descriptions — output the finished letter directly.
 - Write in the requested language and style.`
-		prompt := fmt.Sprintf("Language: %s\nStyle: %s\nEmployer: %s\nPosition: %s\nCandidate Name: %s\nCurrent/Recent Role: %s at %s\nVerified Skills: %s\nVerified Achievements: %s\n%s",
-			language, style, employer, jobTitle, prof.FullName, recentRole, recentEmployer,
+		prompt := fmt.Sprintf("Language: %s\nStyle: %s\nEmployer: %s\nPosition: %s\nCandidate Name: %s\nLocation: %s, %s\nCurrent/Recent Role: %s at %s\nVerified Skills (vacancy-prioritized): %s\nVerified Achievements: %s\n%s",
+			language, style, employer, jobTitle, prof.FullName, prof.City, prof.Country, recentRole, recentEmployer,
 			strings.Join(topSkills, ", "), strings.Join(highlights[:minInt(len(highlights), 4)], "; "),
-			security.WrapUntrusted("vacancy_description", jobDesc))
-		llmCtx, cancelLLM := context.WithTimeout(ctx, 55*time.Second)
+			security.WrapUntrusted("vacancy_description", truncateText(jobDesc, 2200)))
+		llmCtx, cancelLLM := context.WithTimeout(ctx, 35*time.Second)
 		resp, err := s.router.Complete(llmCtx, llm.ChatRequest{
 			AgentRole:         "cover_letter",
 			ContainsPrivateCV: true,
@@ -1397,9 +1491,11 @@ Strict rules:
 		if err == nil && strings.TrimSpace(resp.Content) != "" {
 			candBody := strings.TrimSpace(resp.Content)
 			lowCand := strings.ToLower(candBody)
-			if !strings.Contains(lowCand, "please provide") &&
+			if len(candBody) >= 180 &&
+				!strings.Contains(lowCand, "please provide") &&
 				!strings.Contains(lowCand, "missing information") &&
 				!strings.Contains(lowCand, "[company") &&
+				!strings.Contains(lowCand, "[your ") &&
 				!strings.Contains(lowCand, "paste the text") {
 				letterBody = candBody
 			}
@@ -1407,7 +1503,7 @@ Strict rules:
 	}
 
 	if letterBody == "" {
-		letterBody = buildDeterministicCoverLetter(prof, employer, jobTitle, topSkills, highlights, language, style)
+		letterBody = buildDeterministicCoverLetter(prof, employer, jobTitle, jobDesc, topSkills, highlights, language, style)
 	}
 
 	fileID := uuid.NewString()[:8]
@@ -1454,51 +1550,207 @@ Strict rules:
 	}, nil
 }
 
-func buildDeterministicCoverLetter(prof *FullProfile, employer, jobTitle string, topSkills, highlights []string, language, style string) string {
+// TailorCVContentForVacancy deterministically tailors the CV's headline/tag, professional summary, and experience bullet ordering
+// to match the target vacancy while keeping Education, LinkedIn, Email, Phone, Country, Employers, and Dates 100% immutable and factual.
+func TailorCVContentForVacancy(prof *FullProfile, vacancyTitle, vacancyDesc string, prioritizedSkills []string, exps []ExtractedExperience, language string) (string, string, []ExtractedExperience) {
+	cleanTitle := strings.TrimSpace(regexp.MustCompile(`\s*\((?:m/f/d|f/m/d|m/w/d|d/f/m|all genders|remote|hybrid)[^)]*\)`).ReplaceAllString(vacancyTitle, ""))
+	if len(cleanTitle) > 62 {
+		cleanTitle = strings.TrimSpace(cleanTitle[:62])
+	}
+	topMatched := prioritizedSkills
+	if len(topMatched) > 5 {
+		topMatched = topMatched[:5]
+	}
+
+	// 1. Tailored Headline / Tag bridging verified background to target vacancy
+	baseRole := nonEmpty(prof.CurrentRole, prof.Headline)
+	tailoredHeadline := baseRole
+	if cleanTitle != "" {
+		if len(topMatched) >= 2 {
+			tailoredHeadline = fmt.Sprintf("%s | %s & %s", cleanTitle, topMatched[0], topMatched[1])
+		} else if baseRole != "" && !strings.EqualFold(baseRole, cleanTitle) {
+			tailoredHeadline = fmt.Sprintf("%s | %s", cleanTitle, baseRole)
+		} else {
+			tailoredHeadline = cleanTitle
+		}
+	}
+
+	// 2. Re-order verified experience bullets so the most vacancy-relevant responsibilities & achievements lead each real role!
+	vacTokens := extractSalientTerms(vacancyTitle + " " + vacancyDesc)
+	tailoredExps := make([]ExtractedExperience, len(exps))
+	var topRelevantBullet string
+	topBulletScore := -1
+	for i, ex := range exps {
+		copyEx := ex
+		copyEx.Responsibilities = rankBulletsByVacancy(ex.Responsibilities, vacTokens)
+		copyEx.Achievements = rankBulletsByVacancy(ex.Achievements, vacTokens)
+		tailoredExps[i] = copyEx
+		for _, b := range append(append([]string{}, copyEx.Achievements...), copyEx.Responsibilities...) {
+			sc := scoreTextAgainstTerms(b, vacTokens)
+			if sc > topBulletScore && len(strings.TrimSpace(b)) > 20 {
+				topBulletScore = sc
+				topRelevantBullet = strings.TrimSpace(b)
+			}
+		}
+	}
+
+	// 3. Tailored Introduction / Professional Summary grounded strictly in verified profile facts
+	skillsList := strings.Join(topMatched, ", ")
+	if skillsList == "" {
+		skillsList = "technical operations, systems reliability, and collaborative execution"
+	}
+	yoeClause := ""
+	if prof.YearsOfExperience >= 1 {
+		yoeClause = fmt.Sprintf("with %.0f+ years of verified hands-on experience ", prof.YearsOfExperience)
+	}
+	recentEmp := ""
+	if len(tailoredExps) > 0 && strings.TrimSpace(tailoredExps[0].Employer) != "" {
+		recentEmp = fmt.Sprintf(" (most recently at %s)", tailoredExps[0].Employer)
+	}
+	highlightSentence := ""
+	if topRelevantBullet != "" {
+		highlightSentence = fmt.Sprintf(" Proven track record includes: %s.", strings.TrimRight(topRelevantBullet, "."))
+	}
+
+	var summary string
+	if strings.EqualFold(language, "de") {
+		summary = fmt.Sprintf("Engagierter %s %sfür die Rolle als %s%s. Fundierte, verifizierte Praxis in %s sowie strukturierte Umsetzung komplexer Anforderungen.%s",
+			nonEmpty(baseRole, "Fachspezialist"), yoeClause, nonEmpty(cleanTitle, "Spezialist"), recentEmp, skillsList, highlightSentence)
+	} else {
+		summary = fmt.Sprintf("Results-driven %s %sdirectly aligned with the %s role%s. Brings verified hands-on strengths across %s to deliver measurable operational and technical outcomes.%s",
+			nonEmpty(baseRole, "professional"), yoeClause, nonEmpty(cleanTitle, "target"), recentEmp, skillsList, highlightSentence)
+	}
+	return tailoredHeadline, strings.TrimSpace(summary), tailoredExps
+}
+
+func extractSalientTerms(text string) map[string]bool {
+	stop := map[string]bool{
+		"with": true, "that": true, "this": true, "from": true, "your": true, "have": true, "will": true,
+		"team": true, "work": true, "role": true, "about": true, "their": true, "more": true, "into": true,
+		"over": true, "also": true, "been": true, "such": true, "they": true, "what": true, "when": true,
+		"join": true, "experience": true, "skills": true, "years": true, "working": true, "looking": true,
+	}
+	re := regexp.MustCompile(`[a-zA-Z0-9+#.-]{3,}`)
+	terms := map[string]bool{}
+	for _, w := range re.FindAllString(strings.ToLower(text), -1) {
+		if !stop[w] {
+			terms[w] = true
+		}
+	}
+	return terms
+}
+
+func scoreTextAgainstTerms(s string, terms map[string]bool) int {
+	if len(terms) == 0 {
+		return 0
+	}
+	low := strings.ToLower(s)
+	score := 0
+	for t := range terms {
+		if strings.Contains(low, t) {
+			score++
+		}
+	}
+	return score
+}
+
+func rankBulletsByVacancy(bullets []string, terms map[string]bool) []string {
+	if len(bullets) <= 1 || len(terms) == 0 {
+		return bullets
+	}
+	type scored struct {
+		text  string
+		score int
+		idx   int
+	}
+	items := make([]scored, len(bullets))
+	for i, b := range bullets {
+		items[i] = scored{text: b, score: scoreTextAgainstTerms(b, terms), idx: i}
+	}
+	// Stable descending sort by vacancy keyword relevance
+	for i := 1; i < len(items); i++ {
+		cur := items[i]
+		j := i - 1
+		for j >= 0 && items[j].score < cur.score {
+			items[j+1] = items[j]
+			j--
+		}
+		items[j+1] = cur
+	}
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.text
+	}
+	return out
+}
+
+func truncateText(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
+
+func buildDeterministicCoverLetter(prof *FullProfile, employer, jobTitle, jobDesc string, topSkills, highlights []string, language, style string) string {
 	skillsStr := strings.Join(topSkills, ", ")
 	if skillsStr == "" {
-		skillsStr = "information security and engineering"
+		skillsStr = "technical systems, operational execution, and problem-solving"
 	}
+	vacTerms := extractSalientTerms(jobTitle + " " + jobDesc)
+	rankedHighlights := rankBulletsByVacancy(highlights, vacTerms)
 	achLine := ""
-	if len(highlights) > 0 {
-		achLine = fmt.Sprintf("In my previous work, I delivered measurable impact including: %s.", highlights[0])
+	if len(rankedHighlights) >= 2 {
+		achLine = fmt.Sprintf("In my verified professional track record, I delivered direct results relevant to this role, including: %s; and %s.",
+			strings.TrimRight(rankedHighlights[0], "."), strings.TrimRight(rankedHighlights[1], "."))
+	} else if len(rankedHighlights) == 1 {
+		achLine = fmt.Sprintf("In my verified work, I delivered measurable impact directly applicable to this position: %s.", strings.TrimRight(rankedHighlights[0], "."))
+	}
+	recentOrg := ""
+	if len(prof.Experience) > 0 && strings.TrimSpace(prof.Experience[0].Employer) != "" {
+		recentOrg = fmt.Sprintf(" at %s", prof.Experience[0].Employer)
 	}
 	if strings.EqualFold(language, "de") {
 		return fmt.Sprintf(`Sehr geehrtes Recruiting-Team von %s,
 
-mit großem Interesse bewerbe ich mich auf die ausgeschriebene Position als %s. Aufgrund meiner bisherigen praktischen Erfahrung als %s sowie meiner fundierten Kenntnisse in %s bin ich überzeugt, Ihr Team nachhaltig unterstützen zu können.
+mit großem Interesse bewerbe ich mich auf die Position als %s. Durch meine bisherige Praxis als %s%s sowie meine verifizierten Stärken in %s bringe ich genau die Kompetenzen mit, die für die Anforderungen dieser Stelle entscheidend sind.
 
 %s
 
-Besonders schätze ich die Möglichkeit, meine verifizierten Fachkompetenzen gezielt in Ihre Sicherheits- und Infrastrukturprojekte einzubringen und gemeinsam hohe Qualitäts- und Sicherheitsstandards umzusetzen.
+Besonders reizt mich die Aufgabe, meine praxiserprobten Fähigkeiten gezielt bei %s einzubringen, Prozesse zuverlässig weiterzuentwickeln und gemeinsam mit Ihrem Team messbare Ergebnisse zu erzielen.
 
-Über die Gelegenheit zu einem persönlichen Gespräch freue ich mich sehr.
+Über die Einladung zu einem persönlichen Gespräch freue ich mich sehr.
 
 Mit freundlichen Grüßen
-%s`, employer, jobTitle, nonEmpty(prof.CurrentRole, "Fachspezialist"), skillsStr, nonEmpty(achLine, "Meine berufliche Laufbahn verbindet tiefes technisches Verständnis mit strukturierter Umsetzung."), nonEmpty(prof.FullName, "Bewerber"))
+%s`, employer, jobTitle, nonEmpty(prof.CurrentRole, "Fachspezialist"), recentOrg, skillsStr,
+			nonEmpty(achLine, "Meine berufliche Laufbahn verbindet strukturierte Umsetzung mit fundiertem technischen und operativen Verständnis."),
+			employer, nonEmpty(prof.FullName, "Bewerber"))
 	}
 
 	detail := ""
-	if style == "detailed" && len(prof.Certifications) > 0 {
+	if len(prof.Certifications) > 0 {
 		var cn []string
-		for _, c := range prof.Certifications {
+		for i, c := range prof.Certifications {
+			if i >= 3 {
+				break
+			}
 			cn = append(cn, c.Name)
 		}
-		detail = fmt.Sprintf("\n\nMy practical background is reinforced by verified certifications including %s, enabling me to contribute immediately to engineering reliability and security posture.", strings.Join(cn, ", "))
+		detail = fmt.Sprintf("\n\nMy hands-on background is further supported by verified credentials including %s, enabling me to ramp up rapidly and contribute from day one.", strings.Join(cn, ", "))
 	}
 
 	return fmt.Sprintf(`Dear %s Hiring Team,
 
-I am writing to apply for the %s position at %s. Building on my verified experience as %s, I bring hands-on capability across %s directly aligned with the responsibilities outlined in your vacancy.
+I am excited to apply for the %s role at %s. Drawing on my verified background as %s%s, I bring focused, practical capability across %s that maps directly to the core priorities of your position.
 
 %s%s
 
-I welcome the opportunity to discuss how my background can contribute to %s's engineering and security objectives. Thank you for your time and consideration.
+I would welcome the opportunity to discuss how my real-world experience and transferable strengths can immediately support %s's goals for this %s role. Thank you for your time and consideration.
 
 Sincerely,
-%s`, employer, jobTitle, employer, nonEmpty(prof.CurrentRole, "an experienced specialist"), skillsStr,
-		nonEmpty(achLine, "Throughout my career, I have focused on building resilient systems, automating workflows, and collaborating across multidisciplinary teams."),
-		detail, employer, nonEmpty(prof.FullName, "Candidate"))
+%s`, employer, jobTitle, employer, nonEmpty(prof.CurrentRole, "an experienced specialist"), recentOrg, skillsStr,
+		nonEmpty(achLine, "Throughout my career, I have focused on dependable execution, cross-team collaboration, and measurable operational improvements."),
+		detail, employer, jobTitle, nonEmpty(prof.FullName, "Candidate"))
 }
 
 func (s *Service) ingestExtractedProfile(ctx context.Context, cid string, parsed *ExtractedProfile, sourceType, sourceRef string, replaceExisting bool) error {

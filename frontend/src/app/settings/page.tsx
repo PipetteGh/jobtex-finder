@@ -56,6 +56,7 @@ export default function SettingsPage() {
   const [gmailPassConfigured, setGmailPassConfigured] = useState(false);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [testingGmail, setTestingGmail] = useState(false);
+  const [scanningFollowups, setScanningFollowups] = useState(false);
   const [gmailTest, setGmailTest] = useState<{ ok: boolean; message: string } | null>(null);
 
   // New user form
@@ -152,6 +153,21 @@ export default function SettingsPage() {
       setGmailTest({ ok: false, message: err.message || "Gmail connection test failed" });
     } finally {
       setTestingGmail(false);
+    }
+  };
+
+  const handleScanFollowUps = async () => {
+    setScanningFollowups(true);
+    setGmailTest(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; processed: number; message: string }>("/api/settings/gmail/process-followups", {
+        method: "POST",
+      });
+      setGmailTest({ ok: true, message: res.message });
+    } catch (err: any) {
+      setGmailTest({ ok: false, message: err.message || "Follow-up scan failed" });
+    } finally {
+      setScanningFollowups(false);
     }
   };
 
@@ -313,6 +329,15 @@ export default function SettingsPage() {
                 onClick={handleTestGmail}
               >
                 {testingGmail ? "Testing IMAP…" : "Test Connection"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={scanningFollowups || !gmailPassConfigured}
+                onClick={handleScanFollowUps}
+              >
+                {scanningFollowups ? "Scanning Emails…" : "Process Follow-Up Links Now"}
               </Button>
               <Button
                 type="button"

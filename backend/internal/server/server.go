@@ -300,6 +300,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/settings/preferences", s.requireAuth(s.handleGetSettingsPreferences))
 	s.mux.HandleFunc("PUT /api/settings/preferences", s.requireAuth(s.handleUpdateSettingsPreferences))
 	s.mux.HandleFunc("POST /api/settings/gmail/test", s.requireAuth(s.handleTestGmailIMAP))
+	s.mux.HandleFunc("POST /api/settings/gmail/process-followups", s.requireAuth(s.handleProcessGmailFollowUps))
 	s.mux.HandleFunc("GET /api/egress/profile", s.requireAuth(s.handleGetEgressProfile))
 	s.mux.HandleFunc("PUT /api/egress/profile", s.requireRole("admin", s.handleSetEgressProfile))
 	s.mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))

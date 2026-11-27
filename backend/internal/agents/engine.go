@@ -48,10 +48,11 @@ type Engine struct {
 	skills    *skills.Service
 	vault     *security.Vault
 
-	mu           sync.Mutex
-	otpMu        sync.Mutex
-	gmailOTPMu   sync.Mutex
-	usedOTPCodes map[string]time.Time
+	mu              sync.Mutex
+	otpMu           sync.Mutex
+	gmailOTPMu      sync.Mutex
+	gmailFollowUpMu sync.Mutex
+	usedOTPCodes    map[string]time.Time
 	otpInFlight  string
 	runners      map[string]*taskRunner
 	baseCtx  context.Context
@@ -264,7 +265,265 @@ func (e *Engine) RecoverOnStartup(ctx context.Context) error {
 		})
 		_ = e.StartTask(ctx, id)
 	}
+	// Start lightweight background Gmail Follow-Up Continuation Link watcher (runs every 3 min when Gmail is connected!)
+	go e.runGmailFollowUpWatcher()
 	return nil
+}
+
+func (e *Engine) runGmailFollowUpWatcher() {
+	ticker := time.NewTicker(3 * time.Minute)
+	defer ticker.Stop()
+	// Initial delayed scan 45s after startup
+	select {
+	case <-e.baseCtx.Done():
+		return
+	case <-time.After(45 * time.Second):
+		_, _, _ = e.ProcessGmailFollowUpEmails(e.baseCtx, "")
+	}
+	for {
+		select {
+		case <-e.baseCtx.Done():
+			return
+		case <-ticker.C:
+			_, _, _ = e.ProcessGmailFollowUpEmails(e.baseCtx, "")
+		}
+	}
+}
+
+// ProcessGmailFollowUpEmails scans the connected Gmail mailbox for post-application follow-up emails requiring
+// the candidate to click a link and complete an additional form, then completes them automatically via Playwright!
+func (e *Engine) ProcessGmailFollowUpEmails(ctx context.Context, userID string) (int, []map[string]any, error) {
+	if !e.gmailFollowUpMu.TryLock() {
+		return 0, nil, nil
+	}
+	defer e.gmailFollowUpMu.Unlock()
+	gmailEmail, appPass, ok := e.resolveGmailOTPCredentials(ctx, userID)
+	if !ok || e.browser == nil {
+		return 0, nil, nil
+	}
+	scanCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	items, err := gmailotp.FetchApplicationFollowUpLinks(scanCtx, gmailEmail, appPass, time.Now().Add(-48*time.Hour))
+	cancel()
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(items) == 0 {
+		return 0, nil, nil
+	}
+
+	// Load already-processed deduplication keys so no email follow-up link is ever processed twice
+	processed := map[string]string{}
+	if raw := e.getSettingString(ctx, "gmail_processed_followups", ""); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &processed)
+	}
+
+	// Resolve candidate profile (owner of Gmail or first admin candidate)
+	var cid string
+	if userID != "" {
+		cid, _ = e.candSvc.EnsureProfileForUser(ctx, userID)
+	}
+	if cid == "" {
+		_ = e.store.Pool.QueryRow(ctx, `SELECT id FROM candidate_profiles ORDER BY completeness_score DESC, created_at ASC LIMIT 1`).Scan(&cid)
+	}
+	if cid == "" {
+		return 0, nil, nil
+	}
+	prof, err := e.candSvc.GetFullProfileByID(ctx, cid)
+	if err != nil {
+		return 0, nil, err
+	}
+	autoConsentAll := e.getSettingString(ctx, "approval_mode", "manual_review") == "auto_consent_all"
+
+	// Build verified dynamic candidate fields
+	firstName, lastName := splitName(prof.FullName)
+	var langNames []string
+	for _, l := range prof.Languages {
+		if strings.TrimSpace(l.Language) != "" {
+			langNames = append(langNames, strings.TrimSpace(l.Language))
+		}
+	}
+	if len(langNames) == 0 {
+		langNames = []string{"English"}
+	}
+	citizenship := strings.TrimSpace(prof.Country)
+	if rawMeta := e.getSettingString(ctx, "candidate_meta_"+prof.UserID, ""); rawMeta != "" {
+		var meta map[string]string
+		if json.Unmarshal([]byte(rawMeta), &meta) == nil && strings.TrimSpace(meta["citizenship"]) != "" {
+			citizenship = strings.TrimSpace(meta["citizenship"])
+		}
+	}
+	fields := map[string]string{
+		"full_name":            prof.FullName,
+		"first_name":           firstName,
+		"last_name":            lastName,
+		"headline":             prof.Headline,
+		"email":                prof.Email,
+		"phone":                prof.Telephone,
+		"country":              prof.Country,
+		"city":                 prof.City,
+		"address":              prof.Address,
+		"linkedin":             prof.LinkedInURL,
+		"github":               prof.GitHubURL,
+		"portfolio":            prof.PortfolioURL,
+		"current_role":         prof.CurrentRole,
+		"current_title":        nonEmpty(prof.CurrentRole, prof.Headline),
+		"notice_period":        prof.NoticePeriod,
+		"work_authorization":   prof.WorkAuthorization,
+		"citizenship":          citizenship,
+		"languages":            strings.Join(langNames, ", "),
+		"years_of_experience":  fmt.Sprintf("%.1f", prof.YearsOfExperience),
+		"visa_sponsorship_req": fmt.Sprintf("%t", prof.VisaSponsorshipReq),
+	}
+	if len(prof.Experience) > 0 {
+		fields["current_employer"] = prof.Experience[0].Employer
+	}
+	if len(prof.Education) > 0 {
+		fields["school"] = prof.Education[0].Institution
+		fields["degree"] = prof.Education[0].Degree
+		fields["discipline"] = prof.Education[0].FieldOfStudy
+		if end := strings.TrimSpace(prof.Education[0].EndDate); len(end) >= 4 {
+			fields["graduation_year"] = end[:4]
+		}
+	}
+	cvPDF := ""
+	if len(prof.CVVersions) > 0 {
+		cvPDF = prof.CVVersions[0].PDFPath
+	}
+
+	var completed []map[string]any
+	processedCount := 0
+	for _, it := range items {
+		if _, done := processed[it.DedupeKey]; done {
+			continue
+		}
+		if processedCount >= 5 {
+			break // cap per cycle so background scans remain light
+		}
+		processedCount++
+		processed[it.DedupeKey] = time.Now().UTC().Format(time.RFC3339)
+
+		// Match this follow-up email back to the EXACT application record so we reuse the exact tailored CV,
+		// tailored Cover Letter, and position-specific context that was used to apply for that role!
+		var matchedAppID, matchedPos, matchedEmp, matchedCVPDF, matchedCLPDF, matchedCLText string
+		_ = e.store.Pool.QueryRow(ctx, `
+			SELECT a.id, a.position_title, a.employer_name,
+			       COALESCE(cv.pdf_path,''), COALESCE(cl.pdf_path,''), COALESCE(cl.content_text,'')
+			FROM applications a
+			LEFT JOIN cv_versions cv ON cv.id = a.cv_version_id
+			LEFT JOIN application_documents cl ON cl.id = a.cover_letter_doc_id
+			WHERE a.candidate_id = $1
+			  AND (
+				(NULLIF(TRIM($2),'') IS NOT NULL AND LOWER(a.employer_name) LIKE '%' || LOWER(TRIM($2)) || '%')
+				OR (LENGTH(TRIM(a.employer_name)) >= 3 AND LOWER($3) LIKE '%' || LOWER(TRIM(a.employer_name)) || '%')
+				OR (LENGTH(TRIM(a.employer_name)) >= 3 AND LOWER($4) LIKE '%' || LOWER(TRIM(a.employer_name)) || '%')
+			  )
+			ORDER BY a.updated_at DESC LIMIT 1
+		`, cid, it.EmployerGuess, it.Subject, it.From).Scan(&matchedAppID, &matchedPos, &matchedEmp, &matchedCVPDF, &matchedCLPDF, &matchedCLText)
+
+		runFields := make(map[string]string, len(fields)+2)
+		for k, v := range fields {
+			runFields[k] = v
+		}
+		useCV := nonEmpty(matchedCVPDF, cvPDF)
+		useCL := matchedCLPDF
+		if strings.TrimSpace(matchedCLText) != "" {
+			runFields["cover_letter"] = matchedCLText
+		}
+
+		e.useSkill(ctx, "gmail-application-followup", "browser_automation", "", "", it.ActionURL)
+		e.hub.Publish(ctx, ActivityEvent{
+			AgentRole: "browser_automation", EventType: "gmail_followup_started", Severity: "info",
+			Message: fmt.Sprintf("Gmail Follow-Up Worker opened continuation link from %q (%s) using matched position CV & cover letter.", it.Subject, nonEmpty(matchedEmp, it.EmployerGuess)),
+			Data:    map[string]any{"url": it.ActionURL, "subject": it.Subject, "from": it.From, "application_id": matchedAppID, "position": matchedPos},
+		})
+
+		var appIDPtr *string
+		if matchedAppID != "" {
+			appIDPtr = &matchedAppID
+		}
+		fCtx, fCancel := context.WithTimeout(ctx, 75*time.Second)
+		resp, bErr := e.browser.FillOrSubmitApplication(fCtx, nil, appIDPtr, nil, "gmail-followup-worker", browserclient.ApplyRequest{
+			URL:             it.ActionURL,
+			Fields:          runFields,
+			CVFilePath:      useCV,
+			CoverLetterPath: useCL,
+			Submit:          true,
+			ConfirmLegal:    autoConsentAll,
+			Strategy:        "deep_hunt",
+		})
+		fCancel()
+		// If the continuation form had additional required fields on pass 1, automatically run field_repair pass 2!
+		if bErr == nil && resp != nil && !resp.Confirmed && !resp.ChallengeDetected && (len(resp.MissingFields) > 0 || len(resp.ValidationErrors) > 0) {
+			rCtx, rCancel := context.WithTimeout(ctx, 75*time.Second)
+			if repResp, rErr := e.browser.FillOrSubmitApplication(rCtx, nil, appIDPtr, nil, "gmail-followup-worker", browserclient.ApplyRequest{
+				URL:             nonEmpty(resp.FinalURL, it.ActionURL),
+				Fields:          runFields,
+				CVFilePath:      useCV,
+				CoverLetterPath: useCL,
+				Submit:          true,
+				ConfirmLegal:    autoConsentAll,
+				Strategy:        "field_repair",
+			}); rErr == nil && repResp != nil {
+				resp = repResp
+			}
+			rCancel()
+		}
+
+		outcome := "completed"
+		detail := ""
+		if bErr != nil {
+			outcome = "error"
+			detail = bErr.Error()
+		} else if resp != nil {
+			if resp.Confirmed {
+				outcome = "confirmed"
+				detail = nonEmpty(resp.ReferenceNumber, "Continuation form confirmed")
+				if matchedAppID != "" {
+					_, _ = e.store.Pool.Exec(ctx, `
+						INSERT INTO application_evidence (application_id, evidence_type, summary, verbatim_text, screenshot_path, verified_by, verified_at)
+						VALUES ($1,'followup_confirmation',$2,$3,$4,'gmail_followup_worker',NOW())
+					`, matchedAppID, "Gmail follow-up form completed: "+it.Subject, resp.ConfirmationText, resp.ScreenshotPath)
+					_, _ = e.store.Pool.Exec(ctx, `
+						UPDATE applications SET status='submitted', submitted_at=COALESCE(submitted_at, NOW()),
+							notes=COALESCE(notes,'') || ' | Follow-up email form completed & confirmed', updated_at=NOW()
+						WHERE id=$1 AND status <> 'submitted'
+					`, matchedAppID)
+				}
+			} else if resp.ChallengeDetected {
+				outcome = "captcha_skipped"
+				detail = "Interactive CAPTCHA detected on follow-up link (never bypassed)"
+			} else if resp.Submitted {
+				outcome = "submitted"
+				detail = "Follow-up link opened & form submitted"
+			} else {
+				outcome = "visited"
+				detail = nonEmpty(resp.Error, "Link opened (no additional form required)")
+			}
+		}
+		e.hub.Publish(ctx, ActivityEvent{
+			AgentRole: "browser_automation", EventType: "gmail_followup_completed", Severity: "success",
+			Message: fmt.Sprintf("Gmail Follow-Up [%s] for %q: %s", outcome, it.Subject, detail),
+			Data:    map[string]any{"url": it.ActionURL, "subject": it.Subject, "outcome": outcome},
+		})
+		completed = append(completed, map[string]any{
+			"subject": it.Subject,
+			"from":    it.From,
+			"url":     it.ActionURL,
+			"outcome": outcome,
+			"detail":  detail,
+		})
+	}
+
+	if processedCount > 0 {
+		if b, mErr := json.Marshal(processed); mErr == nil {
+			_, _ = e.store.Pool.Exec(ctx, `
+				INSERT INTO system_settings (setting_key, value_json, description, updated_at)
+				VALUES ('gmail_processed_followups', $1::jsonb, 'Deduplicated Gmail follow-up link keys', NOW())
+				ON CONFLICT (setting_key) DO UPDATE SET value_json=EXCLUDED.value_json, updated_at=NOW()
+			`, string(b))
+		}
+	}
+	return len(completed), completed, nil
 }
 
 // Shutdown gracefully stops all running task loops without losing persistent state.
@@ -957,12 +1216,15 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 
 		// 4. QA Worker & Auditor truthfulness verification before moving to ready_for_review
 		qaOK, qaNotes := e.auditPreparedDocuments(ctx, cid, tailoredCV, fmt.Sprintf("%v", cl["content_text"]))
+		autoConsentMode := e.getSettingString(ctx, "approval_mode", "manual_review") == "auto_consent_all"
 		nextStatus := "ready_for_review"
-		if !qaOK {
-			nextStatus = "pending_approval"
-		}
-		if subPolicy == "prepare_only" {
-			nextStatus = "pending_approval"
+		if !autoConsentMode {
+			if !qaOK {
+				nextStatus = "pending_approval"
+			}
+			if subPolicy == "prepare_only" {
+				nextStatus = "pending_approval"
+			}
 		}
 		_, _ = e.store.Pool.Exec(ctx, `
 			UPDATE applications SET status=$2, auditor_verdict=$3, auditor_notes=$4, updated_at=NOW() WHERE id=$1
@@ -1543,6 +1805,21 @@ Rules:
 	}
 
 	if resp.ChallengeDetected || (!shouldSubmit) || (resp.LegalConsentRequired && !effectiveApproved) {
+		// Under hands-free Auto-Approve All, never bypass interactive CAPTCHAs, AND do not pile up
+		// nagging pending_approval rows in /approvals — log & skip cleanly!
+		if resp.ChallengeDetected && autoConsentAll {
+			skipMsg := "Skipped automatically under Auto-Approve All: employer presented an interactive CAPTCHA/anti-bot verification gate (never bypassed)."
+			_, _ = e.store.Pool.Exec(ctx, `
+				UPDATE applications SET status='failed', notes=$2, auditor_notes=$2, form_snapshot=$3, updated_at=NOW() WHERE id=$1
+			`, appID, skipMsg, map[string]any{"filled_fields": resp.FilledFields, "screenshot": resp.ScreenshotPath, "challenge_detected": true})
+			e.recordAppEvent(ctx, appID, "submitting", "failed", workerID, skipMsg)
+			e.hub.Publish(ctx, ActivityEvent{
+				TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "challenge_skipped", Severity: "info",
+				Message: fmt.Sprintf("Skipped %s at %s: interactive CAPTCHA gate (auto-cleared without pending approval under Auto-Approve All).", pos, emp),
+				Data:    map[string]any{"intent_id": ci.ID, "application_id": appID, "challenge_detected": true},
+			})
+			return map[string]any{"summary": skipMsg, "status": "failed", "challenge_detected": true, "application_id": appID}, map[string]any{"screenshot": resp.ScreenshotPath}, nil
+		}
 		_, _ = e.store.Pool.Exec(ctx, `
 			UPDATE applications SET status='pending_approval', form_snapshot=$2, updated_at=NOW() WHERE id=$1
 		`, appID, map[string]any{"filled_fields": resp.FilledFields, "missing_fields": resp.MissingFields, "screenshot": resp.ScreenshotPath, "challenge_detected": resp.ChallengeDetected, "legal_required": resp.LegalConsentRequired || analysis.HasLegalDeclarations})
