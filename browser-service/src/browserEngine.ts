@@ -825,7 +825,7 @@ export class BrowserEngine {
           return true;
         }
 
-        // React-Select / ARIA Combobox (Greenhouse, Lever, Ashby, SmartRecruiters, Workday!)
+        // React-Select / ARIA Combobox / Ashby Async Location Autocomplete (Greenhouse, Lever, Ashby, SmartRecruiters, Workday!)
         if (info.role === "combobox" || info.autoComplete === "list" || info.autoComplete === "both" || info.cls.includes("select__input") || info.hasPopup === "listbox") {
           try {
             await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => { });
@@ -834,14 +834,23 @@ export class BrowserEngine {
             await loc.fill(value, { timeout: 2000 }).catch(async () => {
               await page.keyboard.type(value, { delay: 20 }).catch(() => { });
             });
-            await page.waitForTimeout(450);
+            const optSel = '[role="option"]:visible, .select__option:visible, [role="listbox"] li:visible, [role="listbox"] button:visible';
+            await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1400 }).catch(() => { });
 
-            const options = activeFrame.locator('[role="option"]:visible, .select__option:visible');
+            const options = activeFrame.locator(optSel);
             let optCount = await options.count().catch(() => 0);
+
+            // If "Istanbul, Turkiye" had no autocomplete hit (e.g. Ashby Google Places expects "Istanbul"), retry with city only!
+            if (optCount === 0 && value.includes(",")) {
+              const shortVal = value.split(",")[0].trim();
+              await loc.fill(shortVal, { timeout: 1500 }).catch(() => { });
+              await activeFrame.locator(optSel).first().waitFor({ state: "visible", timeout: 1400 }).catch(() => { });
+              optCount = await options.count().catch(() => 0);
+            }
 
             if (optCount === 0) {
               await loc.fill("", { timeout: 1500 }).catch(() => { });
-              await page.waitForTimeout(350);
+              await page.waitForTimeout(450);
               optCount = await options.count().catch(() => 0);
             }
 
@@ -1033,7 +1042,7 @@ export class BrowserEngine {
               val = f.current_employer || "IT Security & Infrastructure Consultant";
             } else if (/job title|current title|recent title|current role/i.test(cand.label)) {
               val = f.current_title || "IT & Cybersecurity Engineer";
-            } else if (/where have you learned|how did you hear|heard about|learn about/i.test(cand.label)) {
+            } else if (/where have you learned|where did you (hear|find|learn|see)|how did you hear|heard about|learn about/i.test(cand.label)) {
               val = f.source || "Job Board";
             } else if (/location|city|residence|stadt|ort|şehir|konum/i.test(cand.label)) {
               val = f.city ? `${f.city}, ${f.country || "Turkiye"}` : "Istanbul, Turkiye";

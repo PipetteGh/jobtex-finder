@@ -207,7 +207,7 @@ export function inferFieldKeyFromLabel(label: string): string {
   if (/\bcurrent\s*(title|role|position)\b|\bheadline\b|\bmevcut\s*(pozisyon|unvan|görev)|\bposte\s*actuel|\bpuesto\s*actual/.test(s)) return "headline";
   if (/\bnotice\s*period\b|\bkündigungsfrist\b|\bkuendigungsfrist\b|\bearliest\s*start\b|\beintritt\b|\bihbar\s*süresi\b|\bbaşlangıç\s*tarihi\b|\bpréavis\b|\bpreaviso\b|\bopzegtermijn\b|\buppsägningstid\b/.test(s)) return "notice_period";
   if (/\bcover\s*letter\b|\banschreiben\b|\bmotivation\b|\badditional\s*information\b|\bmessage\s*to\b|\bwhy\s*(do you want|are you interested)\b|\bön\s*yazı\b|\bon\s*yazi\b|\bniyet\s*mektubu\b|\blettre\s*de\s*motivation\b|\bcarta\s*de\s*presentación\b|\bmotivatiebrief\b|\bpersonligt\s*brev\b|\blist\s*motywacyjny\b/.test(s)) return "cover_letter";
-  if (/\bhow\s*did\s*you\s*hear\b|\bwie\s*haben\s*sie\b|\bsource\b|\bwoher\b|\bnereden\s*duydunuz\b|\bbizi\s*nereden\b|\bcomment\s*avez-vous\b|\bcómo\s*supiste\b/.test(s)) return "source";
+  if (/\b(how|where)\s*did\s*you\s*(hear|find|learn|see)\b|\bwie\s*haben\s*sie\b|\bsource\b|\bwoher\b|\bnereden\s*duydunuz\b|\bbizi\s*nereden\b|\bcomment\s*avez-vous\b|\bcómo\s*supiste\b/.test(s)) return "source";
   return "";
 }
 
