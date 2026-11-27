@@ -386,22 +386,23 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 
 	statusFilter := `status IN ('submission_uncertain','failed')`
 	if body.IncludeAllUnsubmitted {
-		statusFilter = `status IN ('submission_uncertain','failed','ready_for_review','pending_approval')`
+		statusFilter = `(status IN ('submission_uncertain','failed','ready_for_review','pending_approval') OR (status='submitting' AND updated_at < NOW() - INTERVAL '5 minutes'))`
 	} else if !incFailed {
 		statusFilter = `status='submission_uncertain'`
 	}
 	rows, err := s.Store.Pool.Query(r.Context(), fmt.Sprintf(`
 		SELECT id FROM applications
 		WHERE %s AND COALESCE(application_url,'') <> ''
+		  AND NOT EXISTS(SELECT 1 FROM approval_requests ar WHERE ar.application_id = applications.id AND ar.request_type = 'email_otp' AND ar.status = 'pending')
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%temporarily restricted%%'
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%requires login%%'
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%captcha%%'
 		  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%%duplicate%%'
 		ORDER BY
 			CASE
+				WHEN application_url ~* '(greenhouse|gh_jid|monzo|samsara|sumup|datadog|cloudflare|stripe|okta|adyen|celonis|snyk|gitlab|elastic)' THEN 2
 				WHEN application_url ~* '(workable|recruitee|lever|teamtailor|personio|softgarden|arbeitnow|jobs\.ch|karriere\.at)' THEN 0
 				WHEN application_url ~* '(ashby)' THEN 1
-				WHEN application_url ~* '(greenhouse|gh_jid|stripe\.com|datadoghq\.com|sumup\.com)' THEN 2
 				ELSE 3
 			END,
 			updated_at ASC

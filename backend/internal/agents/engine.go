@@ -985,14 +985,22 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	isGreenhouseOTPBoard := func(u, employer string) bool {
 		lu := strings.ToLower(u)
 		le := strings.ToLower(employer)
-		return strings.Contains(lu, "greenhouse.io") || strings.Contains(lu, "gh_jid") ||
-			strings.Contains(le, "cloudflare") || strings.Contains(le, "datadog") ||
-			strings.Contains(le, "adyen") || strings.Contains(le, "proton") ||
-			strings.Contains(le, "betsson") || strings.Contains(le, "soft2bet") ||
-			strings.Contains(le, "collibra") || strings.Contains(le, "algolia") ||
-			strings.Contains(le, "mirakl") || strings.Contains(le, "trustpilot") ||
-			strings.Contains(le, "gitlab") || strings.Contains(le, "snyk") ||
-			strings.Contains(le, "elastic") || strings.Contains(le, "celonis")
+		if strings.Contains(lu, "greenhouse.io") || strings.Contains(lu, "gh_jid") {
+			return true
+		}
+		for _, ghEmp := range []string{
+			"cloudflare", "datadog", "adyen", "proton", "betsson", "soft2bet",
+			"collibra", "algolia", "mirakl", "trustpilot", "gitlab", "snyk",
+			"elastic", "celonis", "monzo", "samsara", "sumup", "stripe",
+			"okta", "coinbase", "robinhood", "airbnb", "twilio", "mongodb",
+			"databricks", "anthropic", "rubrik", "verkada", "brex", "chime",
+			"toast", "figma", "dropbox", "gocardless", "tide", "form3",
+		} {
+			if strings.Contains(le, ghEmp) || strings.Contains(lu, "/"+ghEmp+"/") {
+				return true
+			}
+		}
+		return false
 	}
 
 	if shouldSubmit {

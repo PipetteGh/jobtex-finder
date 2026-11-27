@@ -511,11 +511,47 @@ export class BrowserEngine {
         await dismissCookieBanner(page);
         const curHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
 
-        // Fast-path canonical ATS redirects: Lever -> /apply, Ashby -> /application, Workable -> /apply/
-        if (curHost.includes("lever.co") && !page.url().includes("/apply")) {
-          const leverApply = page.url().replace(/\/?$/, "/apply");
+        // Fast-path canonical ATS & aggregator redirects using URL.pathname (NEVER append after ?utm_source=... query params!)
+        const appendPathSafe = (rawUrl: string, suffix: string): string => {
+          const u = new URL(rawUrl);
+          u.pathname = u.pathname.replace(/\/+$/, "") + suffix;
+          return u.toString();
+        };
+        if (/arbeitnow\.(com|co\.uk|fr|ch|de)$/i.test(curHost) && /\/jobs\/companies\//i.test(page.url()) && !/\/apply(\/|\?|$)/i.test(page.url())) {
+          const arbApply = appendPathSafe(page.url(), "/apply");
+          try {
+            await validateBrowserURL(arbApply);
+            visitedUrls.add(arbApply);
+            await page.goto(arbApply, { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => { });
+            await page.waitForLoadState("networkidle", { timeout: 4500 }).catch(() => { });
+            await page.waitForSelector('input:not([type="hidden"]), textarea, select, [class*="ashby-application-form"], form, iframe', { timeout: 6000 }).catch(() => { });
+            this.learnedSkill.recordApplyTrigger(curHost, "arbeitnow:/apply");
+            if (await detectChallenge()) {
+              const shot = await this.saveScreenshot(page, "challenge");
+              this.learnedSkill.recordOutcome(curHost, false, ["CAPTCHA/challenge after /apply"]);
+              return { ok: true, submitted: false, confirmed: false, challenge_detected: true, screenshot_path: shot, final_url: page.url(), strategy_used: strategy, filled_fields: [] as string[], missing_fields: [] as string[], validation_errors: [] as string[], steps_completed: 0 };
+            }
+            foundFrame = await findFormFrame();
+            continue;
+          } catch { }
+        }
+        if (curHost.includes("recruitee.com") && /\/o\/[^/?#]+/i.test(page.url()) && !/\/c\/new/i.test(page.url())) {
+          const recApply = appendPathSafe(page.url(), "/c/new");
+          try {
+            await validateBrowserURL(recApply);
+            visitedUrls.add(recApply);
+            await page.goto(recApply, { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => { });
+            await page.waitForSelector('input:not([type="hidden"]), form', { timeout: 7000 }).catch(() => { });
+            this.learnedSkill.recordApplyTrigger(curHost, "recruitee:/c/new");
+            foundFrame = await findFormFrame();
+            continue;
+          } catch { }
+        }
+        if (curHost.includes("lever.co") && !/\/apply(\/|\?|$)/i.test(page.url())) {
+          const leverApply = appendPathSafe(page.url(), "/apply");
           try {
             await validateBrowserURL(leverApply);
+            visitedUrls.add(leverApply);
             await page.goto(leverApply, { waitUntil: "domcontentloaded", timeout: 25000 });
             await page.waitForSelector('input:not([type="hidden"]), form', { timeout: 7000 }).catch(() => { });
             this.learnedSkill.recordApplyTrigger(curHost, "lever:/apply");
@@ -528,10 +564,11 @@ export class BrowserEngine {
             continue;
           } catch { }
         }
-        if (curHost.includes("ashbyhq.com") && !page.url().includes("/application")) {
-          const ashbyApply = page.url().replace(/\/?$/, "/application");
+        if (curHost.includes("ashbyhq.com") && !/\/application(\/|\?|$)/i.test(page.url())) {
+          const ashbyApply = appendPathSafe(page.url(), "/application");
           try {
             await validateBrowserURL(ashbyApply);
+            visitedUrls.add(ashbyApply);
             await page.goto(ashbyApply, { waitUntil: "domcontentloaded", timeout: 25000 });
             await page.waitForSelector('[class*="ashby-application-form"] input, input[type="email"]', { timeout: 9000 }).catch(() => { });
             this.learnedSkill.recordApplyTrigger(curHost, "ashby:/application");
@@ -539,10 +576,11 @@ export class BrowserEngine {
             continue;
           } catch { }
         }
-        if (curHost.includes("workable.com") && !page.url().includes("/apply")) {
-          const wkApply = page.url().replace(/\/?$/, "/apply/");
+        if (curHost.includes("workable.com") && !/\/apply(\/|\?|$)/i.test(page.url())) {
+          const wkApply = appendPathSafe(page.url(), "/apply/");
           try {
             await validateBrowserURL(wkApply);
+            visitedUrls.add(wkApply);
             await page.goto(wkApply, { waitUntil: "domcontentloaded", timeout: 25000 });
             await page.waitForSelector('input[name="firstname"], input[type="email"], form', { timeout: 8000 }).catch(() => { });
             this.learnedSkill.recordApplyTrigger(curHost, "workable:/apply/");
@@ -715,17 +753,23 @@ export class BrowserEngine {
             error: "Portal requires login/authentication to apply — connect session in /browser",
           };
         }
-        // Check if employer accepts email applications (mailto:), strictly ignoring job-board footer emails!
+        // Check if employer accepts email applications (mailto:), strictly ignoring portal footers AND ADA/accessibility/privacy/legal links!
         const mailtoAddr = await safeEval(page, () => {
-          const isPortalFooter = (addr: string) => /@(jobs\.ch|jobup\.ch|jobscout24\.ch|softgarden\.de|karriere\.at|stepstone\.|indeed\.|jooble\.|arbeitnow\.|jobted\.|profesia\.|jobs\.cz|cvbankas\.|jobfind\.|kariera\.|eures\.|europa\.eu)/i.test(addr) || /^(info|support|privacy|datenschutz|noreply|no-reply|impressum|help|contact|legal|abuse|press|marketing)@/i.test(addr);
-          const a = document.querySelector('a[href^="mailto:"]') as HTMLAnchorElement | null;
-          if (a?.href) {
-            const candidate = a.href.replace(/^mailto:/i, "").split("?")[0].trim();
-            if (candidate && !isPortalFooter(candidate)) return candidate;
+          const isNonApplyEmail = (addr: string) =>
+            /@(jobs\.ch|jobup\.ch|jobscout24\.ch|softgarden\.de|karriere\.at|stepstone\.|indeed\.|jooble\.|arbeitnow\.|jobted\.|profesia\.|jobs\.cz|cvbankas\.|jobfind\.|kariera\.|eures\.|europa\.eu)/i.test(addr) ||
+            /^(info|support|privacy|datenschutz|noreply|no-reply|impressum|help|contact|legal|abuse|press|marketing|accessib|accommodat|disabilit|eeo|diversit|security|dpo|gdpr|compliance|media|investor|billing|sales|hello|feedback|admin)/i.test(addr);
+          const isHiringEmail = (addr: string) =>
+            /^(jobs|careers|career|hr|recruiting|recruitment|bewerbung|karriere|talent|apply|hiring|people|cv|resume|basvuru|ik)@/i.test(addr);
+          for (const a of Array.from(document.querySelectorAll('a[href^="mailto:"]')) as HTMLAnchorElement[]) {
+            const candidate = (a.href || "").replace(/^mailto:/i, "").split("?")[0].trim();
+            if (!candidate || isNonApplyEmail(candidate)) continue;
+            const ctxTxt = ((a.textContent || "") + " " + (a.parentElement?.textContent || "")).toLowerCase();
+            if (/accommodat|disabilit|accessib|ada |reasonable adjustment|privacy|gdpr|fraud|scam/.test(ctxTxt)) continue;
+            if (isHiringEmail(candidate) || /apply|bewerb|send.*(cv|resume)|başvur/.test(ctxTxt)) return candidate;
           }
           const txt = document.body?.innerText || "";
           const m = txt.match(/\b(jobs|careers|career|hr|recruiting|recruitment|bewerbung|karriere|talent|apply)@[a-z0-9.-]+\.[a-z]{2,}\b/i);
-          if (m && !isPortalFooter(m[0])) return m[0];
+          if (m && !isNonApplyEmail(m[0])) return m[0];
           return "";
         }, "");
         const shot = await this.saveScreenshot(page, "no_app_form");
@@ -912,7 +956,7 @@ export class BrowserEngine {
 
         // 3. Self-Learning Universal Label Scanner across activeFrame
         const dynamicCandidates = await safeEval(activeFrame, () => {
-          const out: Array<{ selector: string; label: string; tag: string; type: string; isCombobox: boolean; required: boolean }> = [];
+          const out: Array<{ selector: string; label: string; placeholder: string; tag: string; type: string; isCombobox: boolean; required: boolean }> = [];
           const els = Array.from(document.querySelectorAll("input, textarea, select")) as Array<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>;
           for (const el of els) {
             const tag = el.tagName.toLowerCase();
@@ -941,17 +985,18 @@ export class BrowserEngine {
               const lbl = fieldWrap?.querySelector("label");
               if (lbl) label = (lbl.textContent || "").trim();
             }
+            const placeholder = (el.getAttribute("placeholder") || "").trim();
             if (!label) {
-              label = el.getAttribute("aria-label") || el.getAttribute("placeholder") || el.getAttribute("name") || "";
+              label = el.getAttribute("aria-label") || placeholder || el.getAttribute("name") || "";
             }
-            const wrapText = (el.closest('fieldset, .field, .form-group, [class*="question"], [class*="field"], div')?.textContent || "").slice(0, 220);
+            const wrapText = (el.closest('fieldset, .field, .form-group, [class*="question"], [class*="field"], div')?.textContent || "").slice(0, 260);
             const isVisuallyRequired = el.hasAttribute("required") || el.getAttribute("aria-required") === "true" || /\*|obligatoriskt|required|erforderlich|pflichtfeld/i.test(label + " " + wrapText);
             let selector = "";
             if (el.id) selector = `${tag}#${CSS.escape(el.id)}`;
             else if (el.getAttribute("name")) selector = `${tag}[name="${el.getAttribute("name")!.replace(/"/g, '\\"')}"]`;
-            else if (el.getAttribute("placeholder")) selector = `${tag}[placeholder="${el.getAttribute("placeholder")!.replace(/"/g, '\\"')}"]`;
+            else if (placeholder) selector = `${tag}[placeholder="${placeholder.replace(/"/g, '\\"')}"]`;
             if (selector && label) {
-              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), tag, type, isCombobox: isCombobox || /start typing|search location|select\.\.\./i.test(el.getAttribute("placeholder") || ""), required: isVisuallyRequired });
+              out.push({ selector, label: label.replace(/\s+/g, " ").trim().slice(0, 160), placeholder: placeholder.slice(0, 80), tag, type, isCombobox: isCombobox || /start typing|search location|select\.\.\./i.test(placeholder), required: isVisuallyRequired });
             }
           }
           return out.slice(0, 45);
@@ -960,8 +1005,9 @@ export class BrowserEngine {
         for (const cand of dynamicCandidates) {
           const key = inferFieldKeyFromLabel(cand.label);
           let val = key ? resolveTruthfulScreeningAnswer(key, cand.label, f) : "";
-          // HTML5 <input type="date"> MUST always receive YYYY-MM-DD (never text like "Immediately"!)
-          if (cand.type === "date") {
+          // HTML5 <input type="date"> AND Ashby/React "Pick date..." text inputs MUST receive YYYY-MM-DD (never "Immediately"!)
+          const isDateInput = cand.type === "date" || /pick date|select date|yyyy[-/]mm[-/]dd|dd[-/]mm[-/]yyyy|mm[-/]dd[-/]yyyy/i.test(cand.placeholder);
+          if (isDateInput) {
             const d = new Date(Date.now() + 14 * 86400000);
             val = d.toISOString().slice(0, 10);
           } else if (cand.type === "url" || key === "portfolio" || key === "linkedin" || key === "github") {
@@ -971,9 +1017,9 @@ export class BrowserEngine {
           if (!val && (aggressiveRepair || cand.required)) {
             if (/gender|self-identification|race|ethnicity|veteran|disability/i.test(cand.label)) {
               val = "Decline to self-identify";
-            } else if (/previously worked|former employee|worked at|employed by/i.test(cand.label)) {
+            } else if (/previously worked|former employee|worked at|employed by|ever been employed|restrictive covenant|non-compete|non-solicitation|convictions|cautions|criminal|gaps? of|active patient|pre-booked|planned time off/i.test(cand.label)) {
               val = "No";
-            } else if (/ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|consent|policy|willing to travel|travel for work|relocat/i.test(cand.label)) {
+            } else if (/over the age of 18|18 years|legal age|at least 18|office-based|work from our office|days per week|on-site|in-office|commute|hybrid|ai policy|processing of personal data|personal data|privacy|gdpr|acknowledge|consent|policy|willing to travel|travel for work|relocat/i.test(cand.label)) {
               val = "Yes";
             } else if (/zip|postal|postleitzahl|postcode|posta kodu/i.test(cand.label)) {
               val = /turk|türk/i.test(f.country || "") ? "34083" : "00233";
@@ -991,8 +1037,8 @@ export class BrowserEngine {
               val = f.work_authorization || "Require sponsorship / open to relocation";
             } else if (/\bsalutation\b|\banrede\b|\bprefix\b/i.test(cand.label)) {
               val = "Mr.";
-            } else if (/salary|gehalt|lön|löneanspråk/i.test(cand.label)) {
-              val = "Negotiable";
+            } else if (/salary|compensation|gehalt|lön|löneanspråk|maaş/i.test(cand.label)) {
+              val = cand.type === "number" ? "55000" : "Negotiable";
             } else if (cand.isCombobox) {
               val = "Yes";
             } else if (cand.tag === "select") {
@@ -1011,6 +1057,7 @@ export class BrowserEngine {
             if ((await loc.count().catch(() => 0)) > 0 && (await loc.isVisible().catch(() => false))) {
               const ok = await fillSmartControl(loc, val);
               if (ok) {
+                if (isDateInput) await page.keyboard.press("Enter").catch(() => { });
                 const tagKey = key || "repair_required";
                 filledFields.push(`learned:${tagKey}`);
                 if (key) this.learnedSkill.recordFieldMapping(formHost, cand.selector, cand.label, key);
@@ -1019,10 +1066,14 @@ export class BrowserEngine {
           } catch { }
         }
 
-        // Universal Radio Group, US EEO Truthful Opt-Out & Ashby Yes/No Toggle Button Handler
+        // Universal Radio Group, ARIA RadioGroup, US EEO Truthful Opt-Out & Ashby Yes/No Toggle Button Handler
         await activeFrame.evaluate((candCountry: string) => {
           const isUS = /united states|usa/i.test(candCountry || "");
-          // 1. Native radio button groups (Greenhouse, Ashby EEO, Teamtailor, Workable)
+          const isUK = /united kingdom|\buk\b|britain/i.test(candCountry || "");
+          const isTR = /turk|türk/i.test(candCountry || "");
+          const reNegativeQ = /previously worked|former employee|worked at|employed by|ever been employed|now,\s*or have you ever|referred|convictions|cautions|criminal|felony|gaps? of|restrictive covenant|non-compete|non-solicitation|conflict of interest|active patient|pre-booked|planned time off|annual leave|upcoming vacation|ever been terminated|dismissed/i;
+
+          // 1. Native radio button groups (Greenhouse, Ashby, Teamtailor, Workable)
           const groups = new Map<string, HTMLInputElement[]>();
           document.querySelectorAll<HTMLInputElement>('form input[type="radio"], input[type="radio"]').forEach((r) => {
             if (!r.name) return;
@@ -1032,24 +1083,33 @@ export class BrowserEngine {
           });
           groups.forEach((radios) => {
             if (radios.some((r) => r.checked)) return;
-            const containerTxt = (radios[0].closest('fieldset, .field, .form-group, [class*="field"], [class*="question"], div')?.textContent || "").toLowerCase();
+            const containerTxt = (radios[0].closest('fieldset, .field, .form-group, [class*="fieldEntry" i], [class*="field-entry" i], [class*="field"], [class*="question"], div')?.textContent || "").toLowerCase();
             if (/newsletter|marketing|cookie/.test(containerTxt)) return;
             const getLbl = (r: HTMLInputElement) =>
               ((r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "").trim();
 
             let pick: HTMLInputElement | undefined;
-            // Voluntary US EEO / demographics / veteran / disability -> truthfully select Decline / Prefer not to say
             if (/gender|race|ethnicity|veteran|disability|self-identif|equal employment|eeo|hispanic|latino/i.test(containerTxt)) {
               pick = radios.find((r) => /decline|prefer not|do not wish|don't wish|not a protected veteran|rather not/i.test(getLbl(r)));
             } else if (/text message|sms|promotional/i.test(containerTxt)) {
               pick = radios.find((r) => /\bno\b|do not consent/i.test(getLbl(r)));
+            } else if (reNegativeQ.test(containerTxt)) {
+              pick = radios.find((r) => /^(no|nein|nej|non|hayır|false|0)\b/i.test(getLbl(r)));
+            } else if (/legally authori[sz]ed|work authorization|right to work/i.test(containerTxt)) {
+              const matchesLocal = (isUS && /\b(us|u\.s\.|united states)\b/i.test(containerTxt)) || (isUK && /\b(uk|united kingdom)\b/i.test(containerTxt)) || (isTR && /turk|türk/i.test(containerTxt));
+              if (!matchesLocal) {
+                pick = radios.find((r) => /require sponsorship|need sponsorship|sponsorship/i.test(getLbl(r))) || radios.find((r) => /^(no|nein|nej|non|false|0)\b/i.test(getLbl(r)));
+              } else {
+                pick = radios.find((r) => /^(yes|true|1)\b|unrestricted/i.test(getLbl(r)));
+              }
             } else if (/visa|sponsor/i.test(containerTxt)) {
-              pick = radios.find((r) => /^(yes|ja|oui|true|1)$/i.test(getLbl(r)));
-            } else if (/legally authorized|work authorization|previously worked|former employee|citizen|based in.*(us|united states|eu|europe)/i.test(containerTxt)) {
-              pick = radios.find((r) => (isUS && /us|united states/i.test(containerTxt) ? /^(yes|true|1)$/i : /^(no|nein|nej|non|false|0)$/i).test(getLbl(r)));
+              pick = radios.find((r) => /^(yes|ja|oui|true|1)\b|require sponsorship/i.test(getLbl(r)));
+            } else if (/based in.*(us|united states|eu|europe|uk|united kingdom)/i.test(containerTxt)) {
+              const matchesLocal = (isUS && /us|united states/i.test(containerTxt)) || (isUK && /uk|united kingdom/i.test(containerTxt));
+              pick = radios.find((r) => (matchesLocal ? /^(yes|true|1)\b/i : /^(no|nein|nej|non|false|0)\b/i).test(getLbl(r)));
             }
             if (!pick) {
-              pick = radios.find((r) => /^(yes|ja|oui|mr\.?|herr|true|1)$/i.test(getLbl(r))) || radios[0];
+              pick = radios.find((r) => /^(yes|ja|oui|evet|mr\.?|herr|true|1)\b/i.test(getLbl(r))) || radios[0];
             }
             if (pick) {
               try {
@@ -1060,59 +1120,98 @@ export class BrowserEngine {
             }
           });
 
-          // 2. Ashby / React Yes/No <button type="button"> toggle pairs (e.g. "Are you legally authorized...* [Yes] [No]")
-          const containers = Array.from(document.querySelectorAll('[class*="yesno" i], [class*="fieldEntry" i], [class*="field-entry" i], fieldset, [class*="question" i]'));
+          // 2. Ashby / React Yes/No <button type="button"> & ARIA [role="radiogroup"] toggle pairs
+          const containers = Array.from(document.querySelectorAll('[class*="yesno" i], [class*="fieldEntry" i], [class*="field-entry" i], [role="radiogroup"], fieldset, [class*="question" i]'));
           for (const wrap of containers) {
-            const btns = Array.from(wrap.querySelectorAll<HTMLButtonElement>('button[type="button"], button:not([type="submit"])')).filter((b) => {
+            const btns = Array.from(wrap.querySelectorAll<HTMLElement>('button[type="button"], button:not([type="submit"]), [role="radio"]')).filter((b) => {
               const t = (b.textContent || "").trim().toLowerCase();
-              return t === "yes" || t === "no";
+              return t === "yes" || t === "no" || t === "evet" || t === "hayır" || t === "ja" || t === "nein";
             });
             if (btns.length !== 2) continue;
-            // Skip if one button is already selected
             const alreadySelected = btns.some((b) => b.getAttribute("aria-pressed") === "true" || b.getAttribute("aria-checked") === "true" || /active|selected|checked|primary/i.test(b.className || ""));
             if (alreadySelected) continue;
-            const qText = (wrap.querySelector("label")?.textContent || wrap.textContent || "").toLowerCase();
+            const qText = (wrap.querySelector("label")?.textContent || wrap.parentElement?.querySelector("label")?.textContent || wrap.textContent || "").toLowerCase();
             let wantYes = true;
-            if (/previously worked|former employee|worked at|employed by|referred/i.test(qText)) {
+            if (reNegativeQ.test(qText)) {
               wantYes = false;
             } else if (/visa|sponsor/i.test(qText)) {
               wantYes = true;
-            } else if (/legally authorized|authorized to work|work authorization|based in.*(us|united states|eu|europe|uk|canada)/i.test(qText)) {
-              wantYes = isUS;
-            } else if (/willing to relocate|open to relocat|travel|acknowledge|consent|policy|agree|comfortable/i.test(qText)) {
+            } else if (/legally authori[sz]ed|authorized to work|work authorization|based in.*(us|united states|eu|europe|uk|united kingdom|canada)/i.test(qText)) {
+              wantYes = (isUS && /us|united states/i.test(qText)) || (isUK && /uk|united kingdom/i.test(qText)) || (isTR && /turk|türk/i.test(qText));
+            } else if (/over the age of 18|18 years|office|days per week|on-site|hybrid|willing to relocate|open to relocat|travel|acknowledge|consent|policy|agree|comfortable/i.test(qText)) {
               wantYes = true;
             }
-            const targetBtn = btns.find((b) => ((b.textContent || "").trim().toLowerCase() === (wantYes ? "yes" : "no")));
+            const targetBtn = btns.find((b) => {
+              const t = (b.textContent || "").trim().toLowerCase();
+              return wantYes ? (t === "yes" || t === "evet" || t === "ja") : (t === "no" || t === "hayır" || t === "nein");
+            });
             if (targetBtn) {
               try { targetBtn.click(); } catch { }
             }
           }
-        }, f.country || "Ghana").catch(() => undefined);
+        }, f.country || "Turkiye").catch(() => undefined);
 
-        // 4. Universal File Upload Handler (works inside iframes, skips Ashby "Autofill from resume" top box, fills required Resume* input!)
+        // 4. Universal File Upload Handler (handles Ashby _systemfield_resume, iframes, async S3 upload wait, skips Autofill box safely!)
         const fileInputs = activeFrame.locator('input[type="file"]');
         const fileCount = await fileInputs.count().catch(() => 0);
         if (fileCount > 0) {
           let cvDone = filledFields.includes("cv_upload");
           let clDone = filledFields.includes("cover_letter_upload");
+          // First pass: check explicit dedicated resume input (e.g. Ashby #_systemfield_resume)
+          if (!cvDone && req.cv_file_path && fs.existsSync(req.cv_file_path)) {
+            const explicitCv = activeFrame.locator('input[type="file"]#_systemfield_resume, input[type="file"][name="_systemfield_resume"], input[type="file"][name*="resume" i]:not([id*="autofill" i]), input[type="file"][name*="cv" i]:not([id*="autofill" i])').first();
+            if ((await explicitCv.count().catch(() => 0)) > 0) {
+              const ok = await explicitCv.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
+              if (ok) {
+                await explicitCv.dispatchEvent("change").catch(() => { });
+                filledFields.push("cv_upload");
+                cvDone = true;
+                await page.waitForTimeout(1200);
+              }
+            }
+          }
+          const skippedAutofillIndices: number[] = [];
           for (let i = 0; i < fileCount; i++) {
             const inp = fileInputs.nth(i);
             const meta = await inp.evaluate((el) => {
               const id = el.id || "";
               const lbl = id ? document.querySelector(`label[for="${CSS.escape(id)}"]`)?.textContent || "" : "";
-              const containerTxt = (el.closest("div, section, li, label")?.textContent || "").slice(0, 140);
+              // Inspect ONLY immediate field wrapper (never a huge ancestor section that accidentally includes Autofill header!)
+              const immediateWrap = el.closest('[class*="fieldEntry" i], [class*="field-entry" i], [class*="autofill" i], .field, label') || el.parentElement;
+              const containerTxt = (immediateWrap?.textContent || "").slice(0, 140);
               return `${el.getAttribute("name") || ""} ${id} ${lbl} ${containerTxt}`.toLowerCase();
             }).catch(() => "");
-            // Skip optional "Autofill from resume" dropzone when a dedicated Resume* field exists later in the form!
-            if (fileCount > 1 && /autofill/i.test(meta)) continue;
-            if (!clDone && req.cover_letter_path && fs.existsSync(req.cover_letter_path) && /cover|anschreiben|letter|motivation|personligt/.test(meta)) {
-              await inp.setInputFiles(req.cover_letter_path).catch(() => { });
-              filledFields.push("cover_letter_upload");
-              clDone = true;
+            if (fileCount > 1 && /autofill/i.test(meta)) {
+              skippedAutofillIndices.push(i);
+              continue;
+            }
+            if (!clDone && req.cover_letter_path && fs.existsSync(req.cover_letter_path) && /cover|anschreiben|letter|motivation|personligt|ön yazı/.test(meta)) {
+              const ok = await inp.setInputFiles(req.cover_letter_path).then(() => true).catch(() => false);
+              if (ok) {
+                await inp.dispatchEvent("change").catch(() => { });
+                filledFields.push("cover_letter_upload");
+                clDone = true;
+                await page.waitForTimeout(700);
+              }
             } else if (!cvDone && req.cv_file_path && fs.existsSync(req.cv_file_path)) {
-              await inp.setInputFiles(req.cv_file_path).catch(() => { });
+              const ok = await inp.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
+              if (ok) {
+                await inp.dispatchEvent("change").catch(() => { });
+                filledFields.push("cv_upload");
+                cvDone = true;
+                await page.waitForTimeout(1200);
+              }
+            }
+          }
+          // Safety fallback: if skipping autofill skipped every file input, upload CV to the last file input!
+          if (!cvDone && req.cv_file_path && fs.existsSync(req.cv_file_path) && skippedAutofillIndices.length > 0) {
+            const lastInp = fileInputs.nth(fileCount - 1);
+            const ok = await lastInp.setInputFiles(req.cv_file_path).then(() => true).catch(() => false);
+            if (ok) {
+              await lastInp.dispatchEvent("change").catch(() => { });
               filledFields.push("cv_upload");
               cvDone = true;
+              await page.waitForTimeout(1200);
             }
           }
           if (!clDone && !filledFields.includes("cover_letter_text") && f.cover_letter && f.cover_letter.trim()) {
