@@ -68,3 +68,10 @@ This single unified self-learning skill governs autonomous discovery, truthful t
 - Observed yield: 89 vacancies discovered, 4 verified submissions, 0 staged for human approval/CAPTCHA, 3 uncertain.
 - Custom career boards inspected: https://www.skywalker.gr/en/jobs, https://www.jobily.gr/jobs, https://grabjobs.co/greece/jobs-in-greece (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
 - Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-11-28 16:05 UTC · Self-Learned Playbook: cybersecurity engineer-greece · Task 8a359a90)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 40 applications for Cybersecurity Engineer, Cloud Security Engineer, DevSecOps Engineer, Security Architect in Greece.
+- Target roles: Cybersecurity Engineer, Cloud Security Engineer, DevSecOps Engineer, Security Architect | Markets: Greece
+- Observed yield: 89 vacancies discovered, 4 verified submissions, 0 staged for human approval/CAPTCHA, 4 uncertain.
+- Custom career boards inspected: https://www.skywalker.gr/en/jobs, https://www.jobily.gr/jobs, https://grabjobs.co/greece/jobs-in-greece (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
