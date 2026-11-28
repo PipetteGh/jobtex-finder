@@ -13,43 +13,43 @@ metadata:
 Updated automatically from live Playwright form executions (40 domains learned).
 
 ## jobs.ashbyhq.com
-- Attempts: 1429 | Confirmed submissions: 197 | Updated: 2026-11-27T16:49:25.996Z
+- Attempts: 1507 | Confirmed submissions: 210 | Updated: 2026-11-28T13:57:04.556Z
 - Apply entry triggers: Powered by Ashby, Application
 - Learned DOM click sequence: `button:has-text("Submit Application")`
 - Learned submit selector: `button:has-text("Submit Application")`
 - Learned field mappings: `full_name` <= `input#_systemfield_name` ("Name"); `email` <= `input#_systemfield_email` ("Email"); `cover_letter` <= `textarea#additionalInformation` ("Additional information"); `email` <= `input#\39 2b8fe1a-ec21-477d-927c-869d7f7fd26d` ("Confirm Email Address"); `willing_to_relocate` <= `textarea#\37 4bd74b8-5fd5-478c-918c-8a3f3380d1cd` ("What location to relocate to (If International)"); `visa_sponsorship` <= `textarea#f7a6c2d3-6b61-434d-8eaa-552446fd0bdb` ("If you will require VISA sponsorship the UK, please provide "); `linkedin` <= `input#\39 979ab88-9258-4583-bd22-bcd4b8cd6e6a` ("LinkedIn Profile"); `willing_to_relocate` <= `textarea#\35 8cfd5eb-8984-47bb-933f-7a0a05236393` ("Are you either living in/ close to Berlin or are you willing"); `linkedin` <= `input#ab4fc714-5c54-42c3-afef-f8899dad9f99` ("LinkedIn Profile"); `cover_letter` <= `textarea#b82d23de-2f68-4bc3-a7ea-e507547382eb` ("Is there any additional information you'd like to add?")
-- Auto-learned failure fixes: "where did you hear about this vacancy?" => `source_channel` (64x); "namemissing entry for required field: phone numbermissing e" => `phone` (4x); "phone number" => `phone` (1x); "what is your current salary?" => `salary_numeric` (1x); "what are your salary expectations?" => `salary_numeric` (1x); "what are your salary expectations? (either specific or a ran" => `salary_numeric` (1x); "what are you salary expectations?" => `salary_numeric` (1x)
+- Auto-learned failure fixes: "where did you hear about this vacancy?" => `source_channel` (108x); "namemissing entry for required field: phone numbermissing e" => `phone` (4x); "phone number" => `phone` (1x); "what is your current salary?" => `salary_numeric` (1x); "what are your salary expectations?" => `salary_numeric` (1x); "what are your salary expectations? (either specific or a ran" => `salary_numeric` (1x); "what are you salary expectations?" => `salary_numeric` (1x)
 - Known blockers/gates: Missing required field: Resume; CAPTCHA/anti-bot challenge detected; Your form needs correctionsMissing entry for required field: Where are you currently based?; Missing required field: Tell us a little about why you are interested in this role!; Missing required field: What is the earliest date you can join us?
 
 ## job-boards.greenhouse.io
-- Attempts: 995 | Confirmed submissions: 97 | Updated: 2026-11-27T16:49:28.345Z
+- Attempts: 1026 | Confirmed submissions: 110 | Updated: 2026-11-28T12:51:12.293Z
 - Apply entry triggers: external-ats
 - Learned field mappings: `city` <= `input#candidate-location` ("Location (City)*"); `country` <= `input#country` ("Country*"); `first_name` <= `input#preferred_name` ("Preferred First Name"); `first_name` <= `input#first_name` ("First Name*"); `country` <= `input#question_9273449005` ("Country*"); `visa_sponsorship` <= `input#question_32540646003` ("Are you legally authorized to work in the United Kingdom for"); `visa_sponsorship` <= `input#question_32540647003` ("Will you now or in the future require sponsorship for employ"); `last_name` <= `input#last_name` ("Last Name*"); `full_name` <= `input#question_63427620` ("Legal Name (if different than above)"); `linkedin` <= `input#question_63427621` ("Would you like to include your LinkedIn profile, personal we")
 - Auto-learned failure fixes: "how would you describe your gender?" => `eeo_decline` (63x); "how did you hear about us?" => `source_channel` (62x); "race" => `eeo_decline` (44x); "school" => `education_school` (34x); "degree" => `education_degree` (32x); "how did you hear about fanatics?" => `source_channel` (27x); "what is your right to work status in the job location?" => `location_city` (22x); "do you need visa sponsorship to work in this location?" => `location_city` (21x)
 - Known blockers/gates: Missing required field: Location (City)*; Missing required field: Are you comfortable to undertake a minimum of 30-40 outbound; Missing required field: This position is based in Sweden. Are you located in this lo; Missing required field: First Name*; Missing required field: Last Name*
 
 ## jobs.lever.co
-- Attempts: 193 | Confirmed submissions: 0 | Updated: 2026-11-27T14:57:51.930Z
-- Apply entry triggers: ATTACH RESUME/CV
+- Attempts: 195 | Confirmed submissions: 0 | Updated: 2026-11-28T13:02:37.703Z
+- Apply entry triggers: ATTACH RESUME/CV, lever:/apply, Jobs powered by
 - Learned field mappings: `portfolio` <= `input[name="urls[Portfolio]"]` ("Portfolio URL"); `github` <= `input[name="urls[GitHub]"]` ("GitHub URL"); `linkedin` <= `input[name="urls[LinkedIn]"]` ("LinkedIn URL"); `current_employer` <= `input[name="org"]` ("Current company"); `phone` <= `input[name="phone"]` ("Phone ✱"); `email` <= `input[name="email"]` ("Email✱"); `full_name` <= `input[name="name"]` ("Full name✱"); `full_name` <= `input[name="eeo[disabilitySignature]"]` ("Name")
 - Auto-learned failure fixes: "location" => `location_city` (2x); "opportunitylocationid" => `location_city` (1x)
 - Known blockers/gates: CAPTCHA/anti-bot challenge detected; Post-submit interactive CAPTCHA/anti-bot challenge detected; File exceeds the maximum upload size of 100MB. Please try a smaller size.; Post-repair interactive CAPTCHA/anti-bot challenge detected; Missing required field: email
 
 ## job-boards.eu.greenhouse.io
-- Attempts: 140 | Confirmed submissions: 14 | Updated: 2026-11-27T16:48:08.119Z
+- Attempts: 146 | Confirmed submissions: 15 | Updated: 2026-11-27T18:43:01.182Z
 - Apply entry triggers: Greenhouse, Create alert
 - Learned field mappings: `language_question` <= `input#question_9664390101` ("What level of German can you communicate at (written and spo"); `source` <= `input#question_7338108101` ("How did you find out about this job opportunity?*"); `country` <= `input#question_9664391101` ("Do you reside in the country where this role is listed? *"); `country` <= `input#question_9664392101` ("Are you authorized to work in the country you're applying fo"); `country` <= `input#question_9534141101` ("Country / Place of Residence*"); `country` <= `input#question_9534159101` ("Country / Place of Residence*"); `source` <= `input#question_7338165101` ("How did you find out about this job opportunity?*"); `city` <= `input#candidate-location` ("Location (City)*"); `visa_sponsorship` <= `input#question_9664394101` ("What is your current type of work permit?"); `language_question` <= `input#question_8437458101` ("What is your English language skill level?*")
 - Auto-learned failure fixes: "country / place of residence" => `location_city` (26x); "do you require relocation support to join us in norway?" => `location_city` (12x); "how did you hear about cato networks? (multiple choice)" => `source_channel` (8x); "school" => `education_school` (8x); "degree" => `education_degree` (8x); "discipline" => `education_discipline` (8x); "how did you hear about this opening?" => `source_channel` (8x); "contact preferences: phone" => `phone` (8x)
 - Known blockers/gates: Missing required field: This role involves regular global travel and spending extend; Missing required field: What are your base salary expectations for this role?*; CAPTCHA/anti-bot challenge detected; Missing required field: GitHub profile*; Missing required field: GDPR information*
 
 ## apply.workable.com
-- Attempts: 60 | Confirmed submissions: 7 | Updated: 2026-11-27T16:49:30.989Z
+- Attempts: 99 | Confirmed submissions: 7 | Updated: 2026-11-27T19:30:08.104Z
 - Apply entry triggers: Application, Bewerbung, workable:/apply/, HelpSVGs not supported by this browser.
 - Learned field mappings: `country` <= `input#country` ("country"); `city` <= `input#city` ("city"); `headline` <= `input#headline` ("Headline (Optional)"); `notice_period` <= `input#CA_43664` ("*What is your current notice period or availability to start"); `notice_period` <= `input#QA_12765539` ("*What is your notice period?"); `notice_period` <= `textarea#CA_12152` ("*Notice Period"); `current_title` <= `input#headline` ("Headline (Optional)"); `notice_period` <= `input#QA_12882486` ("*What is your notice period?"); `years_experience_question` <= `input#QA_12817846` ("*How many years of experience do you have in information sec"); `years_experience_question` <= `textarea#QA_12798467` ("*How many years or relevant experience do you have?")
 - Known blockers/gates: Missing required field: SVGs not supported by this browser.; Missing required field: CA_19722; Missing required field: CA_33475
 
 ## www.arbeitnow.com
-- Attempts: 51 | Confirmed submissions: 48 | Updated: 2026-11-27T16:47:51.172Z
+- Attempts: 51 | Confirmed submissions: 48 | Updated: 2026-11-27T18:41:50.002Z
 - Apply entry triggers: Apply Now, arbeitnow:/apply
 - Learned field mappings: `email` <= `input[name="emailAddress"]` ("Enter your email"); `last_name` <= `input#last_name` ("Last name")
 
@@ -65,6 +65,12 @@ Updated automatically from live Playwright form executions (40 domains learned).
 - Learned field mappings: `notice_period` <= `input#input-candidate\.openQuestionAnswers\.7798702\.content-radix-\:R22qnl9r6l\:` ("Earliest possible start date *"); `notice_period` <= `input#input-candidate\.openQuestionAnswers\.7795648\.content-radix-\:R22qnl9r6l\:` ("Earliest possible start date *"); `notice_period` <= `input#input-candidate\.openQuestionAnswers\.7406489\.content-radix-\:R22qnl9r6l\:` ("Earliest possible start date *"); `notice_period` <= `input#input-candidate\.openQuestionAnswers\.6972955\.content-radix-\:R22qnl9r6l\:` ("Earliest possible start date *"); `notice_period` <= `input#input-candidate\.openQuestionAnswers\.7629254\.content-radix-\:R22qnl9r6l\:` ("Earliest possible start date *"); `notice_period` <= `input#input-candidate\.openQuestionAnswers\.7804435\.content-radix-\:R22qnl9r6l\:` ("Earliest possible start date *")
 - Auto-learned failure fixes: "desired annual salary incl. all allowances" => `salary_numeric` (10x); "earliest possible start date" => `date_or_immediate` (8x); "please name all citizenships you have" => `citizenship` (8x); "phone number" => `phone` (1x)
 - Known blockers/gates: Invalid file type; Missing required field: Full name *; Missing required field: Email address *; Missing required field: Photo; Missing required field: CV or resume *
+
+## www.bayt.com
+- Attempts: 33 | Confirmed submissions: 0 | Updated: 2026-11-28T13:40:54.276Z
+- Apply entry triggers: Easy Apply
+- Learned field mappings: `country` <= `input#mobPhoneAreaCode__r` ("Select country"); `phone` <= `input#JsMiniRegistrationForm_mobPhone` ("Mobile number *")
+- Known blockers/gates: Post-submit interactive CAPTCHA/anti-bot challenge detected; CAPTCHA/anti-bot challenge detected
 
 ## www.epicgames.com
 - Attempts: 30 | Confirmed submissions: 0 | Updated: 2026-11-27T15:04:00.624Z
@@ -85,6 +91,12 @@ Updated automatically from live Playwright form executions (40 domains learned).
 - Learned field mappings: `notice_period` <= `input#input-candidate\.openQuestionAnswers\.7735422\.content-radix-\:R26qnl9r6l\:` ("What is your earliest possible start date? *"); `notice_period` <= `input#input-candidate\.openQuestionAnswers\.7735371\.content-radix-\:R26qnl9r6l\:` ("What is your earliest possible start date? *"); `notice_period` <= `input#input-candidate\.openQuestionAnswers\.7797922\.content-radix-\:R26qnl9r6l\:` ("What is your earliest possible start date? *"); `citizenship` <= `input#input-candidate\.openQuestionAnswers\.7735426\.content-radix-\:R2eqnl9r6l\:` ("What is your nationality? *"); `visa_sponsorship` <= `input#input-candidate\.openQuestionAnswers\.7735373\.content-radix-\:R2aqnl9r6l\:` ("What type of work permit do you have to work in Germany? *"); `citizenship` <= `input#input-candidate\.openQuestionAnswers\.7735375\.content-radix-\:R2eqnl9r6l\:` ("What is your nationality? *"); `visa_sponsorship` <= `input#input-candidate\.openQuestionAnswers\.7797924\.content-radix-\:R2aqnl9r6l\:` ("What type of work permit do you have to work in Germany? *"); `citizenship` <= `input#input-candidate\.openQuestionAnswers\.7797926\.content-radix-\:R2eqnl9r6l\:` ("What is your nationality? *"); `visa_sponsorship` <= `input#input-candidate\.openQuestionAnswers\.7735424\.content-radix-\:R2aqnl9r6l\:` ("What type of work permit do you have to work in Germany? *")
 - Auto-learned failure fixes: "what is your salary expectation?" => `salary_numeric` (10x); "what is your earliest possible start date?" => `date_or_immediate` (10x); "what is your nationality?" => `citizenship` (10x); "phone number" => `phone` (1x)
 - Known blockers/gates: CAPTCHA/anti-bot challenge detected; Request Blocked You have been blocked. If you believe this in error, please go to support.indeed.com and reference the f; Missing required field: Full name *; Missing required field: Email address *; Missing required field: What makes you a strong fit for this position? (Max 3 senten
+
+## ecommerce.nijobs.com
+- Attempts: 22 | Confirmed submissions: 0 | Updated: 2026-11-28T12:09:33.702Z
+- Learned field mappings: `first_name` <= `input#firstname-contactFormRecruiters` ("* First name"); `last_name` <= `input#lastname-contactFormRecruiters` ("* Last name"); `email` <= `input#emailaddress-contactFormRecruiters` ("* Email address"); `phone` <= `input#telephone-contactFormRecruiters` ("* Phone number")
+- Auto-learned failure fixes: "* phone number" => `phone` (32x)
+- Known blockers/gates: pa5900001 is loaded.; !Please select a job option; !Please enter your Company name; !Enter first name; !Enter last name
 
 ## deintraumjobwartet.recruitee.com
 - Attempts: 21 | Confirmed submissions: 2 | Updated: 2026-11-27T14:46:15.750Z
@@ -109,7 +121,7 @@ Updated automatically from live Playwright form executions (40 domains learned).
 - Known blockers/gates: Missing required field: Full name *; Missing required field: Email address *; Missing required field: How did you find out about Channable? *; Missing required field: Where do you live? (City) *; Missing required field: Please share your annual gross salary expectations including
 
 ## www.karriere.at
-- Attempts: 14 | Confirmed submissions: 0 | Updated: 2026-11-27T06:42:43.319Z
+- Attempts: 14 | Confirmed submissions: 0 | Updated: 2026-11-28T13:14:03.109Z
 - Apply entry triggers: Jetzt bewerben, smart bewerben, apply-link, financejobs.at
 - Known blockers/gates: CAPTCHA/anti-bot challenge detected
 
@@ -151,6 +163,10 @@ Updated automatically from live Playwright form executions (40 domains learned).
 - Attempts: 10 | Confirmed submissions: 1 | Updated: 2026-11-27T13:10:47.955Z
 - Apply entry triggers: recruitee:/c/new
 - Known blockers/gates: Request Blocked You have been blocked. If you believe this in error, please go to support.indeed.com and reference the f; CAPTCHA/anti-bot challenge detected; Post-repair interactive CAPTCHA/anti-bot challenge detected
+
+## www.jobbird.com
+- Attempts: 10 | Confirmed submissions: 3 | Updated: 2026-11-28T12:58:42.409Z
+- Known blockers/gates: Deze vacaturemailing bestaat al.
 
 ## fortius.recruitee.com
 - Attempts: 9 | Confirmed submissions: 1 | Updated: 2026-11-27T14:49:10.797Z
@@ -229,16 +245,3 @@ Updated automatically from live Playwright form executions (40 domains learned).
 - Learned field mappings: `language_question` <= `input#input-candidate\.openQuestionAnswers\.7792598\.content-radix-\:R18qnl9r6l\:` ("Do you have knowledge of the Dutch language and at what leve"); `full_name` <= `input#input-candidate\.name-radix-\:R197l9r6l\:` ("Full name *")
 - Auto-learned failure fixes: "what is your earliest possible starting date" => `date_or_immediate` (2x); "what is your monthly salary indication" => `salary_numeric` (2x)
 - Known blockers/gates: Post-repair interactive CAPTCHA/anti-bot challenge detected; Post-submit interactive CAPTCHA/anti-bot challenge detected; Something went wrong.; Missing required field: Email address *
-
-## jobsinenglish.dk
-- Attempts: 6 | Confirmed submissions: 0 | Updated: 2026-11-27T10:28:40.430Z
-- Known blockers/gates: No employer application form detected
-
-## careers.qbemanning.se
-- Attempts: 5 | Confirmed submissions: 0 | Updated: 2026-11-27T08:39:07.462Z
-- Learned field mappings: `city` <= `input#candidate_answers_attributes_1_text` ("Ange din bostadsadress (gata, postnummer och ort).*Obligator"); `notice_period` <= `input#candidate_answers_attributes_2_text` ("Från och med när är du tillgänglig? (Ange även eventuell upp")
-- Known blockers/gates: Date måste anges; Text måste anges; Boolean måste anges; Telefon är ogiltig; Adress måste anges
-
-## career.forefrontamplify.se
-- Attempts: 5 | Confirmed submissions: 1 | Updated: 2026-11-26T15:42:31.588Z
-- Known blockers/gates: Text måste anges; måste anges; Telefon är ogiltig; Missing required field: Vilket av Sveaskogs kontor arbetar du helst från?*Obligatori

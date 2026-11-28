@@ -33,3 +33,38 @@ This single unified self-learning skill governs autonomous discovery, truthful t
 - Observed yield: 157 vacancies discovered, 32 verified submissions, 0 staged for human approval/CAPTCHA, 2 uncertain.
 - Custom career boards inspected: https://www.jobbank.gc.ca/jobsearch/jobsearch, https://workintech.ca/jobs, https://www.eluta.ca (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
 - Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-11-27 16:51 UTC · Self-Learned Playbook: recruitment-italy · Task 48e582ef)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for  in Italy.
+- Target roles:  | Markets: Italy
+- Observed yield: 528 vacancies discovered, 11 verified submissions, 0 staged for human approval/CAPTCHA, 1 uncertain.
+- Custom career boards inspected: https://www.infojobs.it, https://www.reteinformaticalavoro.it, https://www.euroengineerjobs.com/jobs/italy (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-11-27 16:57 UTC · Self-Learned Playbook: recruitment-luxembourg · Task 6bac3a32)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for  in Luxembourg.
+- Target roles:  | Markets: Luxembourg
+- Observed yield: 509 vacancies discovered, 19 verified submissions, 0 staged for human approval/CAPTCHA, 3 uncertain.
+- Custom career boards inspected: https://www.jobs.lu, https://www.moovijob.com/en/job-offers/jobs-luxembourg, https://www.ictjob.lu, https://www.financejobs.lu (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-11-27 16:58 UTC · Self-Learned Playbook: recruitment-germany · Task ca83ab1b)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 35 applications for  in Germany.
+- Target roles:  | Markets: Germany
+- Observed yield: 602 vacancies discovered, 13 verified submissions, 0 staged for human approval/CAPTCHA, 7 uncertain.
+- Custom career boards inspected: https://englishjobs.de, https://germantechjobs.de/jobs, https://www.wearedevelopers.com/en/jobs/germany, https://www.make-it-in-germany.com/en/working-in-germany/job-listings (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-11-27 18:07 UTC · Self-Learned Playbook: recruitment-jordan · Task d86d4f98)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for  in Jordan.
+- Target roles:  | Markets: Jordan
+- Observed yield: 506 vacancies discovered, 23 verified submissions, 0 staged for human approval/CAPTCHA, 25 uncertain.
+- Custom career boards inspected: https://www.bayt.com/en/jordan/jobs/, https://www.akhtaboot.com/en/jordan/jobs, https://jordan.tanqeeb.com/en/s/jobs/jobs-in-jordan, https://www.jobs.jo (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-11-27 19:29 UTC · Self-Learned Playbook: cybersecurity engineer-greece · Task 8a359a90)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 40 applications for Cybersecurity Engineer, Cloud Security Engineer, DevSecOps Engineer, Security Architect in Greece.
+- Target roles: Cybersecurity Engineer, Cloud Security Engineer, DevSecOps Engineer, Security Architect | Markets: Greece
+- Observed yield: 89 vacancies discovered, 4 verified submissions, 0 staged for human approval/CAPTCHA, 3 uncertain.
+- Custom career boards inspected: https://www.skywalker.gr/en/jobs, https://www.jobily.gr/jobs, https://grabjobs.co/greece/jobs-in-greece (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
