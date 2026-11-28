@@ -22,6 +22,9 @@ frontend/.next/
 frontend/out/
 frontend/tsconfig.tsbuildinfo
 browser-service/dist/
+browser-service/.camoufox/
+data/camoufox_ws_endpoint.txt
+data/camoufox_bridge_state.json
 
 # Dependencies
 node_modules/

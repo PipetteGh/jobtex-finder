@@ -129,14 +129,18 @@ def run_server_mode(port: int, headless: bool):
     import subprocess
     from camoufox.pkgman import INSTALL_DIR
 
-    exe_path = str(INSTALL_DIR / "camoufox.exe")
-    if not os.path.exists(exe_path):
-        # Linux/macOS fallback
-        exe_path = str(INSTALL_DIR / "camoufox")
+    local_camoufox = Path(__file__).resolve().parent / ".camoufox" / "camoufox.exe"
+    if local_camoufox.exists():
+        exe_path = str(local_camoufox)
+    else:
+        exe_path = str(INSTALL_DIR / "camoufox.exe")
+        if not os.path.exists(exe_path):
+            # Linux/macOS fallback
+            exe_path = str(INSTALL_DIR / "camoufox")
 
     inline_py = (
         "from camoufox.server import launch_server; "
-        f"launch_server(executable_path={exe_path!r}, headless={headless!r})"
+        f"launch_server(executable_path={exe_path!r}, headless={headless!r}, i_know_what_im_doing=True)"
     )
     cmd = [sys.executable, "-u", "-c", inline_py]
     log.info("Starting Camoufox server with %s", exe_path)

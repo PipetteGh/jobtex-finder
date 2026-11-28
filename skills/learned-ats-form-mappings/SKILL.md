@@ -13,7 +13,7 @@ metadata:
 Updated automatically from live Playwright form executions (40 domains learned).
 
 ## jobs.ashbyhq.com
-- Attempts: 1588 | Confirmed submissions: 235 | Updated: 2026-11-28T17:43:51.771Z
+- Attempts: 1588 | Confirmed submissions: 235 | Updated: 2026-11-28T23:54:37.876Z
 - Apply entry triggers: Powered by Ashby, Application, ashby:/application
 - Learned DOM click sequence: `button:has-text("Submit Application")`
 - Learned submit selector: `button:has-text("Submit Application")`
@@ -22,7 +22,7 @@ Updated automatically from live Playwright form executions (40 domains learned).
 - Known blockers/gates: Missing required field: Resume; CAPTCHA/anti-bot challenge detected; Your form needs correctionsMissing entry for required field: Where are you currently based?; Missing required field: Tell us a little about why you are interested in this role!; Missing required field: What is the earliest date you can join us?
 
 ## job-boards.greenhouse.io
-- Attempts: 1040 | Confirmed submissions: 115 | Updated: 2026-11-28T19:17:56.414Z
+- Attempts: 1042 | Confirmed submissions: 116 | Updated: 2026-11-28T23:51:41.822Z
 - Apply entry triggers: external-ats
 - Learned field mappings: `city` <= `input#candidate-location` ("Location (City)*"); `country` <= `input#country` ("Country*"); `first_name` <= `input#preferred_name` ("Preferred First Name"); `first_name` <= `input#first_name` ("First Name*"); `country` <= `input#question_9273449005` ("Country*"); `visa_sponsorship` <= `input#question_32540646003` ("Are you legally authorized to work in the United Kingdom for"); `visa_sponsorship` <= `input#question_32540647003` ("Will you now or in the future require sponsorship for employ"); `last_name` <= `input#last_name` ("Last Name*"); `full_name` <= `input#question_63427620` ("Legal Name (if different than above)"); `linkedin` <= `input#question_63427621` ("Would you like to include your LinkedIn profile, personal we")
 - Auto-learned failure fixes: "how would you describe your gender?" => `eeo_decline` (63x); "how did you hear about us?" => `source_channel` (62x); "race" => `eeo_decline` (44x); "school" => `education_school` (34x); "degree" => `education_degree` (32x); "how did you hear about fanatics?" => `source_channel` (27x); "what is your right to work status in the job location?" => `location_city` (22x); "do you need visa sponsorship to work in this location?" => `location_city` (21x)
