@@ -26,6 +26,14 @@ export interface LearnedDomainProfile {
   attempts: number;
   confirmed_submissions: number;
   updated_at: string;
+  /** Preferred browser engine for this domain. Set to "camoufox" when bot-detection is detected. */
+  preferred_engine?: "chromium" | "camoufox";
+  /** JOIN.com wizard step configuration for multi-step tile-selection wizards */
+  join_wizard_config?: {
+    salary_amount?: string;
+    start_availability?: string;
+    radio_answers?: Record<string, string>;
+  };
 }
 
 type LearnedStore = Record<string, LearnedDomainProfile>;
@@ -201,6 +209,18 @@ export class LearnedFormSkill {
         prof.known_blockers.push(clean);
       }
     }
+    prof.updated_at = new Date().toISOString();
+    this.persist();
+  }
+
+  /**
+   * Self-Learning Stealth Escalation: set preferred browser engine for a domain.
+   * When bot-detection signals are recorded, escalate to Camoufox for future attempts.
+   */
+  setPreferredEngine(domain: string, engine: "chromium" | "camoufox") {
+    if (!domain) return;
+    const prof = this.ensure(domain);
+    prof.preferred_engine = engine;
     prof.updated_at = new Date().toISOString();
     this.persist();
   }

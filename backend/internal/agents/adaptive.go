@@ -249,7 +249,62 @@ func AdaptiveStrategyPivot(
 		}
 	}
 
-	// Strategy 3: Continuous Multi-Round Goal-Pursuit & Near-Miss Threshold Calibration (6 rounds x 30 roles = up to 180 apps!)
+	// Strategy 3: Stealth Camoufox Anti-Detect Recovery
+	// When applications fail due to bot-detection signals (403, Access Denied, Cloudflare, empty SPA),
+	// retry using the Camoufox stealth Firefox engine via the sidecar WebSocket bridge.
+	if candID != "" && !tried["stealth_camoufox"] {
+		var botDetected []struct{ id, title, emp, reason string }
+		if rows, err := store.Pool.Query(ctx, `
+			SELECT id, position_title, employer_name, COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')
+			FROM applications
+			WHERE task_id=$1 AND status IN ('failed','submission_uncertain')
+			  AND (
+			    LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) LIKE '%403%'
+			    OR LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) LIKE '%access denied%'
+			    OR LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) LIKE '%bot detect%'
+			    OR LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) LIKE '%anti-bot%'
+			    OR LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) LIKE '%cloudflare%'
+			    OR LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) LIKE '%blocked%'
+			    OR LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) LIKE '%empty spa%'
+			    OR LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) LIKE '%access is temporarily restricted%'
+			  )
+			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%captcha%'
+			  AND LOWER(COALESCE(auditor_notes,'') || ' ' || COALESCE(notes,'')) NOT LIKE '%turnstile%'
+			ORDER BY updated_at ASC LIMIT 20
+		`, taskID); err == nil {
+			for rows.Next() {
+				var r struct{ id, title, emp, reason string }
+				if rows.Scan(&r.id, &r.title, &r.emp, &r.reason) == nil {
+					botDetected = append(botDetected, r)
+				}
+			}
+			rows.Close()
+		}
+		if len(botDetected) > 0 {
+			workerKey := fmt.Sprintf("auto_stealth_%s", short)
+			rationale := fmt.Sprintf("Stealth Camoufox Recovery: detected %d application(s) blocked by bot-detection; retrying with anti-detect Firefox (Camoufox) stealth engine.", len(botDetected))
+			registerAutoWorker(ctx, store, workerKey, "Stealth Anti-Detect Recovery Worker", rationale, "stealth_camoufox", taskID, `["playwright_analyze_form","playwright_fill_submit","verification_auditor"]`)
+			added := 0
+			for _, ra := range botDetected {
+				_, _ = store.Pool.Exec(ctx, `UPDATE applications SET status='ready_for_review', updated_at=NOW() WHERE id=$1`, ra.id)
+				if enqueueIntent("browser_apply", workerKey, fmt.Sprintf("stealth:%s", ra.id), fmt.Sprintf("[Stealth Camoufox] Re-tackle %s @ %s with anti-detect browser", ra.title, ra.emp), 85, nil, map[string]any{
+					"application_id":    ra.id,
+					"candidate_id":      candID,
+					"submission_policy": subPolicy,
+					"adaptive_strategy": "stealth_camoufox",
+					"force_strategy":    "stealth_camoufox",
+				}) {
+					added++
+				}
+			}
+			recordApproachAndPivot(ctx, store, graphs, hub, taskID, goalNodeID, maxNum+1, "stealth_camoufox", "Stealth Camoufox Anti-Detect Recovery", rationale, workerKey, added, spawnWorker)
+			if added > 0 {
+				return adaptivePivotResult{Pivoted: true, StrategyKey: "stealth_camoufox", SpawnedWorkerKey: workerKey, IntentsAdded: added}
+			}
+		}
+	}
+
+	// Strategy 4: Continuous Multi-Round Goal-Pursuit & Near-Miss Threshold Calibration (6 rounds x 30 roles = up to 180 apps!)
 	if candID != "" {
 		for round := 1; round <= 6; round++ {
 			stratKey := fmt.Sprintf("continuous_goal_pursuit_r%d", round)
@@ -261,7 +316,10 @@ func AdaptiveStrategyPivot(
 			if relaxedMin < 42 {
 				relaxedMin = 42
 			}
-			var candidates []struct{ id, title, emp string; score float64 }
+			var candidates []struct {
+				id, title, emp string
+				score          float64
+			}
 			if rows, err := store.Pool.Query(ctx, `
 				SELECT v.id, v.title, v.employer_name, jm.overall_score
 				FROM vacancies v
@@ -279,7 +337,10 @@ func AdaptiveStrategyPivot(
 				ORDER BY jm.overall_score DESC LIMIT 30
 			`, taskID, candID, relaxedMin); err == nil {
 				for rows.Next() {
-					var r struct{ id, title, emp string; score float64 }
+					var r struct {
+						id, title, emp string
+						score          float64
+					}
 					if rows.Scan(&r.id, &r.title, &r.emp, &r.score) == nil {
 						candidates = append(candidates, r)
 					}

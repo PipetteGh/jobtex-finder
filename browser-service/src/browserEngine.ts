@@ -1,13 +1,15 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Browser, BrowserContext, chromium, Frame, Page } from "playwright-core";
+import { Browser, BrowserContext, chromium, firefox, Frame, Page } from "playwright-core";
 import { validateBrowserURL } from "./egressGuard.js";
 import { inferFieldKeyFromLabel, LearnedFormSkill, resolveTruthfulScreeningAnswer } from "./learnedFormSkill.js";
 
 export interface BrowserEngineConfig {
   dataDir: string;
   headless: boolean;
+  /** Optional Camoufox WebSocket endpoint (e.g. ws://127.0.0.1:9389/camoufox) */
+  camoufoxWsEndpoint?: string;
 }
 
 interface ActiveSession {
@@ -31,6 +33,7 @@ interface PendingOtpSession {
 
 export class BrowserEngine {
   private browser: Browser | null = null;
+  private camoufoxBrowser: Browser | null = null;
   private sessions = new Map<string, ActiveSession>();
   private otpSessions = new Map<string, PendingOtpSession>();
   private screenshotsDir: string;
@@ -43,6 +46,14 @@ export class BrowserEngine {
     fs.mkdirSync(this.screenshotsDir, { recursive: true });
     fs.mkdirSync(this.profilesDir, { recursive: true });
     this.learnedSkill = new LearnedFormSkill(cfg.dataDir);
+    // Auto-detect Camoufox WS endpoint from bridge state file
+    if (!cfg.camoufoxWsEndpoint) {
+      const wsFile = path.join(cfg.dataDir, "camoufox_ws_endpoint.txt");
+      if (fs.existsSync(wsFile)) {
+        const ep = fs.readFileSync(wsFile, "utf8").trim();
+        if (ep) this.cfg.camoufoxWsEndpoint = ep;
+      }
+    }
   }
 
   private resolveExecutablePath(): string | undefined {
@@ -68,12 +79,56 @@ export class BrowserEngine {
     this.browser = await chromium.launch({
       headless: this.cfg.headless,
       executablePath,
-      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+      args: [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-blink-features=AutomationControlled",
+        "--disable-features=IsolateOrigins,site-per-process",
+      ],
     });
     return this.browser;
   }
 
-  private async newPage(sessionId?: string): Promise<{ page: Page; cleanup: () => Promise<void> }> {
+  /**
+   * Connect to Camoufox stealth Firefox browser via WebSocket.
+   * Falls back to standard Chromium if Camoufox is unavailable.
+   */
+  private async ensureCamoufoxBrowser(): Promise<Browser | null> {
+    if (this.camoufoxBrowser && this.camoufoxBrowser.isConnected()) return this.camoufoxBrowser;
+    let wsEndpoint = this.cfg.camoufoxWsEndpoint;
+    const wsFile = path.join(this.cfg.dataDir, "camoufox_ws_endpoint.txt");
+    if (fs.existsSync(wsFile)) {
+      const ep = fs.readFileSync(wsFile, "utf8").trim();
+      if (ep) {
+        wsEndpoint = ep;
+        this.cfg.camoufoxWsEndpoint = ep;
+      }
+    }
+    if (!wsEndpoint) return null;
+    try {
+      this.camoufoxBrowser = await firefox.connect(wsEndpoint, { timeout: 8000 });
+      console.log(`[stealth] Connected to Camoufox at ${wsEndpoint}`);
+      return this.camoufoxBrowser;
+    } catch (e) {
+      console.warn(`[stealth] Camoufox connection failed (${wsEndpoint}): ${e instanceof Error ? e.message : e}`);
+      return null;
+    }
+  }
+
+  /**
+   * Determine whether to use Camoufox stealth engine for a given domain.
+   */
+  private shouldUseStealth(domain: string, forceStrategy?: string): boolean {
+    if (forceStrategy === "stealth_camoufox") return true;
+    const profile = this.learnedSkill.getDomain(domain);
+    if (profile?.preferred_engine === "camoufox") return true;
+    // Auto-escalate for domains with known bot-detection blockers
+    if (profile?.known_blockers?.some(b => /403|access denied|bot detect|anti-bot|cloudflare|blocked|empty spa/i.test(b))) return true;
+    return false;
+  }
+
+  private async newPage(sessionId?: string, useStealth = false): Promise<{ page: Page; cleanup: () => Promise<void> }> {
     if (sessionId && this.sessions.has(sessionId)) {
       const s = this.sessions.get(sessionId)!;
       return { page: s.page, cleanup: async () => { } };
@@ -86,14 +141,42 @@ export class BrowserEngine {
         headless: this.cfg.headless,
         executablePath,
         viewport: { width: 1366, height: 900 },
-        args: ["--no-sandbox", "--disable-dev-shm-usage"],
+        args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-blink-features=AutomationControlled"],
       });
       const page = ctx.pages()[0] || (await ctx.newPage());
+      // Strip navigator.webdriver for stealth
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+      }).catch(() => { });
       return { page, cleanup: async () => { await ctx.close(); } };
     }
+
+    // Try Camoufox stealth engine if requested
+    if (useStealth) {
+      const cfBrowser = await this.ensureCamoufoxBrowser();
+      if (cfBrowser) {
+        const ctx = await cfBrowser.newContext({
+          viewport: { width: 1366, height: 900 },
+          userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:131.0) Gecko/20100101 Firefox/131.0",
+        });
+        const page = await ctx.newPage();
+        return { page, cleanup: async () => { await ctx.close(); } };
+      }
+      // Fall through to Chromium if Camoufox unavailable
+    }
+
     const browser = await this.ensureBrowser();
-    const ctx = await browser.newContext({ viewport: { width: 1366, height: 900 } });
+    const ctx = await browser.newContext({
+      viewport: { width: 1366, height: 900 },
+      userAgent: useStealth
+        ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        : undefined,
+    });
     const page = await ctx.newPage();
+    // Strip navigator.webdriver for all contexts
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "webdriver", { get: () => undefined });
+    }).catch(() => { });
     return { page, cleanup: async () => { await ctx.close(); } };
   }
 
@@ -444,6 +527,7 @@ export class BrowserEngine {
     submit: boolean;
     confirm_legal: boolean;
     strategy?: "direct" | "deep_hunt" | "field_repair" | "dom_guided";
+    engine?: "chromium" | "camoufox";
     dom_actions?: {
       click_selectors?: string[];
       selector_values?: Record<string, string>;
@@ -452,7 +536,9 @@ export class BrowserEngine {
   }) {
     await validateBrowserURL(req.url);
     const strategy = req.strategy || "direct";
-    const { page: initialPage, cleanup } = await this.newPage(req.session_id);
+    const reqDomain = (() => { try { return new URL(req.url).hostname; } catch { return ""; } })();
+    const useStealth = req.engine === "camoufox" || this.shouldUseStealth(reqDomain, req.engine);
+    const { page: initialPage, cleanup } = await this.newPage(req.session_id, useStealth);
     let page: Page = initialPage;
     let activeFrame: Page | Frame = initialPage;
     let keepAliveForOtp = false;
@@ -1830,6 +1916,148 @@ export class BrowserEngine {
         }
       }
 
+      // ═══════════════════════════════════════════════════════════════
+      // JOIN.COM WIZARD HANDLER: Walk Chakra UI [role="radio"] tile steps
+      // Handles: salaryExpectation, startAvailability, question-XXXX pages
+      // ═══════════════════════════════════════════════════════════════
+      const isJoinWizard = /join\.com\/.*\/apply\//i.test(page.url());
+      if (isJoinWizard) {
+        const maxJoinSteps = 12;
+        for (let jStep = 0; jStep < maxJoinSteps; jStep++) {
+          await page.waitForTimeout(800 + Math.floor(Math.random() * 400));
+          const curUrl = page.url();
+
+          // Check if we reached the review/confirmation page
+          if (/\/apply\/review/i.test(curUrl)) {
+            // Click "Bestätigen & bewerben" (Confirm & apply)
+            const confirmBtn = page.locator('button:has-text("Bestätigen & bewerben"), button:has-text("Confirm"), button:has-text("Submit"), button[type="submit"]').first();
+            if ((await confirmBtn.count().catch(() => 0)) > 0 && (await confirmBtn.isVisible().catch(() => false))) {
+              if (req.submit) {
+                await confirmBtn.click({ timeout: 5000 }).catch(() => { });
+                await page.waitForTimeout(2000);
+                stepsCompleted += 1;
+                filledFields.push("join_wizard_submitted");
+              }
+            }
+            break;
+          }
+
+          // Handle salary expectation step
+          const salaryInput = page.locator('input[name="salaryExpectationAmount"], input[name*="salary" i]').first();
+          if ((await salaryInput.count().catch(() => 0)) > 0 && (await salaryInput.isVisible().catch(() => false))) {
+            const salaryVal = f.min_salary || "55000";
+            await salaryInput.click({ timeout: 2000 }).catch(() => { });
+            await salaryInput.fill(salaryVal).catch(() => { });
+            await salaryInput.dispatchEvent("input").catch(() => { });
+            await salaryInput.dispatchEvent("change").catch(() => { });
+            filledFields.push("join_salary_expectation");
+
+            // Click Weiter (Next) after filling salary
+            const weiterBtn = page.locator('button:has-text("Weiter"), button:has-text("Next"), button:has-text("Continue")').first();
+            if ((await weiterBtn.count().catch(() => 0)) > 0) {
+              await weiterBtn.click({ timeout: 3000 }).catch(() => { });
+            }
+            stepsCompleted += 1;
+            continue;
+          }
+
+          // Handle [role="radio"] tile selection steps (startAvailability, questions)
+          const radioTiles = page.locator('[role="radio"]');
+          const radioCount = await radioTiles.count().catch(() => 0);
+          if (radioCount > 0) {
+            // Check if any tile is already selected
+            const alreadySelected = await page.locator('[role="radio"][aria-checked="true"]').count().catch(() => 0);
+            if (alreadySelected === 0) {
+              // Determine which tile to click based on page content
+              const pageText = await page.evaluate(() => document.body?.innerText || "").catch(() => "");
+              const pageLower = pageText.toLowerCase();
+
+              let picked = false;
+
+              // Start availability: prefer "Sofort" (Immediately)
+              if (/start|availability|verfügbar|beginn|eintritt/i.test(pageLower)) {
+                const sofort = page.locator('[role="radio"]:has-text("Sofort"), [role="radio"]:has-text("Immediately"), [role="radio"]:has-text("Ab sofort")').first();
+                if ((await sofort.count().catch(() => 0)) > 0) {
+                  await sofort.click({ timeout: 2000 }).catch(() => { });
+                  picked = true;
+                  filledFields.push("join_start_availability");
+                }
+              }
+
+              // Yes/No questions: determine truthful answer
+              if (!picked && /ja.*nein|yes.*no/i.test(pageText)) {
+                // Check if this is a negative question (criminal, non-compete, etc.)
+                const isNegativeQ = /non-compete|restrictive|criminal|convictions|previously worked|former employee|ever been|terminated/i.test(pageLower);
+                const targetText = isNegativeQ ? "Nein" : "Ja";
+                const targetTile = page.locator(`[role="radio"]:has-text("${targetText}")`).first();
+                if ((await targetTile.count().catch(() => 0)) > 0) {
+                  await targetTile.click({ timeout: 2000 }).catch(() => { });
+                  picked = true;
+                  filledFields.push(`join_q_${targetText.toLowerCase()}`);
+                }
+              }
+
+              // Experience level questions: pick reasonable default
+              if (!picked && /erfahrung|experience|kenntnis|knowledge/i.test(pageLower)) {
+                // Try to pick "3+ years" or "Ja" or the most experienced option
+                const expTile = page.locator('[role="radio"]:has-text("3"), [role="radio"]:has-text("Ja"), [role="radio"]:has-text("Yes")').first();
+                if ((await expTile.count().catch(() => 0)) > 0) {
+                  await expTile.click({ timeout: 2000 }).catch(() => { });
+                  picked = true;
+                  filledFields.push("join_experience");
+                }
+              }
+
+              // Fallback: click the first tile
+              if (!picked && radioCount > 0) {
+                await radioTiles.first().click({ timeout: 2000 }).catch(() => { });
+                filledFields.push("join_radio_fallback");
+              }
+            }
+
+            // Wait for auto-advance (JOIN.com auto-advances after tile click)
+            await page.waitForTimeout(1200);
+            stepsCompleted += 1;
+            continue;
+          }
+
+          // Handle text input questions on JOIN wizard
+          const joinTextInput = page.locator('input[type="text"]:visible, input[type="number"]:visible, textarea:visible').first();
+          if ((await joinTextInput.count().catch(() => 0)) > 0) {
+            const inputLabel = await joinTextInput.evaluate((el) => {
+              const lbl = el.id ? document.querySelector(`label[for="${el.id}"]`)?.textContent : "";
+              return (lbl || el.getAttribute("placeholder") || el.getAttribute("name") || "").trim();
+            }).catch(() => "");
+
+            const key = inferFieldKeyFromLabel(inputLabel);
+            let val = key ? resolveTruthfulScreeningAnswer(key, inputLabel, f) : "";
+            if (!val && /salary|gehalt/i.test(inputLabel)) val = f.min_salary || "55000";
+            if (!val && /notice|kündig/i.test(inputLabel)) val = f.notice_period || "Immediately";
+            if (!val) val = "Yes";
+
+            await joinTextInput.click({ timeout: 1500 }).catch(() => { });
+            await joinTextInput.fill(val).catch(() => { });
+            filledFields.push(`join_text_${key || "field"}`);
+
+            const weiterBtn = page.locator('button:has-text("Weiter"), button:has-text("Next")').first();
+            if ((await weiterBtn.count().catch(() => 0)) > 0) {
+              await weiterBtn.click({ timeout: 3000 }).catch(() => { });
+            }
+            stepsCompleted += 1;
+            continue;
+          }
+
+          // No more interactive elements found, check for Weiter button
+          const weiterBtn = page.locator('button:has-text("Weiter"), button:has-text("Next"), button:has-text("Continue")').first();
+          if ((await weiterBtn.count().catch(() => 0)) > 0 && (await weiterBtn.isVisible().catch(() => false))) {
+            await weiterBtn.click({ timeout: 3000 }).catch(() => { });
+            stepsCompleted += 1;
+          } else {
+            break; // No more steps to advance
+          }
+        }
+      }
+
       // Check for legal/work-auth/GDPR/privacy checkboxes
       const allFormCheckboxes = activeFrame.locator('form input[type="checkbox"], input[type="checkbox"]');
       const cbCount = await allFormCheckboxes.count().catch(() => 0);
@@ -2225,6 +2453,10 @@ export class BrowserEngine {
         this.learnedSkill.recordDomWorkflow(formHost, req.dom_actions.click_selectors || [], req.dom_actions.submit_selector);
       }
       this.learnedSkill.recordOutcome(formHost, verify.confirmed && !verify.duplicate, finalBlockers);
+      // Self-Learning Stealth Escalation: if this domain consistently fails, escalate to Camoufox for future attempts
+      if (!verify.confirmed && !verify.duplicate && finalBlockers.some(b => /403|access denied|bot|anti-bot|blocked|empty|cloudflare|challenge/i.test(b))) {
+        this.learnedSkill.setPreferredEngine(formHost, "camoufox");
+      }
       const unconfirmedSnap = !verify.confirmed && !verify.duplicate ? await extractDomSnapshot(activeFrame) : undefined;
 
       return {

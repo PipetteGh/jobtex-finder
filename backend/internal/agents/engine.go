@@ -558,7 +558,81 @@ func (e *Engine) ProcessGmailFollowUpEmails(ctx context.Context, userID string) 
 			`, string(b))
 		}
 	}
+
+	// Also recover any incomplete JOIN.com applications stored in PostgreSQL using the updated JOIN.com wizard handler
+	completed = append(completed, e.completePendingJoinApplications(ctx, cid, fields, cvPDF, autoConsentAll)...)
+
 	return len(completed), completed, nil
+}
+
+// completePendingJoinApplications finds incomplete or failed JOIN.com applications in PostgreSQL
+// and completes their multi-step Chakra UI wizard using the BrowserEngine JOIN.com handler.
+func (e *Engine) completePendingJoinApplications(ctx context.Context, cid string, baseFields map[string]string, defaultCV string, autoConsentAll bool) []map[string]any {
+	if e.browser == nil || cid == "" {
+		return nil
+	}
+	rows, err := e.store.Pool.Query(ctx, `
+		SELECT a.id, a.position_title, a.employer_name, a.application_url,
+		       COALESCE(cv.pdf_path,''), COALESCE(cl.pdf_path,''), COALESCE(cl.content_text,'')
+		FROM applications a
+		LEFT JOIN cv_versions cv ON cv.id = a.cv_version_id
+		LEFT JOIN application_documents cl ON cl.id = a.cover_letter_doc_id
+		WHERE a.candidate_id = $1
+		  AND LOWER(a.application_url) LIKE '%join.com%'
+		  AND a.status IN ('ready_for_review', 'failed', 'submission_uncertain')
+		ORDER BY a.updated_at DESC
+		LIMIT 5
+	`, cid)
+	if err != nil {
+		return nil
+	}
+	type joinRow struct {
+		id, pos, emp, url, cvPath, clPath, clText string
+	}
+	var pending []joinRow
+	for rows.Next() {
+		var r joinRow
+		if rows.Scan(&r.id, &r.pos, &r.emp, &r.url, &r.cvPath, &r.clPath, &r.clText) == nil && r.url != "" {
+			pending = append(pending, r)
+		}
+	}
+	rows.Close()
+
+	var results []map[string]any
+	for _, jr := range pending {
+		runFields := make(map[string]string, len(baseFields)+1)
+		for k, v := range baseFields {
+			runFields[k] = v
+		}
+		if strings.TrimSpace(jr.clText) != "" {
+			runFields["cover_letter"] = jr.clText
+		}
+		jCtx, jCancel := context.WithTimeout(ctx, 75*time.Second)
+		resp, bErr := e.browser.FillOrSubmitApplication(jCtx, nil, &jr.id, nil, "join-recovery-worker", browserclient.ApplyRequest{
+			URL:             jr.url,
+			Fields:          runFields,
+			CVFilePath:      nonEmpty(jr.cvPath, defaultCV),
+			CoverLetterPath: jr.clPath,
+			Submit:          true,
+			ConfirmLegal:    autoConsentAll,
+			Strategy:        "deep_hunt",
+		})
+		jCancel()
+		if bErr == nil && resp != nil && resp.Confirmed {
+			_, _ = e.store.Pool.Exec(ctx, `
+				UPDATE applications SET status='submitted', submitted_at=COALESCE(submitted_at, NOW()),
+					notes=COALESCE(notes,'') || ' | JOIN.com wizard completed & confirmed', updated_at=NOW()
+				WHERE id=$1 AND status <> 'submitted'
+			`, jr.id)
+			results = append(results, map[string]any{
+				"subject": "JOIN.com Recovery: " + jr.pos + " @ " + jr.emp,
+				"url":     jr.url,
+				"outcome": "confirmed",
+				"detail":  nonEmpty(resp.ReferenceNumber, "JOIN.com wizard confirmed"),
+			})
+		}
+	}
+	return results
 }
 
 // Shutdown gracefully stops all running task loops without losing persistent state.
@@ -835,6 +909,42 @@ func (e *Engine) synthesizeTaskLearnings(ctx context.Context, taskID string) {
 			Data:    map[string]any{"skill_name": rec.Name, "sha256": rec.SHA256Integrity},
 		})
 	}
+
+	// Append Loopy-compatible Debrief Receipt to LOOPS.md for continuous self-improvement tracking
+	e.appendLoopyDebriefReceipt(taskID, title, totalVac, submitted, pendingApp, uncertain)
+}
+
+func (e *Engine) appendLoopyDebriefReceipt(taskID, title string, totalVac, submitted, pendingApp, uncertain int) {
+	loopsPath := "LOOPS.md"
+	if _, err := os.Stat(loopsPath); err != nil {
+		loopsPath = "../LOOPS.md"
+		if _, err2 := os.Stat(loopsPath); err2 != nil {
+			return
+		}
+	}
+	f, err := os.OpenFile(loopsPath, os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	shortID := taskID
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	receipt := fmt.Sprintf("\n### Run Receipt — %s (%s)\n- **Task**: %s (`%s`)\n- **Evidence**: %d vacancies discovered, %d verified submitted, %d staged/CAPTCHA, %d uncertain\n- **Stop Reason**: %s\n",
+		time.Now().UTC().Format("2006-01-02 15:04 UTC"),
+		shortID,
+		firstNonEmptyStr(title, "Autonomous Job Search"),
+		shortID,
+		totalVac, submitted, pendingApp, uncertain,
+		func() string {
+			if submitted > 0 && uncertain == 0 {
+				return "goal_satisfied"
+			}
+			return "bounded_round_exhausted_or_gated"
+		}(),
+	)
+	_, _ = f.WriteString(receipt)
 }
 
 func firstNonEmptyStr(vals ...string) string {
@@ -1607,6 +1717,12 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 				ORDER BY updated_at DESC LIMIT 1
 			`, host).Scan(&savedSessionID)
 		}
+		engineChoice := ""
+		effectiveStrategy := strategy
+		if strategy == "stealth_camoufox" {
+			engineChoice = "camoufox"
+			effectiveStrategy = "deep_hunt"
+		}
 		return e.browser.FillOrSubmitApplication(ctx, nil, &appID, &ci.TaskID, workerID, browserclient.ApplyRequest{
 			URL:             targetURL,
 			SessionID:       savedSessionID,
@@ -1615,17 +1731,18 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			CoverLetterPath: clPDF,
 			Submit:          shouldSubmit,
 			ConfirmLegal:    effectiveApproved,
-			Strategy:        strategy,
+			Strategy:        effectiveStrategy,
+			Engine:          engineChoice,
 			DOMActions:      domActions,
 		})
 	}
 
-	// Honor forced strategy when dispatched by the Self-Learning Recovery Planner (e.g. deep_hunt / field_repair / ats_web_search_fallback)
+	// Honor forced strategy when dispatched by the Self-Learning Recovery Planner (e.g. deep_hunt / field_repair / stealth_camoufox / ats_web_search_fallback)
 	otpSearchSince := time.Now()
 	initialStrategy := "direct"
 	if rawFS, ok := ci.Payload["force_strategy"].(string); ok {
 		fs := strings.TrimSpace(rawFS)
-		if fs == "deep_hunt" || fs == "field_repair" {
+		if fs == "deep_hunt" || fs == "field_repair" || fs == "stealth_camoufox" {
 			initialStrategy = fs
 		}
 	}

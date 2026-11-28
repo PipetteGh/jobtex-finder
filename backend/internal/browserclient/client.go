@@ -122,6 +122,7 @@ type ApplyRequest struct {
 	Submit          bool              `json:"submit"` // false = fill & review only; true = submit authorized application
 	ConfirmLegal    bool              `json:"confirm_legal"`
 	Strategy        string            `json:"strategy,omitempty"` // direct, deep_hunt, field_repair, dom_guided
+	Engine          string            `json:"engine,omitempty"`   // chromium, camoufox
 	DOMActions      *DOMActions       `json:"dom_actions,omitempty"`
 }
 

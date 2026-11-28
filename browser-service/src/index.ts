@@ -67,6 +67,7 @@ app.post("/api/browser/apply", async (req, res) => {
       submit: Boolean(body.submit),
       confirm_legal: Boolean(body.confirm_legal),
       strategy: body.strategy ? String(body.strategy) as "direct" | "deep_hunt" | "field_repair" | "dom_guided" : "direct",
+      engine: body.engine === "camoufox" || body.engine === "chromium" ? body.engine : undefined,
       dom_actions: body.dom_actions && typeof body.dom_actions === "object" ? body.dom_actions : undefined,
     });
     res.json(out);
