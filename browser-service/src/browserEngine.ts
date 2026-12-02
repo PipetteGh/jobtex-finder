@@ -3,7 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { Browser, BrowserContext, chromium, firefox, Frame, Page } from "playwright-core";
 import { validateBrowserURL } from "./egressGuard.js";
-import { inferFieldKeyFromLabel, LearnedFormSkill, resolveTruthfulScreeningAnswer } from "./learnedFormSkill.js";
+import {
+  inferFieldKeyFromLabel,
+  LearnedFormSkill,
+  resolveCandidateEthnicity,
+  resolveCandidateGender,
+  resolveCandidatePronouns,
+  resolveCandidateSalutation,
+  resolveTruthfulScreeningAnswer,
+} from "./learnedFormSkill.js";
 
 export interface BrowserEngineConfig {
   dataDir: string;
@@ -1230,13 +1238,35 @@ export class BrowserEngine {
             const low = (targetVal || "").toLowerCase();
             const isPlaceholder = (o: HTMLOptionElement) => !o.value || /^(select|choose|please|bitte|--|wähl)/i.test((o.text || "").trim());
             let match = opts.find((o) => !isPlaceholder(o) && ((o.text || "").trim().toLowerCase() === low || (o.value || "").trim().toLowerCase() === low));
-            if (!match && /^mx\.?$/i.test(low)) {
-              match = opts.find((o) => !isPlaceholder(o) && /\b(divers|diverse|keine angabe|mr\.?|herr|frau|neutral|other)\b/i.test((o.text || "") + " " + (o.value || "")));
+            if (!match && /^male$/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(male|man|mann|männlich|erkek|homme)\b/i.test(o.text || "") && !/\bfemale\b/i.test(o.text || ""));
             }
-            if (!match) {
+            if (!match && /^female$/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(female|woman|frau|weiblich|kadın|femme)\b/i.test(o.text || ""));
+            }
+            if (!match && /^mr\.?$/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(mr\.?|herr|monsieur|bay)\b/i.test((o.text || "") + " " + (o.value || "")));
+            }
+            if (!match && /^ms\.?$/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(ms\.?|mrs\.?|frau|madame|bayan)\b/i.test((o.text || "") + " " + (o.value || "")));
+            }
+            if (!match && /^mx\.?$/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(divers|diverse|keine angabe|neutral|other|mx\.?)\b/i.test((o.text || "") + " " + (o.value || "")));
+            }
+            if (!match && /black|african/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(black|african|afro|sub-saharan)\b/i.test(o.text || ""));
+              if (!match) {
+                match = opts.find((o) => !isPlaceholder(o) && /decline|prefer not|rather not|not to say|undisclosed/i.test(o.text || ""));
+              }
+            }
+            if (!match && !/^(male|female|black or african)$/i.test(low)) {
               match = opts.find((o) => !isPlaceholder(o) && (o.text || "").toLowerCase().includes(low));
             }
-            if (!match) {
+            const isDemographic = /^(male|female|mr\.?|ms\.?|mx\.?|he\/him|she\/her|black or african|decline to self-identify|prefer not to say)$/i.test(low);
+            if (!match && isDemographic) {
+              match = opts.find((o) => !isPlaceholder(o) && /decline|prefer not|do not wish|rather not|not to say|undisclosed|none of the above/i.test(o.text || ""));
+            }
+            if (!match && !isDemographic) {
               match = opts.find((o) => !isPlaceholder(o));
             }
             if (match) {
@@ -1330,8 +1360,26 @@ export class BrowserEngine {
               const allTexts = rawTexts.slice(0, 260).map((t) => (t || "").trim());
               const normTexts = allTexts.map((t) => normText(t));
               let pickIdx = normTexts.findIndex((t) => t === lowerVal);
-              if (pickIdx < 0) pickIdx = normTexts.findIndex((t) => t.startsWith(lowerVal));
-              if (pickIdx < 0) pickIdx = normTexts.findIndex((t) => t.includes(lowerVal));
+              if (pickIdx < 0 && /^male$/i.test(lowerVal)) {
+                pickIdx = normTexts.findIndex((t) => /\b(male|man|mann|männlich|erkek|homme)\b/i.test(t) && !/\bfemale\b/i.test(t));
+              }
+              if (pickIdx < 0 && /^female$/i.test(lowerVal)) {
+                pickIdx = normTexts.findIndex((t) => /\b(female|woman|frau|weiblich|kadın|femme)\b/i.test(t));
+              }
+              if (pickIdx < 0 && /^mr\.?$/i.test(lowerVal)) {
+                pickIdx = normTexts.findIndex((t) => /\b(mr\.?|herr|monsieur|bay)\b/i.test(t));
+              }
+              if (pickIdx < 0 && /^ms\.?$/i.test(lowerVal)) {
+                pickIdx = normTexts.findIndex((t) => /\b(ms\.?|mrs\.?|frau|madame|bayan)\b/i.test(t));
+              }
+              if (pickIdx < 0 && /black|african/i.test(lowerVal)) {
+                pickIdx = normTexts.findIndex((t) => /\b(black|african|afro|sub-saharan)\b/i.test(t));
+                if (pickIdx < 0) {
+                  pickIdx = normTexts.findIndex((t) => /decline|prefer not|don't wish|do not wish|rather not|not to say|undisclosed/i.test(t));
+                }
+              }
+              if (pickIdx < 0 && !/^(male|female|black or african)$/i.test(lowerVal)) pickIdx = normTexts.findIndex((t) => t.startsWith(lowerVal));
+              if (pickIdx < 0 && !/^(male|female|black or african)$/i.test(lowerVal)) pickIdx = normTexts.findIndex((t) => t.includes(lowerVal));
               if (pickIdx < 0 && /turkiye|turkey/i.test(lowerVal)) {
                 pickIdx = normTexts.findIndex((t) => /\bturkey\b|\bturkiye\b/i.test(t));
               }
@@ -1370,14 +1418,22 @@ export class BrowserEngine {
                   return false;
                 });
               }
+              const isDemographicCombo = /^(male|female|mr\.?|ms\.?|mx\.?|he\/him|she\/her|black or african|decline to self-identify|prefer not to say)$/i.test(lowerVal);
               if (pickIdx < 0) {
-                // For Location autocomplete, NEVER pick an unrelated random city like "Boardman, Oregon"!
-                if (isLocationVal && isAsyncSearch) {
-                  await page.keyboard.press("Escape").catch(() => { });
-                  return false;
+                // For Location autocomplete or Demographic fields, NEVER pick an unrelated random option at index 0!
+                if ((isLocationVal && isAsyncSearch) || isDemographicCombo) {
+                  if (isDemographicCombo) {
+                    pickIdx = normTexts.findIndex((t) => /decline|prefer not|don't wish|do not wish|rather not|not to say|undisclosed|none of the above/i.test(t));
+                  }
+                  if (pickIdx < 0) {
+                    await page.keyboard.press("Escape").catch(() => { });
+                    return false;
+                  }
                 }
-                pickIdx = normTexts.findIndex((t) => !/^(select|choose|--|please select|no options)$/i.test(t));
-                if (pickIdx < 0) pickIdx = 0;
+                if (pickIdx < 0) {
+                  pickIdx = normTexts.findIndex((t) => !/^(select|choose|--|please select|no options)$/i.test(t));
+                  if (pickIdx < 0) pickIdx = 0;
+                }
               }
               await options.nth(pickIdx).scrollIntoViewIfNeeded({ timeout: 1200 }).catch(() => { });
               await options.nth(pickIdx).click({ timeout: 1800, force: true }).catch(() => { });
@@ -1546,7 +1602,13 @@ export class BrowserEngine {
           }
           // ARTEX Self-Learning Required Field & React-Select Combobox Repair (EN/DE/SV/FR/NL/GR/DA/TR!)
           if (!val && (aggressiveRepair || cand.required)) {
-            if (/gender|transgender|self-identification|race|ethnicity|hispanic|latino|veteran|disability|how do you identify|how would you describe|sexual orientation|pronouns|socioeconomic|caring responsibilities/i.test(cand.label)) {
+            if (/race|ethnicity|ethnic\s*origin|heritage/i.test(cand.label)) {
+              val = resolveCandidateEthnicity(f);
+            } else if (/\bgender\b|\bgeschlecht\b|\bcinsiyet\b/i.test(cand.label) && !/transgender/i.test(cand.label)) {
+              val = resolveCandidateGender(f) || "Decline to self-identify";
+            } else if (/pronouns/i.test(cand.label)) {
+              val = resolveCandidatePronouns(f);
+            } else if (/transgender|self-identification|hispanic|latino|veteran|disability|how do you identify|how would you describe|sexual orientation|socioeconomic|caring responsibilities/i.test(cand.label)) {
               val = "Decline to self-identify";
             } else if (/country of citizenship|citizenship|nationality/i.test(cand.label)) {
               val = f.citizenship || f.country || "";
@@ -1587,7 +1649,7 @@ export class BrowserEngine {
             } else if (/work permit|arbeitserlaubnis|visa|authorization|sponsorship/i.test(cand.label)) {
               val = f.work_authorization || (f.visa_sponsorship_req === "true" ? "Require sponsorship / open to relocation" : "Authorized to work");
             } else if (/\bsalutation\b|\banrede\b|\bprefix\b/i.test(cand.label)) {
-              val = "Mx.";
+              val = resolveCandidateSalutation(f);
             } else if (/salary|compensation|ote\b|gehalt|lön|löneanspråk|maaş/i.test(cand.label)) {
               val = cand.type === "number" || /gbp|eur|usd|gross|annual|ote|expectation|desired/i.test(cand.label) ? (f.min_salary || "55000") : "Negotiable";
             } else if (cand.isCombobox) {
@@ -1618,7 +1680,9 @@ export class BrowserEngine {
         }
 
         // Universal Radio Group, ARIA RadioGroup, US/EU EEO Truthful Opt-Out & Ashby Yes/No Toggle Button Handler
-        await activeFrame.evaluate((candCountry: string) => {
+        const candGender = resolveCandidateGender(f);
+        const candEthnicity = resolveCandidateEthnicity(f);
+        await activeFrame.evaluate(({ candCountry, candGender, candEthnicity }) => {
           const isUS = /united states|usa/i.test(candCountry || "");
           const isUK = /united kingdom|\buk\b|britain/i.test(candCountry || "");
           const isTR = /turk|türk/i.test(candCountry || "");
@@ -1646,10 +1710,28 @@ export class BrowserEngine {
               ((r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`)?.textContent : "") || r.closest("label")?.textContent || r.value || "").trim();
 
             let pick: HTMLInputElement | undefined;
-            if (reEeoQ.test(containerTxt)) {
+            if (/\bgender\b|\bgeschlecht\b|\bcinsiyet\b/i.test(containerTxt) && !/transgender/i.test(containerTxt)) {
+              if (/^male$/i.test(candGender)) {
+                pick = radios.find((r) => /\b(male|man|mann|männlich|erkek|homme)\b/i.test(getLbl(r)) && !/\bfemale\b/i.test(getLbl(r)));
+              } else if (/^female$/i.test(candGender)) {
+                pick = radios.find((r) => /\b(female|woman|frau|weiblich|kadın|femme)\b/i.test(getLbl(r)));
+              }
+              if (!pick) {
+                pick = radios.find((r) => /decline|prefer not|do not wish|don['’]t wish|rather not|not to say|undisclosed/i.test(getLbl(r)));
+              }
+              if (!pick) return; // Never pick random gender at radios[0]
+            } else if (/race|ethnicity|ethnic\s*origin|heritage/i.test(containerTxt)) {
+              if (/black|african/i.test(candEthnicity)) {
+                pick = radios.find((r) => /\b(black|african|afro|sub-saharan)\b/i.test(getLbl(r)));
+              }
+              if (!pick) {
+                pick = radios.find((r) => /decline|prefer not|do not wish|don['’]t wish|rather not|not to say|undisclosed/i.test(getLbl(r)));
+              }
+              if (!pick) return; // Never pick random ethnicity at radios[0]
+            } else if (reEeoQ.test(containerTxt)) {
               pick = radios.find((r) => /decline|prefer not|do not wish|don['’]t wish|not a protected veteran|rather not|not to say|undisclosed/i.test(getLbl(r)));
-              // If optional diversity survey has no opt-out option, leave untouched (never select random Age/Race/Gender!)
-              if (!pick && !isRequiredGroup) return;
+              // If diversity survey has no opt-out option, leave untouched (never select random Age/Race/Gender!)
+              if (!pick) return;
             } else if (/english.*(level|proficiency)|level.*english/i.test(containerTxt)) {
               pick = radios.find((r) => /fluent|proficient|advanced|c1|c2|native|bilingual/i.test(getLbl(r)));
             } else if (/text message|sms|promotional/i.test(containerTxt)) {
@@ -1711,7 +1793,7 @@ export class BrowserEngine {
               try { targetBtn.click(); } catch { }
             }
           }
-        }, f.country || "").catch(() => undefined);
+        }, { candCountry: f.country || "", candGender, candEthnicity }).catch(() => undefined);
 
         // 3c. Conditional Field Re-Scan: Greenhouse/Ashby/Workable often mount NEW required fields
         // (e.g. "If no, please identify your most recent country of citizenship*") AFTER radio/Yes-No clicks!

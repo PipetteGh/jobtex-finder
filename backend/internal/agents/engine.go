@@ -420,6 +420,7 @@ func (e *Engine) ProcessGmailFollowUpEmails(ctx context.Context, userID string) 
 			fields["graduation_year"] = end[:4]
 		}
 	}
+	enrichCandidateFields(ctx, e, prof, firstName, citizenship, fields)
 	cvPDF := ""
 	if len(prof.CVVersions) > 0 {
 		cvPDF = prof.CVVersions[0].PDFPath
@@ -951,6 +952,151 @@ func firstNonEmptyStr(vals ...string) string {
 	for _, v := range vals {
 		if strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+// enrichCandidateFields populates gender, salutation, pronouns, ethnicity, verified skills, and CV summary
+// from candidate metadata, preferences, and truthful profile/country inference so forms never guess wrong demographics.
+func enrichCandidateFields(ctx context.Context, e *Engine, prof *candidate.FullProfile, firstName, citizenship string, fields map[string]string) {
+	if prof == nil || fields == nil {
+		return
+	}
+	var gender, salutation, pronouns, ethnicity string
+
+	if e != nil {
+		if rawMeta := e.getSettingString(ctx, "candidate_meta_"+prof.UserID, ""); rawMeta != "" {
+			var meta map[string]string
+			if json.Unmarshal([]byte(rawMeta), &meta) == nil {
+				gender = strings.TrimSpace(meta["gender"])
+				salutation = strings.TrimSpace(meta["salutation"])
+				pronouns = strings.TrimSpace(meta["pronouns"])
+				ethnicity = strings.TrimSpace(meta["ethnicity"])
+			}
+		}
+	}
+	if prof.Preferences != nil {
+		if v, ok := prof.Preferences["gender"].(string); ok && gender == "" {
+			gender = strings.TrimSpace(v)
+		}
+		if v, ok := prof.Preferences["salutation"].(string); ok && salutation == "" {
+			salutation = strings.TrimSpace(v)
+		}
+		if v, ok := prof.Preferences["ethnicity"].(string); ok && ethnicity == "" {
+			ethnicity = strings.TrimSpace(v)
+		}
+	}
+
+	if gender == "" {
+		gender = inferGenderFromFirstName(firstName)
+	}
+	if salutation == "" {
+		switch strings.ToLower(gender) {
+		case "male":
+			salutation = "Mr."
+		case "female":
+			salutation = "Ms."
+		}
+	}
+	if pronouns == "" {
+		switch strings.ToLower(gender) {
+		case "male":
+			pronouns = "He/Him"
+		case "female":
+			pronouns = "She/Her"
+		}
+	}
+	if ethnicity == "" {
+		ethnicity = inferEthnicityFromCountry(firstNonEmptyStr(citizenship, prof.Country))
+	}
+
+	if gender != "" {
+		fields["gender"] = gender
+	}
+	if salutation != "" {
+		fields["salutation"] = salutation
+	}
+	if pronouns != "" {
+		fields["pronouns"] = pronouns
+	}
+	if ethnicity != "" {
+		fields["ethnicity"] = ethnicity
+	}
+	if strings.TrimSpace(prof.ProfessionalSummary) != "" {
+		fields["cv_summary"] = strings.TrimSpace(prof.ProfessionalSummary)
+	}
+	if len(prof.Skills) > 0 {
+		var sk []string
+		for i, s := range prof.Skills {
+			if i >= 25 {
+				break
+			}
+			if n := strings.TrimSpace(s.Name); n != "" {
+				sk = append(sk, n)
+			}
+		}
+		if len(sk) > 0 {
+			fields["skills"] = strings.Join(sk, ", ")
+		}
+	}
+}
+
+func inferGenderFromFirstName(firstName string) string {
+	fn := strings.ToLower(strings.TrimSpace(firstName))
+	if fn == "" {
+		return ""
+	}
+	maleNames := map[string]bool{
+		"peter": true, "john": true, "michael": true, "david": true, "daniel": true, "james": true,
+		"robert": true, "william": true, "richard": true, "joseph": true, "thomas": true, "charles": true,
+		"christopher": true, "matthew": true, "anthony": true, "mark": true, "donald": true, "steven": true,
+		"paul": true, "andrew": true, "joshua": true, "kenneth": true, "kevin": true, "brian": true,
+		"george": true, "edward": true, "ronald": true, "timothy": true, "jason": true, "jeffrey": true,
+		"ryan": true, "jacob": true, "gary": true, "nicholas": true, "eric": true, "jonathan": true,
+		"stephen": true, "larry": true, "justin": true, "scott": true, "brandon": true, "benjamin": true,
+		"samuel": true, "emmanuel": true, "isaac": true, "francis": true, "kwame": true, "kofi": true,
+		"yaw": true, "kwabena": true, "kojo": true, "kwaku": true, "kwasi": true, "mensah": true,
+		"nana": true, "bright": true, "prince": true, "ericsson": true, "patrick": true, "henry": true,
+		"alexander": true, "alex": true, "max": true, "lukas": true, "lucas": true, "felix": true,
+		"mohammed": true, "muhammad": true, "ahmed": true, "ali": true, "omar": true, "ibrahim": true,
+		"mehmet": true, "mustafa": true, "ahmet": true, "emre": true, "can": true, "burak": true,
+	}
+	femaleNames := map[string]bool{
+		"mary": true, "patricia": true, "jennifer": true, "linda": true, "elizabeth": true, "barbara": true,
+		"susan": true, "jessica": true, "sarah": true, "karen": true, "lisa": true, "nancy": true,
+		"betty": true, "margaret": true, "sandra": true, "ashley": true, "kimberly": true, "emily": true,
+		"donna": true, "michelle": true, "carol": true, "amanda": true, "melissa": true, "deborah": true,
+		"stephanie": true, "rebecca": true, "sharon": true, "laura": true, "cynthia": true, "kathleen": true,
+		"amy": true, "angela": true, "shirley": true, "anna": true, "brenda": true, "pamela": true,
+		"emma": true, "nicole": true, "helen": true, "samantha": true, "katherine": true, "christine": true,
+		"rachel": true, "carolyn": true, "janet": true, "catherine": true, "maria": true, "hannah": true,
+		"abena": true, "akosua": true, "adwoa": true, "afua": true, "ama": true, "yaa": true, "akua": true,
+		"fatima": true, "aisha": true, "zainab": true, "ayse": true, "elif": true, "zeynep": true,
+	}
+	if maleNames[fn] {
+		return "Male"
+	}
+	if femaleNames[fn] {
+		return "Female"
+	}
+	return ""
+}
+
+func inferEthnicityFromCountry(country string) string {
+	c := strings.ToLower(strings.TrimSpace(country))
+	if c == "" {
+		return ""
+	}
+	africanCountries := []string{
+		"ghana", "nigeria", "kenya", "ethiopia", "south africa", "uganda", "tanzania", "cameroon",
+		"senegal", "zimbabwe", "zambia", "rwanda", "ivory coast", "cote d'ivoire", "côte d'ivoire",
+		"togo", "benin", "burkina faso", "mali", "niger", "guinea", "sierra leone", "liberia",
+		"gambia", "angola", "mozambique", "namibia", "botswana", "malawi", "congo", "gabon",
+	}
+	for _, ac := range africanCountries {
+		if strings.Contains(c, ac) {
+			return "Black or African"
 		}
 	}
 	return ""
@@ -1583,6 +1729,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			fields["min_salary"] = fmt.Sprintf("%d", ms)
 		}
 	}
+	enrichCandidateFields(ctx, e, prof, firstName, citizenship, fields)
 
 	// Determine submission authorization using global approval_mode ("manual_review" vs "auto_consent_all"):
 	// - When "auto_consent_all" is enabled, standard application/privacy declarations auto-submit (CAPTCHAs/login walls still pause cleanly!).

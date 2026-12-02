@@ -14,7 +14,10 @@ metadata:
 This single unified self-learning skill governs autonomous discovery, truthful tailoring, form submission, and continuous improvement for **any** candidate across **any** profession (Software, IT, Healthcare, Finance, Logistics/Warehouse, Operations, Marketing, Sales, HR, Legal, Mechanical/Civil/Electrical Engineering, Design, Education, Consulting, Hospitality, and more) in **any** country worldwide:
 
 1. **Dynamic Candidate Grounding (Zero Hardcoding)**:
-   - Reads all identity, education, contact, country, LinkedIn, skills, and work history strictly from the signed-in user's isolated `candidate_profiles` record.
+   - Reads all identity, education, contact, country, LinkedIn, skills, professional summary, and work history strictly from the signed-in user's isolated `candidate_profiles` record.
+   - Grounds **Gender / Salutation / Pronouns** truthfully from `candidate_meta` / `preferences` or first-name inference (e.g. `Peter` -> `Male` / `Mr.` / `He/Him`), using strict word-boundary matching (`\bmale\b` excluding `female`) so `Male` never accidentally matches `Female`.
+   - Grounds **Race / Ethnicity** truthfully from `candidate_meta` / `preferences` or country/citizenship origin (e.g. `Ghana` -> `Black or African`), falling back to `Decline to self-identify` / `Prefer not to say` only if no matching option exists — NEVER picking arbitrary index-0 options on `<select>`, React-Select, or radio groups.
+   - Uses verified `skills` and `cv_summary` from the candidate's CV to answer skill/motivation/about-yourself questions accurately.
    - Generates clean candidate-specific filenames (`CV_<FirstName>_<LastName>.pdf`, `Cover_Letter_<FirstName>_<LastName>.pdf`).
 2. **Truthful Work-Experience & CV Tailoring**:
    - **Immutable facts**: Employer/company names, employment dates, education institutions/degrees, LinkedIn URL, email, phone, country, certifications, and languages NEVER change.

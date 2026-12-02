@@ -305,11 +305,65 @@ export function classifyErrorFieldStrategy(label: string): string {
   if (/start date|earliest.*start|available.*start|eintritt/.test(s)) return "date_or_immediate";
   if (/ai policy|privacy notice|i confirm|i acknowledge|consent|gdpr|data processing|comfortable to undertake|outbound/.test(s)) return "affirmative_policy";
   if (/u\.s\.\s*citizen|us citizen|export control|former employee|ever been employed|convictions|cautions|restrictive covenant|non-compete|gaps? of/.test(s)) return "negative_declaration";
-  if (/race|ethnicity|gender|veteran|disability|how do you identify/.test(s)) return "eeo_decline";
-  if (/salutation|anrede|prefix/.test(s)) return "salutation";
+  if (/race|ethnicity|ethnic\s*origin|heritage/.test(s)) return "race_ethnicity";
+  if (/\bgender\b|\bsex\b|geschlecht|cinsiyet/.test(s)) return "gender";
+  if (/\bpronouns\b|pronomen/.test(s)) return "pronouns";
+  if (/veteran|disability|how do you identify/.test(s)) return "eeo_decline";
+  if (/salutation|anrede|prefix|title\s*\(mr/i.test(s)) return "salutation";
   if (/location|city|residence|stadt|şehir/.test(s)) return "location_city";
   if (/phone|telephone|mobile/.test(s)) return "phone";
   return "";
+}
+
+export function resolveCandidateGender(f: Record<string, string>): string {
+  if (f.gender && f.gender.trim()) return f.gender.trim();
+  const fn = (f.first_name || (f.full_name || "").split(/\s+/)[0] || "").toLowerCase().trim();
+  const male = new Set([
+    "peter", "john", "michael", "david", "daniel", "james", "robert", "william", "richard",
+    "joseph", "thomas", "charles", "christopher", "matthew", "anthony", "mark", "steven",
+    "paul", "andrew", "joshua", "kenneth", "kevin", "brian", "george", "edward", "timothy",
+    "jason", "jeffrey", "ryan", "jacob", "nicholas", "eric", "jonathan", "stephen", "justin",
+    "scott", "brandon", "benjamin", "samuel", "emmanuel", "isaac", "francis", "kwame", "kofi",
+    "yaw", "kwabena", "kojo", "kwaku", "kwasi", "mensah", "bright", "prince", "patrick", "henry",
+    "alexander", "alex", "max", "lukas", "lucas", "felix", "mohammed", "muhammad", "ahmed", "ali",
+    "omar", "ibrahim", "mehmet", "mustafa", "ahmet", "emre", "burak",
+  ]);
+  const female = new Set([
+    "mary", "patricia", "jennifer", "linda", "elizabeth", "barbara", "susan", "jessica", "sarah",
+    "karen", "lisa", "nancy", "betty", "margaret", "sandra", "ashley", "kimberly", "emily",
+    "donna", "michelle", "carol", "amanda", "melissa", "deborah", "stephanie", "rebecca",
+    "sharon", "laura", "cynthia", "kathleen", "amy", "angela", "anna", "emma", "nicole",
+    "helen", "samantha", "katherine", "christine", "rachel", "maria", "hannah", "abena",
+    "akosua", "adwoa", "afua", "ama", "yaa", "akua", "fatima", "aisha", "zainab", "ayse", "elif",
+  ]);
+  if (male.has(fn)) return "Male";
+  if (female.has(fn)) return "Female";
+  return "";
+}
+
+export function resolveCandidateSalutation(f: Record<string, string>): string {
+  if (f.salutation && f.salutation.trim()) return f.salutation.trim();
+  const g = resolveCandidateGender(f).toLowerCase();
+  if (g === "male") return "Mr.";
+  if (g === "female") return "Ms.";
+  return "Mx.";
+}
+
+export function resolveCandidatePronouns(f: Record<string, string>): string {
+  if (f.pronouns && f.pronouns.trim()) return f.pronouns.trim();
+  const g = resolveCandidateGender(f).toLowerCase();
+  if (g === "male") return "He/Him";
+  if (g === "female") return "She/Her";
+  return "Decline to self-identify";
+}
+
+export function resolveCandidateEthnicity(f: Record<string, string>): string {
+  if (f.ethnicity && f.ethnicity.trim()) return f.ethnicity.trim();
+  const c = `${f.citizenship || ""} ${f.country || ""}`.toLowerCase();
+  if (/\b(ghana|nigeria|kenya|ethiopia|south africa|uganda|tanzania|cameroon|senegal|zimbabwe|zambia|rwanda|ivory coast|cote d'ivoire|côte d'ivoire|togo|benin|burkina faso|mali|niger|guinea|sierra leone|liberia|gambia|angola|mozambique|namibia|botswana|malawi|congo|gabon)\b/.test(c)) {
+    return "Black or African";
+  }
+  return "Decline to self-identify";
 }
 
 export function resolveStrategyValue(strategy: string, label: string, inputType: string, f: Record<string, string>): string {
@@ -343,8 +397,14 @@ export function resolveStrategyValue(strategy: string, label: string, inputType:
       return "No";
     case "eeo_decline":
       return "Decline to self-identify";
+    case "gender":
+      return resolveCandidateGender(f) || "Prefer not to say";
+    case "pronouns":
+      return resolveCandidatePronouns(f);
+    case "race_ethnicity":
+      return resolveCandidateEthnicity(f);
     case "salutation":
-      return "Mx.";
+      return resolveCandidateSalutation(f);
     case "location_city":
       return f.city && f.country ? `${f.city}, ${f.country}` : (f.city || f.country || "");
     case "phone":
@@ -401,6 +461,12 @@ export function inferFieldKeyFromLabel(label: string): string {
   if (/\bnotice\s*period\b|\bkündigungsfrist\b|\bkuendigungsfrist\b|\bearliest\s*(possible\s*)?start\b|\beintritt\b|\bihbar\s*süresi\b|\bbaşlangıç\s*tarihi\b|\bpréavis\b|\bpreaviso\b|\bopzegtermijn\b|\buppsägningstid\b/.test(s)) return "notice_period";
   if (/\bcover\s*letter\b|\banschreiben\b|\bmotivation\b|\badditional\s*information\b|\bmessage\s*to\b|\bwhy\s*(do you want|are you interested)\b|\bön\s*yazı\b|\bon\s*yazi\b|\bniyet\s*mektubu\b|\blettre\s*de\s*motivation\b|\bcarta\s*de\s*presentación\b|\bmotivatiebrief\b|\bpersonligt\s*brev\b|\blist\s*motywacyjny\b/.test(s)) return "cover_letter";
   if (/\b(how|where)\s*did\s*you\s*(?:\w+\s+){0,2}(hear|find|learn|see)\b|\bfind\s*out\s*about\b|\bwhere\s*have\s*you\s*learned\b|\bwie\s*haben\s*sie\b|\bsource\b|\bwoher\b|\bnereden\s*duydunuz\b|\bbizi\s*nereden\b|\bcomment\s*avez-vous\b|\bcómo\s*supiste\b/.test(s)) return "source";
+  if (/\bsalutation\b|\banrede\b|\bprefix\b|\bhonorific\b/.test(s)) return "salutation";
+  if (/\bgender\b|\bgeschlecht\b|\bcinsiyet\b|\bsex\b/.test(s)) return "gender";
+  if (/\bpronouns\b|\bpronomen\b/.test(s)) return "pronouns";
+  if (/\brace\b|\bethnicity\b|\bethnic\s*origin\b|\bheritage\b/.test(s)) return "ethnicity";
+  if (/\b(technical\s*)?skills\b|\bcompetenc|\btechnologies\b|\btech\s*stack\b/.test(s)) return "skills_question";
+  if (/\babout\s*yourself\b|\bsummary\b|\bwhy\s*(should we hire|are you a good fit|do you want to work)\b/.test(s)) return "summary_question";
   return "";
 }
 
@@ -474,6 +540,18 @@ export function resolveTruthfulScreeningAnswer(fieldKey: string, label: string, 
       return (f.languages || "English").split(",")[0].trim() || "English";
     case "current_title":
       return f.current_title || f.current_role || f.headline || "";
+    case "gender":
+      return resolveCandidateGender(f) || "Decline to self-identify";
+    case "salutation":
+      return resolveCandidateSalutation(f);
+    case "pronouns":
+      return resolveCandidatePronouns(f);
+    case "ethnicity":
+      return resolveCandidateEthnicity(f);
+    case "skills_question":
+      return f.skills || "";
+    case "summary_question":
+      return f.cv_summary || f.cover_letter || "";
     default:
       return f[fieldKey] || "";
   }
