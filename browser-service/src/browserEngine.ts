@@ -136,7 +136,7 @@ export class BrowserEngine {
     return false;
   }
 
-  private async newPage(sessionId?: string, useStealth = false): Promise<{ page: Page; cleanup: () => Promise<void> }> {
+  private async newPage(sessionId?: string, useStealth = false, storageStatePath?: string): Promise<{ page: Page; cleanup: () => Promise<void> }> {
     if (sessionId && this.sessions.has(sessionId)) {
       const s = this.sessions.get(sessionId)!;
       return { page: s.page, cleanup: async () => { } };
@@ -159,12 +159,15 @@ export class BrowserEngine {
       return { page, cleanup: async () => { await ctx.close(); } };
     }
 
+    const validStorageState = storageStatePath && fs.existsSync(storageStatePath) ? storageStatePath : undefined;
+
     // Try Camoufox stealth engine if requested
     if (useStealth) {
       const cfBrowser = await this.ensureCamoufoxBrowser();
       if (cfBrowser) {
         const ctx = await cfBrowser.newContext({
           viewport: { width: 1366, height: 900 },
+          storageState: validStorageState,
           userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:131.0) Gecko/20100101 Firefox/131.0",
         });
         const page = await ctx.newPage();
@@ -176,6 +179,7 @@ export class BrowserEngine {
     const browser = await this.ensureBrowser();
     const ctx = await browser.newContext({
       viewport: { width: 1366, height: 900 },
+      storageState: validStorageState,
       userAgent: useStealth
         ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         : undefined,
@@ -556,7 +560,8 @@ export class BrowserEngine {
     const strategy = req.strategy || "direct";
     const reqDomain = (() => { try { return new URL(req.url).hostname; } catch { return ""; } })();
     const useStealth = req.engine === "camoufox" || this.shouldUseStealth(reqDomain, req.engine);
-    const { page: initialPage, cleanup } = await this.newPage(req.session_id, useStealth);
+    const joinStatePath = reqDomain.toLowerCase().includes("join.com") ? path.join(this.cfg.dataDir, "join_storage_state.json") : undefined;
+    const { page: initialPage, cleanup } = await this.newPage(req.session_id, useStealth, joinStatePath);
     let page: Page = initialPage;
     let activeFrame: Page | Frame = initialPage;
     let keepAliveForOtp = false;
@@ -848,10 +853,20 @@ export class BrowserEngine {
         // Wait for magic-link redirect (verify-login-link -> /apply/... or /talent/applications)
         if (/verify-login-link|loginToken/i.test(page.url())) {
           await page.waitForURL((u) => !/verify-login-link/i.test(u.toString()), { timeout: 12000 }).catch(() => { });
-          await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => { });
+          await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => { });
+          await dismissCookieBanner(page);
+          // Persist authenticated JOIN.com session cookies so older expired magic-link emails can reuse the live session!
+          if (joinStatePath && !/\/login|\/auth/i.test(page.url())) {
+            await page.context().storageState({ path: joinStatePath }).catch(() => { });
+          }
+        }
+        // If link landed on expired/login/overview page and we have a saved session, open the JOIN.com candidate dashboard directly!
+        if (!/\/apply\//i.test(page.url()) && !/\/talent\/applications/i.test(page.url()) && joinStatePath && fs.existsSync(joinStatePath)) {
+          await page.goto("https://join.com/talent/applications", { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { });
+          await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => { });
           await dismissCookieBanner(page);
         }
-        // If magic link landed on dashboard or job overview with a "Complete application" / "Bewerbung abschließen" button, click it!
+        // If on dashboard or job overview with a "Complete application" / "Bewerbung abschließen" button, click it!
         if (!/\/apply\//i.test(page.url())) {
           const resumeBtn = page.locator('a:has-text("Complete application"), button:has-text("Complete application"), a:has-text("Bewerbung abschließen"), button:has-text("Bewerbung abschließen"), a:has-text("Bewerbung fortsetzen"), button:has-text("Continue application"), a[href*="/apply/"]').first();
           if ((await resumeBtn.count().catch(() => 0)) > 0 && (await resumeBtn.isVisible().catch(() => false))) {
@@ -859,7 +874,7 @@ export class BrowserEngine {
               page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => { }),
               resumeBtn.click({ timeout: 4000 }).catch(() => { }),
             ]);
-            await page.waitForTimeout(1000);
+            await page.waitForTimeout(800);
           }
         }
 
@@ -1025,6 +1040,9 @@ export class BrowserEngine {
             break;
           }
 
+          if (joinStatePath && joinConfirmed) {
+            await page.context().storageState({ path: joinStatePath }).catch(() => { });
+          }
           const joinShot = await this.saveScreenshot(page, joinConfirmed ? "join_confirmed" : "join_wizard");
           this.learnedSkill.recordOutcome("join.com", joinConfirmed, joinConfirmed ? [] : ["JOIN.com wizard did not reach confirmation"]);
           return {
