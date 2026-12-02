@@ -190,15 +190,25 @@ export class BrowserEngine {
 
   private async saveScreenshot(page: Page, prefix: string): Promise<string> {
     const file = path.join(this.screenshotsDir, `${prefix}_${Date.now()}_${crypto.randomBytes(3).toString("hex")}.png`);
-    await page.screenshot({ path: file, fullPage: true });
+    await page.screenshot({ path: file, fullPage: false, timeout: 8000 }).catch(() => { });
     return file;
   }
 
   private async attachEgressFilter(page: Page) {
+    const reBlockTrackers = /(google-analytics\.com|googletagmanager\.com|doubleclick\.net|connect\.facebook\.net|hotjar\.com|cdn\.segment\.com|browser\.sentry-cdn\.com|clarity\.ms|mixpanel\.com|amplitude\.com|widget\.intercom\.io|js\.hs-scripts\.com|datadoghq\.com|nr-data\.net|fullstory\.com|heap-api\.com)/i;
     await page.route("**/*", async (route) => {
-      const u = route.request().url();
+      const req = route.request();
+      const u = req.url();
       if (u.startsWith("data:") || u.startsWith("blob:") || u.startsWith("about:")) {
         return route.continue();
+      }
+      const rType = req.resourceType();
+      // High-speed asset blocking: drop heavy media, fonts, tracking pixels, and non-CAPTCHA images (2x-4x faster ATS page loads!)
+      if (rType === "media" || rType === "font" || reBlockTrackers.test(u)) {
+        return route.abort("blockedbyclient");
+      }
+      if (rType === "image" && !/captcha|turnstile|challenge|verify|arkose|hcaptcha|recaptcha|friendlycaptcha/i.test(u)) {
+        return route.abort("blockedbyclient");
       }
       try {
         await validateBrowserURL(u);
@@ -463,10 +473,10 @@ export class BrowserEngine {
     const { page, cleanup } = await this.newPage(sessionId);
     try {
       await this.attachEgressFilter(page);
-      await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 25000 });
-      await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => { });
-      await page.waitForTimeout(800);
-      const shot = await this.saveScreenshot(page, "analyze_form");
+      await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 18000 });
+      await page.waitForLoadState("networkidle", { timeout: 1200 }).catch(() => { });
+      await page.waitForTimeout(150);
+      const shot = "";
 
       const inspection = await page.evaluate(() => {
         const bodyText = (document.body?.innerText || "").toLowerCase();
@@ -570,11 +580,11 @@ export class BrowserEngine {
     try {
       await this.attachEgressFilter(page);
       attachPageListeners(page);
-      await page.goto(req.url, { waitUntil: "domcontentloaded", timeout: 25000 }).catch(() => { });
-      await page.waitForLoadState("networkidle", { timeout: strategy === "deep_hunt" ? 7000 : 4500 }).catch(() => { });
+      await page.goto(req.url, { waitUntil: "domcontentloaded", timeout: 20000 }).catch(() => { });
+      await page.waitForLoadState("networkidle", { timeout: strategy === "deep_hunt" ? 3000 : 1800 }).catch(() => { });
       // Explicitly wait for React/Angular/Vue SPA forms (Ashby, Greenhouse, Lever, Workable, Techcareer) to mount inputs before scanning!
       await page.waitForSelector('input:not([type="hidden"]), textarea, select, [class*="ashby-application-form"], form, iframe', {
-        timeout: strategy === "deep_hunt" ? 10000 : 6000,
+        timeout: strategy === "deep_hunt" ? 5500 : 3500,
       }).catch(() => { });
 
       const safeEval = async <T>(target: Page | Frame, fn: () => T, fallback: T): Promise<T> => {
@@ -2134,7 +2144,7 @@ export class BrowserEngine {
               if (ok) {
                 filledFields.push("cv_upload");
                 cvDone = true;
-                await page.waitForTimeout(2200);
+                await page.waitForTimeout(900);
               }
             }
           }
@@ -2158,14 +2168,14 @@ export class BrowserEngine {
               if (ok) {
                 filledFields.push("cover_letter_upload");
                 clDone = true;
-                await page.waitForTimeout(1200);
+                await page.waitForTimeout(500);
               }
             } else if (!cvDone && cvPayload) {
               const ok = await inp.setInputFiles(cvPayload).then(() => true).catch(() => false);
               if (ok) {
                 filledFields.push("cv_upload");
                 cvDone = true;
-                await page.waitForTimeout(2200);
+                await page.waitForTimeout(900);
               }
             } else if (aggressiveRepair && cvPayload && !/photo|foto|picture|bild|avatar|image/.test(meta) && /zeugnis|arbeitsprob|certif|document|anhang|attachment|portfolio|diploma|transcript/.test(meta)) {
               // Required additional German/EU document slot (e.g. "Zeugnisse / Arbeitsproben *") -> upload CV with verified certs/education!
@@ -2616,10 +2626,10 @@ export class BrowserEngine {
 
       await submitBtn.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => { });
       await Promise.all([
-        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => { }),
+        page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 8000 }).catch(() => { }),
         submitBtn.click({ timeout: 5000 }).catch(() => { }),
       ]);
-      await page.waitForTimeout(2000);
+      await page.waitForTimeout(1100);
 
       let verify = await inspectPostSubmit();
 

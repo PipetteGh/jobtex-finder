@@ -25,12 +25,17 @@ type Client struct {
 }
 
 func NewClient(baseURL, token string, store *db.Store) *Client {
+	transport := &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 24,
+		IdleConnTimeout:     90 * time.Second,
+	}
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   token,
-		http:    &http.Client{Timeout: 150 * time.Second},
+		http:    &http.Client{Timeout: 120 * time.Second, Transport: transport},
 		store:   store,
-		sem:     make(chan struct{}, 4), // Cap concurrent Chromium pages at 4 so Windows Playwright never starves or hits Client.Timeout!
+		sem:     make(chan struct{}, 10), // High-throughput concurrency (10 parallel browser tabs across tasks)
 	}
 }
 

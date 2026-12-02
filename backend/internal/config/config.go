@@ -66,7 +66,7 @@ func Load() (*Config, error) {
 		EmbeddedPGPort:        55432,
 		BrowserServiceURL:     "http://127.0.0.1:9388",
 		UntrustedBoundary:     true,
-		DefaultWorkerCount:    4,
+		DefaultWorkerCount:    8,
 		DefaultMaxTokens:      2_000_000,
 		DefaultMaxSpendUSD:    25.0,
 		MaxUploadBytes:        20 * 1024 * 1024, // 20 MiB
