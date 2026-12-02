@@ -1462,6 +1462,42 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 			return nil, nil, err
 		}
 
+		// Pre-flight Submittability Gate: ONLY prepare tailored CV & cover letter when the role is actually submittable!
+		if strings.TrimSpace(appURL) == "" {
+			return map[string]any{"summary": "Skipped CV preparation: no application URL for " + title, "skipped_unsubmittable": true}, nil, nil
+		}
+		if e.browser != nil {
+			aCtx, aCancel := context.WithTimeout(ctx, 30*time.Second)
+			analysis, aErr := e.browser.AnalyzeForm(aCtx, nil, nil, &ci.TaskID, workerID, appURL)
+			aCancel()
+			if aErr != nil {
+				return map[string]any{"summary": fmt.Sprintf("Skipped CV preparation for %s @ %s: URL unreachable/unsubmittable (%v)", title, emp, aErr), "skipped_unsubmittable": true}, nil, nil
+			}
+			if analysis != nil {
+				if analysis.HasCaptchaOrMFA {
+					return map[string]any{"summary": fmt.Sprintf("Skipped CV preparation for %s @ %s: interactive CAPTCHA/MFA gate detected", title, emp), "skipped_unsubmittable": true}, nil, nil
+				}
+				if analysis.RequiresAuthentication {
+					hasSavedSession := false
+					if parsedU, pErr := url.Parse(appURL); pErr == nil && parsedU.Hostname() != "" {
+						host := strings.TrimPrefix(strings.ToLower(parsedU.Hostname()), "www.")
+						var sid string
+						if e.store.Pool.QueryRow(ctx, `SELECT id FROM browser_sessions WHERE auth_status='authenticated' AND (LOWER(TRIM(LEADING 'www.' FROM domain))=$1 OR $1 LIKE '%.' || LOWER(TRIM(LEADING 'www.' FROM domain))) LIMIT 1`, host).Scan(&sid) == nil && sid != "" {
+							hasSavedSession = true
+						}
+					}
+					if !hasSavedSession {
+						return map[string]any{"summary": fmt.Sprintf("Skipped CV preparation for %s @ %s: login wall requires authentication", title, emp), "skipped_unsubmittable": true}, nil, nil
+					}
+				}
+				lu := strings.ToLower(appURL)
+				isKnownATS := strings.Contains(lu, "greenhouse.io") || strings.Contains(lu, "lever.co") || strings.Contains(lu, "ashbyhq.com") || strings.Contains(lu, "workable.com") || strings.Contains(lu, "recruitee.com") || strings.Contains(lu, "arbeitnow.") || strings.Contains(lu, "join.com") || strings.Contains(lu, "gh_jid=")
+				if !analysis.FormFound && !isKnownATS {
+					return map[string]any{"summary": fmt.Sprintf("Skipped CV preparation for %s @ %s: no submittable application form detected", title, emp), "skipped_unsubmittable": true}, nil, nil
+				}
+			}
+		}
+
 		// Detect preferred language (German if DACH German-only description, else English)
 		lang := "en"
 		if strings.Contains(strings.ToLower(desc), "bewerbung") && !strings.Contains(strings.ToLower(desc), "english") {

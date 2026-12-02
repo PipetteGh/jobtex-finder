@@ -178,6 +178,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		SelectedPortals    []string `json:"selected_portals"`
 		ScheduleCron       string   `json:"schedule_cron"`
 		AutoStart          bool     `json:"auto_start"`
+		MaxAgeHours        int      `json:"max_age_hours"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid task payload")
@@ -231,6 +232,9 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.RequireVisa {
 		goal.RequireVisa = true
+	}
+	if body.MaxAgeHours > 0 {
+		goal.MaxAgeHours = body.MaxAgeHours
 	}
 	goal.UnlimitedTarget = body.UnlimitedTarget
 
