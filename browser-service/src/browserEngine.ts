@@ -860,21 +860,47 @@ export class BrowserEngine {
             await page.context().storageState({ path: joinStatePath }).catch(() => { });
           }
         }
-        // If link landed on expired/login/overview page and we have a saved session, open the JOIN.com candidate dashboard directly!
-        if (!/\/apply\//i.test(page.url()) && !/\/talent\/applications/i.test(page.url()) && joinStatePath && fs.existsSync(joinStatePath)) {
-          await page.goto("https://join.com/talent/applications", { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { });
-          await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => { });
-          await dismissCookieBanner(page);
-        }
-        // If on dashboard or job overview with a "Complete application" / "Bewerbung abschließen" button, click it!
+        // If on dashboard or job overview, intercept GetTalentApplications GraphQL or find exact /apply/ link to resume an INCOMPLETE application!
         if (!/\/apply\//i.test(page.url())) {
-          const resumeBtn = page.locator('a:has-text("Complete application"), button:has-text("Complete application"), a:has-text("Bewerbung abschließen"), button:has-text("Bewerbung abschließen"), a:has-text("Bewerbung fortsetzen"), button:has-text("Continue application"), a[href*="/apply/"]').first();
-          if ((await resumeBtn.count().catch(() => 0)) > 0 && (await resumeBtn.isVisible().catch(() => false))) {
-            await Promise.all([
-              page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => { }),
-              resumeBtn.click({ timeout: 4000 }).catch(() => { }),
-            ]);
-            await page.waitForTimeout(800);
+          const incompleteApplyUrls: string[] = [];
+          const gqlHandler = async (res: any) => {
+            try {
+              if (!res.url().includes("graphql") || res.status() !== 200) return;
+              const j = await res.json().catch(() => null);
+              const list = j?.data?.talentApplications?.nodes || j?.data?.talentApplications || j?.data?.applications || [];
+              if (Array.isArray(list)) {
+                for (const item of list) {
+                  if (String(item?.status || "").toUpperCase() === "INCOMPLETE") {
+                    const dom = item?.job?.company?.domain || item?.company?.domain || "";
+                    const jid = item?.job?.id || item?.jobId || "";
+                    const aid = item?.id || "";
+                    if (dom && jid && aid) {
+                      incompleteApplyUrls.push(`https://join.com/companies/${dom}/${jid}/apply/${aid}/cv`);
+                    }
+                  }
+                }
+              }
+            } catch { }
+          };
+          page.on("response", gqlHandler);
+          await page.goto("https://join.com/talent/applications", { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { });
+          await page.waitForLoadState("networkidle", { timeout: 4000 }).catch(() => { });
+          await page.waitForTimeout(800);
+          page.off("response", gqlHandler);
+          await dismissCookieBanner(page);
+
+          if (incompleteApplyUrls.length > 0) {
+            await page.goto(incompleteApplyUrls[0], { waitUntil: "domcontentloaded", timeout: 15000 }).catch(() => { });
+            await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => { });
+          } else {
+            const resumeBtn = page.locator('a[href*="/apply/"]:visible, a:has-text("Complete application"):visible, button:has-text("Complete application"):visible, a:has-text("Bewerbung abschließen"):visible, button:has-text("Bewerbung abschließen"):visible').first();
+            if ((await resumeBtn.count().catch(() => 0)) > 0) {
+              await Promise.all([
+                page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => { }),
+                resumeBtn.click({ timeout: 4000 }).catch(() => { }),
+              ]);
+              await page.waitForTimeout(800);
+            }
           }
         }
 
