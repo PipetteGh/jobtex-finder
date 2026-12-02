@@ -1026,6 +1026,20 @@ func enrichCandidateFields(ctx context.Context, e *Engine, prof *candidate.FullP
 	if strings.TrimSpace(prof.ProfessionalSummary) != "" {
 		fields["cv_summary"] = strings.TrimSpace(prof.ProfessionalSummary)
 	}
+	// Sanitize placeholder current_role/current_title (e.g. "jobtex") using verified Experience or Headline
+	cleanRole := strings.ToLower(strings.TrimSpace(fields["current_role"]))
+	if cleanRole == "" || cleanRole == "jobtex" || cleanRole == "test" || cleanRole == "n/a" || cleanRole == "none" {
+		realTitle := ""
+		if len(prof.Experience) > 0 && strings.TrimSpace(prof.Experience[0].JobTitle) != "" {
+			realTitle = strings.TrimSpace(prof.Experience[0].JobTitle)
+		} else if strings.TrimSpace(prof.Headline) != "" {
+			realTitle = strings.TrimSpace(strings.Split(prof.Headline, "|")[0])
+		}
+		if realTitle != "" {
+			fields["current_role"] = realTitle
+			fields["current_title"] = realTitle
+		}
+	}
 	if len(prof.Skills) > 0 {
 		var sk []string
 		for i, s := range prof.Skills {
@@ -1987,41 +2001,48 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 			}
 		}
 		hasUnknownDomOpportunity := resp != nil && resp.DOMSnapshot != nil && !isDeadAggregator && !strings.Contains(lowDiag, "404") && !strings.Contains(lowDiag, "expired") && (snapClicks >= 2 || snapInputs >= 2)
-		if e.router != nil && step == 0 && (hasFillableFormIssue || hasUnknownDomOpportunity) {
+		if e.router != nil && step < 3 && (hasFillableFormIssue || hasUnknownDomOpportunity) {
 			domJSON := ""
 			if resp.DOMSnapshot != nil {
 				if b, jErr := json.Marshal(resp.DOMSnapshot); jErr == nil {
 					domJSON = string(b)
-					if len(domJSON) > 3200 {
-						domJSON = domJSON[:3200]
+					if len(domJSON) > 4800 {
+						domJSON = domJSON[:4800]
 					}
 				}
 			}
+			candFacts := fmt.Sprintf("Name=%s | Gender=%s | Salutation=%s | Pronouns=%s | Ethnicity=%s | Citizenship=%s | Country=%s | City=%s | CurrentTitle=%s | Employer=%s | YOE=%s | Languages=%s | Education=%s (%s) | Skills=%s",
+				fields["full_name"], fields["gender"], fields["salutation"], fields["pronouns"], fields["ethnicity"],
+				fields["citizenship"], fields["country"], fields["city"], fields["current_title"], fields["current_employer"],
+				fields["years_of_experience"], fields["languages"], fields["degree"], fields["school"], fields["skills"])
 			pCtx, pCancel := context.WithTimeout(ctx, 45*time.Second)
 			if _, lErr := e.router.CompleteJSON(pCtx, llm.ChatRequest{
 				TaskID:       ci.TaskID,
 				WorkerID:     workerID,
 				AgentRole:    "planner",
-				SystemPrompt: `You are Jobtex-Finder's Zero-Shot Universal Website Adapter & ARTEX Replanner. Given a failed/unknown job page and its live DOM snapshot (clickables, inputs, iframes), output ONLY valid JSON:
-{"diagnosis":"root cause","next_strategy":"dom_guided|deep_hunt|field_repair|ats_web_search_fallback","click_selectors":[],"selector_values":{},"submit_selector":"","field_overrides":{},"reasoning":"concrete tactical fix"}
+				SystemPrompt: `You are Jobtex-Finder's Zero-Shot Universal Website Adapter & Self-Learning ARTEX Replanner (Loopy Observe->Choose->Act->Verify loop).
+Given a failed/unconfirmed job page, its live DOM snapshot (clickables, inputs, select options, radio groups, errors, iframes), and the candidate's VERIFIED CV/profile facts, output ONLY valid JSON:
+{"diagnosis":"root cause","next_strategy":"dom_guided|deep_hunt|field_repair|stealth_camoufox|ats_web_search_fallback","click_selectors":[],"selector_values":{},"submit_selector":"","field_overrides":{},"reasoning":"concrete tactical fix"}
 Rules:
-- Use "dom_guided" whenever the live DOM snapshot reveals an Apply/Tab/Form button selector to click ("click_selectors"), specific unfilled input selectors to populate ("selector_values", strictly truthful to candidate facts), or a custom Submit button ("submit_selector").
-- Use "deep_hunt" to chase popups/iframes; "field_repair" for standard validation retries; "ats_web_search_fallback" only when the page has no form and no Apply trigger at all.
+- ALWAYS ground every answer strictly in the Candidate Verified Facts provided (e.g. Gender, Salutation, Ethnicity/Race from citizenship/country, Languages, YOE, Skills, Education). NEVER invent wrong demographics or qualifications!
+- Use "dom_guided" whenever the live DOM snapshot reveals an Apply/Tab/Next/Form button selector ("click_selectors"), specific unfilled input/select/radio selectors to populate ("selector_values"), or a custom Submit button ("submit_selector").
+- Use "stealth_camoufox" when the page appears bot-blocked, empty SPA, 403, or Access Denied.
+- Use "deep_hunt" to chase popups/iframes; "field_repair" for standard validation retries; "ats_web_search_fallback" only when no form and no Apply trigger exist.
 - NEVER invent selectors not present in the DOM snapshot; NEVER attempt to bypass CAPTCHA/login walls.`,
 				Messages: []llm.ChatMessage{{
 					Role: "user",
-					Content: fmt.Sprintf("Attempt #%d failed.\nRole: %s @ %s\nURL: %s\nAlready Tried: %v\nError/Outcome: %s\nFilled Fields: %v\nMissing Fields: %v\nLive DOM Snapshot: %s",
-						step+1, pos, emp, currentURL, triedStrategies, errMsg,
+					Content: fmt.Sprintf("Attempt #%d failed.\nRole: %s @ %s\nURL: %s\nAlready Tried: %v\nCandidate Verified Facts: %s\nError/Outcome: %s\nFilled Fields: %v\nMissing Fields: %v\nLive DOM Snapshot: %s",
+						step+1, pos, emp, currentURL, triedStrategies, candFacts, errMsg,
 						func() []string { if resp != nil { return resp.FilledFields }; return nil }(),
 						func() []string { if resp != nil { return resp.MissingFields }; return nil }(),
 						domJSON),
 				}},
 			}, &llmPlan); lErr == nil {
 				llmRationale = strings.TrimSpace(llmPlan.Diagnosis + " -> " + llmPlan.Reasoning)
-				// Apply truthful safe field overrides suggested by Ollama (never overwrite email/name)
+				// Apply truthful safe field overrides suggested by Ollama (never overwrite email/name/gender/ethnicity)
 				for k, v := range llmPlan.FieldOverrides {
 					lk := strings.ToLower(strings.TrimSpace(k))
-					if lk != "" && strings.TrimSpace(v) != "" && lk != "email" && lk != "full_name" && lk != "first_name" && lk != "last_name" {
+					if lk != "" && strings.TrimSpace(v) != "" && lk != "email" && lk != "full_name" && lk != "first_name" && lk != "last_name" && lk != "gender" && lk != "ethnicity" {
 						fields[lk] = strings.TrimSpace(v)
 					}
 				}
@@ -2039,8 +2060,9 @@ Rules:
 			pCancel()
 		}
 
-		// Choose next distinct strategy: honor Ollama's deep-thinking zero-shot DOM choice first if untried, else deterministic escalation!
+		// Choose next distinct strategy: honor Ollama's deep-thinking zero-shot DOM choice first, then stealth_camoufox / deep_hunt / field_repair / ats_web_search_fallback!
 		noForm := lastErr != nil || resp == nil || !resp.Submitted || strings.Contains(lowDiag, "no application form") || strings.Contains(lowDiag, "no employer application form") || strings.Contains(lowDiag, "submit button not found")
+		looksBotBlocked := strings.Contains(lowDiag, "403") || strings.Contains(lowDiag, "access denied") || strings.Contains(lowDiag, "blocked") || strings.Contains(lowDiag, "cloudflare") || (snapClicks == 0 && snapInputs == 0 && noForm)
 		hasStrat := func(s string) bool {
 			for _, x := range triedStrategies {
 				if x == s {
@@ -2061,10 +2083,12 @@ Rules:
 
 		nextStrategy := ""
 		llmChoice := strings.ToLower(strings.TrimSpace(llmPlan.NextStrategy))
-		if domActions != nil && !hasStrat("dom_guided") {
+		if domActions != nil && step < 2 {
 			nextStrategy = "dom_guided"
-		} else if (llmChoice == "deep_hunt" || llmChoice == "field_repair" || llmChoice == "ats_web_search_fallback") && !hasStrat(llmChoice) {
+		} else if (llmChoice == "stealth_camoufox" || llmChoice == "deep_hunt" || llmChoice == "field_repair" || llmChoice == "ats_web_search_fallback") && !hasStrat(llmChoice) {
 			nextStrategy = llmChoice
+		} else if looksBotBlocked && !hasStrat("stealth_camoufox") {
+			nextStrategy = "stealth_camoufox"
 		} else if noForm && !hasStrat("deep_hunt") {
 			nextStrategy = "deep_hunt"
 		} else if !noForm && !hasStrat("field_repair") {

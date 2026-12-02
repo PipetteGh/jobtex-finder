@@ -717,7 +717,7 @@ export class BrowserEngine {
               el.getAttribute("placeholder") ||
               el.getAttribute("name") ||
               "";
-            inputs.push({
+            const item: Record<string, unknown> = {
               tag,
               type,
               role: el.getAttribute("role") || "",
@@ -725,16 +725,44 @@ export class BrowserEngine {
               required: el.hasAttribute("required") || el.getAttribute("aria-required") === "true",
               filled: Boolean((el as HTMLInputElement).value && (el as HTMLInputElement).value.trim()),
               selector: cssSel(el),
-            });
+            };
+            if (tag === "select") {
+              item.options = Array.from((el as HTMLSelectElement).options || [])
+                .map((o) => (o.text || "").trim())
+                .filter(Boolean)
+                .slice(0, 12);
+            }
+            inputs.push(item);
           }
+          const radios: Array<Record<string, unknown>> = [];
+          const radioGroups = new Map<string, Element[]>();
+          for (const r of queryAllDeep('input[type="radio"], [role="radio"]')) {
+            const grpKey = r.getAttribute("name") || r.closest('[role="radiogroup"], fieldset, [class*="question" i]')?.getAttribute("id") || "group";
+            const arr = radioGroups.get(grpKey) || [];
+            arr.push(r);
+            radioGroups.set(grpKey, arr);
+          }
+          radioGroups.forEach((els, key) => {
+            if (radios.length >= 10 || els.length === 0) return;
+            const wrap = els[0].closest('fieldset, [role="radiogroup"], [class*="question" i], .field, .form-group');
+            const qLabel = (wrap?.querySelector("legend, label, h2, h3, p")?.textContent || key).replace(/\s+/g, " ").trim().slice(0, 90);
+            const opts = els.map((e) => ((e.id ? document.querySelector(`label[for="${CSS.escape(e.id)}"]`)?.textContent : "") || e.textContent || e.getAttribute("value") || "").replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 8);
+            radios.push({ group: key, label: qLabel, options: opts });
+          });
+          const errors = Array.from(document.querySelectorAll('[role="alert"], .error, .field-error, .invalid-feedback, [class*="error-message" i]'))
+            .map((e) => (e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120))
+            .filter((t) => t.length >= 4)
+            .slice(0, 6);
           return {
             url: window.location.href,
             title: (document.title || "").slice(0, 100),
             language: document.documentElement?.lang || "",
             clickables,
             inputs,
+            radios,
+            errors,
           };
-        }, { url: page.url(), title: "", language: "", clickables: [], inputs: [] });
+        }, { url: page.url(), title: "", language: "", clickables: [], inputs: [], radios: [], errors: [] });
         const iframes = page.frames()
           .filter((f) => f !== page.mainFrame())
           .map((f) => f.url())
@@ -1258,6 +1286,12 @@ export class BrowserEngine {
               if (!match) {
                 match = opts.find((o) => !isPlaceholder(o) && /decline|prefer not|rather not|not to say|undisclosed/i.test(o.text || ""));
               }
+            }
+            if (!match && /turkiye|turkey|türkiye/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(turkey|turkiye|türkiye)\b/i.test(o.text || ""));
+            }
+            if (!match && /ghana/i.test(low)) {
+              match = opts.find((o) => !isPlaceholder(o) && /\b(ghana|ghanaian)\b/i.test(o.text || ""));
             }
             if (!match && !/^(male|female|black or african)$/i.test(low)) {
               match = opts.find((o) => !isPlaceholder(o) && (o.text || "").toLowerCase().includes(low));
