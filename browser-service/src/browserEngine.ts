@@ -827,6 +827,215 @@ export class BrowserEngine {
       await page.waitForTimeout(450 + Math.floor(Math.random() * 400));
       await dismissCookieBanner(page);
 
+      // ═══════════════════════════════════════════════════════════════
+      // DEDICATED JOIN.COM MAGIC-LINK & MULTI-STEP WIZARD HANDLER
+      // Must run BEFORE findFormFrame() because JOIN.com wizard pages
+      // (/apply/cv, /apply/startAvailability, /apply/question-*, /apply/review)
+      // use Chakra UI [role="radio"] tiles with NO email/name <input> fields!
+      // ═══════════════════════════════════════════════════════════════
+      const initialJoinHost = (() => { try { return new URL(page.url()).hostname.toLowerCase(); } catch { return ""; } })();
+      if (initialJoinHost.includes("join.com")) {
+        // Wait for magic-link redirect (verify-login-link -> /apply/... or /talent/applications)
+        if (/verify-login-link|loginToken/i.test(page.url())) {
+          await page.waitForURL((u) => !/verify-login-link/i.test(u.toString()), { timeout: 12000 }).catch(() => { });
+          await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => { });
+          await dismissCookieBanner(page);
+        }
+        // If magic link landed on dashboard or job overview with a "Complete application" / "Bewerbung abschließen" button, click it!
+        if (!/\/apply\//i.test(page.url())) {
+          const resumeBtn = page.locator('a:has-text("Complete application"), button:has-text("Complete application"), a:has-text("Bewerbung abschließen"), button:has-text("Bewerbung abschließen"), a:has-text("Bewerbung fortsetzen"), button:has-text("Continue application"), a[href*="/apply/"]').first();
+          if ((await resumeBtn.count().catch(() => 0)) > 0 && (await resumeBtn.isVisible().catch(() => false))) {
+            await Promise.all([
+              page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 10000 }).catch(() => { }),
+              resumeBtn.click({ timeout: 4000 }).catch(() => { }),
+            ]);
+            await page.waitForTimeout(1000);
+          }
+        }
+
+        if (/\/apply\//i.test(page.url())) {
+          const joinFilled: string[] = [];
+          let joinSteps = 0;
+          let joinSubmitted = false;
+          let joinConfirmed = false;
+          let joinConfirmText = "";
+          const jf: Record<string, string> = { ...(req.fields || {}) };
+
+          for (let jStep = 0; jStep < 15; jStep++) {
+            await page.waitForTimeout(900 + Math.floor(Math.random() * 400));
+            await dismissCookieBanner(page);
+            if (await detectChallenge()) {
+              const shot = await this.saveScreenshot(page, "join_challenge");
+              return {
+                ok: true, submitted: false, confirmed: false, challenge_detected: true,
+                screenshot_path: shot, final_url: page.url(), strategy_used: strategy,
+                filled_fields: joinFilled, missing_fields: [] as string[], validation_errors: [] as string[],
+                steps_completed: joinSteps,
+              };
+            }
+
+            const curUrl = page.url();
+            const bodyTxt = await page.evaluate(() => (document.body?.innerText || "").trim()).catch(() => "");
+            const bodyLow = bodyTxt.toLowerCase();
+
+            // Check if already confirmed/completed!
+            if (/bewerbung.*gesendet|bewerbung.*abgeschlossen|bewerbung.*eingegangen|application.*sent|application.*submitted|successfully applied|thank you for applying|vielen dank für deine bewerbung/i.test(bodyLow) || /\/apply\/(success|confirmation|complete)/i.test(curUrl)) {
+              joinSubmitted = true;
+              joinConfirmed = true;
+              joinConfirmText = bodyTxt.slice(0, 800);
+              break;
+            }
+
+            // Final Review Page -> Click "Bestätigen & bewerben" / "Confirm & apply"
+            const confirmBtn = page.locator('button:has-text("Bestätigen & bewerben"):visible, button:has-text("Confirm & apply"):visible, button:has-text("Confirm and apply"):visible, button:has-text("Bewerbung absenden"):visible, button:has-text("Submit application"):visible').first();
+            if (/\/apply\/review/i.test(curUrl) || (await confirmBtn.count().catch(() => 0)) > 0) {
+              if ((await confirmBtn.count().catch(() => 0)) > 0) {
+                if (req.submit) {
+                  await Promise.all([
+                    page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 12000 }).catch(() => { }),
+                    confirmBtn.click({ timeout: 5000 }).catch(() => { }),
+                  ]);
+                  await page.waitForTimeout(2200);
+                  joinSteps += 1;
+                  joinSubmitted = true;
+                  joinFilled.push("join_wizard_submitted");
+                  const afterTxt = await page.evaluate(() => (document.body?.innerText || "").trim()).catch(() => "");
+                  const afterUrl = page.url();
+                  if (!/\/apply\/review/i.test(afterUrl) || /gesendet|abgeschlossen|submitted|sent|thank you|vielen dank|talent\/applications/i.test(afterTxt.toLowerCase() + " " + afterUrl.toLowerCase())) {
+                    joinConfirmed = true;
+                    joinConfirmText = afterTxt.slice(0, 800) || `JOIN.com application confirmed (${afterUrl})`;
+                  }
+                }
+                break;
+              }
+            }
+
+            // Salary expectation step
+            const salaryInput = page.locator('input[name="salaryExpectationAmount"]:visible, input[name*="salary" i]:visible').first();
+            if ((await salaryInput.count().catch(() => 0)) > 0) {
+              const salaryVal = jf.min_salary || "55000";
+              await salaryInput.click({ timeout: 2000 }).catch(() => { });
+              await salaryInput.fill(salaryVal).catch(() => { });
+              await salaryInput.dispatchEvent("input").catch(() => { });
+              await salaryInput.dispatchEvent("change").catch(() => { });
+              joinFilled.push("join_salary_expectation");
+              const weiterBtn = page.locator('button:has-text("Weiter"):visible, button:has-text("Next"):visible, button:has-text("Continue"):visible').first();
+              if ((await weiterBtn.count().catch(() => 0)) > 0) {
+                await weiterBtn.click({ timeout: 3000 }).catch(() => { });
+              }
+              joinSteps += 1;
+              continue;
+            }
+
+            // Chakra UI [role="radio"] tile selection steps (startAvailability, screening questions)
+            const radioTiles = page.locator('[role="radio"]:visible');
+            const radioCount = await radioTiles.count().catch(() => 0);
+            if (radioCount > 0) {
+              const alreadySelected = await page.locator('[role="radio"][aria-checked="true"]').count().catch(() => 0);
+              if (alreadySelected === 0) {
+                let picked = false;
+                if (/start|availability|verfügbar|beginn|eintritt/i.test(bodyLow)) {
+                  const sofort = page.locator('[role="radio"]:has-text("Sofort"), [role="radio"]:has-text("Immediately"), [role="radio"]:has-text("Ab sofort"), [role="radio"]:has-text("ASAP")').first();
+                  if ((await sofort.count().catch(() => 0)) > 0) {
+                    await sofort.click({ timeout: 2500 }).catch(() => { });
+                    picked = true;
+                    joinFilled.push("join_start_availability");
+                  }
+                }
+                if (!picked && /\b(ja|nein|yes|no)\b/i.test(bodyTxt)) {
+                  const isNegQ = /non-compete|restrictive|criminal|convictions|previously worked|former employee|ever been|terminated/i.test(bodyLow);
+                  const targetLoc = isNegQ
+                    ? page.locator('[role="radio"]:has-text("Nein"), [role="radio"]:has-text("No")').first()
+                    : page.locator('[role="radio"]:has-text("Ja"), [role="radio"]:has-text("Yes")').first();
+                  if ((await targetLoc.count().catch(() => 0)) > 0) {
+                    await targetLoc.click({ timeout: 2500 }).catch(() => { });
+                    picked = true;
+                    joinFilled.push(isNegQ ? "join_q_no" : "join_q_yes");
+                  }
+                }
+                if (!picked && /erfahrung|experience|kenntnis|knowledge|years|jahre/i.test(bodyLow)) {
+                  const expTile = page.locator('[role="radio"]:has-text("5"), [role="radio"]:has-text("3"), [role="radio"]:has-text("Ja"), [role="radio"]:has-text("Yes")').first();
+                  if ((await expTile.count().catch(() => 0)) > 0) {
+                    await expTile.click({ timeout: 2500 }).catch(() => { });
+                    picked = true;
+                    joinFilled.push("join_experience");
+                  }
+                }
+                if (!picked) {
+                  await radioTiles.first().click({ timeout: 2500 }).catch(() => { });
+                  joinFilled.push("join_radio_option");
+                }
+              }
+              await page.waitForTimeout(1000);
+              // Click Weiter if tile click did not auto-advance
+              if (page.url() === curUrl) {
+                const weiterBtn = page.locator('button:has-text("Weiter"):visible, button:has-text("Next"):visible, button:has-text("Continue"):visible').first();
+                if ((await weiterBtn.count().catch(() => 0)) > 0) {
+                  await weiterBtn.click({ timeout: 3000 }).catch(() => { });
+                }
+              }
+              joinSteps += 1;
+              continue;
+            }
+
+            // Text/number/textarea question steps
+            const joinTextInput = page.locator('input[type="text"]:visible, input[type="number"]:visible, textarea:visible').first();
+            if ((await joinTextInput.count().catch(() => 0)) > 0) {
+              const curVal = await joinTextInput.inputValue().catch(() => "");
+              if (!curVal.trim()) {
+                const inputLabel = await joinTextInput.evaluate((el) => {
+                  const lbl = el.id ? document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent : "";
+                  return (lbl || el.getAttribute("placeholder") || el.getAttribute("name") || "").trim();
+                }).catch(() => "");
+                const key = inferFieldKeyFromLabel(inputLabel);
+                let val = key ? resolveTruthfulScreeningAnswer(key, inputLabel, jf) : "";
+                if (!val && /salary|gehalt/i.test(inputLabel + " " + bodyLow)) val = jf.min_salary || "55000";
+                if (!val && /notice|kündig|start/i.test(inputLabel + " " + bodyLow)) val = jf.notice_period || "Immediately";
+                if (!val && /cover|motivation|about|why/i.test(inputLabel + " " + bodyLow)) val = (jf.cover_letter || jf.cv_summary || "Please see my attached CV.").slice(0, 900);
+                if (!val) val = "Yes";
+                await joinTextInput.click({ timeout: 1500 }).catch(() => { });
+                await joinTextInput.fill(val).catch(() => { });
+                joinFilled.push(`join_text_${key || "field"}`);
+              }
+              const weiterBtn = page.locator('button:has-text("Weiter"):visible, button:has-text("Next"):visible, button:has-text("Continue"):visible').first();
+              if ((await weiterBtn.count().catch(() => 0)) > 0) {
+                await weiterBtn.click({ timeout: 3000 }).catch(() => { });
+              }
+              joinSteps += 1;
+              continue;
+            }
+
+            // CV step or generic Weiter/Continue button
+            const weiterBtn = page.locator('button:has-text("Weiter"):visible, button:has-text("Next"):visible, button:has-text("Continue"):visible').first();
+            if ((await weiterBtn.count().catch(() => 0)) > 0) {
+              await weiterBtn.click({ timeout: 3000 }).catch(() => { });
+              joinSteps += 1;
+              continue;
+            }
+            break;
+          }
+
+          const joinShot = await this.saveScreenshot(page, joinConfirmed ? "join_confirmed" : "join_wizard");
+          this.learnedSkill.recordOutcome("join.com", joinConfirmed, joinConfirmed ? [] : ["JOIN.com wizard did not reach confirmation"]);
+          return {
+            ok: joinConfirmed || joinSubmitted,
+            submitted: joinSubmitted,
+            confirmed: joinConfirmed,
+            reference_number: joinConfirmed ? "JOIN-CONFIRMED" : "",
+            confirmation_text: joinConfirmText,
+            screenshot_path: joinShot,
+            final_url: page.url(),
+            strategy_used: strategy,
+            filled_fields: joinFilled,
+            missing_fields: [] as string[],
+            validation_errors: joinConfirmed ? [] : ["JOIN.com wizard paused before confirmation"],
+            challenge_detected: false,
+            legal_consent_required: false,
+            steps_completed: joinSteps,
+          };
+        }
+      }
+
       // Zero-Shot Adaptation: replay previously self-learned DOM click sequence OR LLM-planned dom_actions.click_selectors!
       const initHost = (() => { try { return new URL(page.url()).hostname; } catch { return ""; } })();
       const learnedInitDomain = this.learnedSkill.getDomain(initHost);

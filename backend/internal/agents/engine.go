@@ -336,8 +336,8 @@ func (e *Engine) ProcessGmailFollowUpEmails(ctx context.Context, userID string) 
 	if !ok || e.browser == nil {
 		return 0, nil, nil
 	}
-	scanCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	items, err := gmailotp.FetchApplicationFollowUpLinks(scanCtx, gmailEmail, appPass, time.Now().Add(-48*time.Hour))
+	scanCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	items, err := gmailotp.FetchApplicationFollowUpLinks(scanCtx, gmailEmail, appPass, time.Now().Add(-168*time.Hour))
 	cancel()
 	if err != nil {
 		return 0, nil, err
@@ -429,14 +429,13 @@ func (e *Engine) ProcessGmailFollowUpEmails(ctx context.Context, userID string) 
 	var completed []map[string]any
 	processedCount := 0
 	for _, it := range items {
-		if _, done := processed[it.DedupeKey]; done {
+		if prevState, done := processed[it.DedupeKey]; done && (strings.HasPrefix(prevState, "confirmed:") || strings.HasPrefix(prevState, "captcha:")) {
 			continue
 		}
-		if processedCount >= 5 {
+		if processedCount >= 15 {
 			break // cap per cycle so background scans remain light
 		}
 		processedCount++
-		processed[it.DedupeKey] = time.Now().UTC().Format(time.RFC3339)
 
 		// Match this follow-up email back to the EXACT application record so we reuse the exact tailored CV,
 		// tailored Cover Letter, and position-specific context that was used to apply for that role!
@@ -535,6 +534,11 @@ func (e *Engine) ProcessGmailFollowUpEmails(ctx context.Context, userID string) 
 				outcome = "visited"
 				detail = nonEmpty(resp.Error, "Link opened (no additional form required)")
 			}
+		}
+		if outcome == "confirmed" {
+			processed[it.DedupeKey] = "confirmed:" + time.Now().UTC().Format(time.RFC3339)
+		} else if outcome == "captcha_skipped" {
+			processed[it.DedupeKey] = "captcha:" + time.Now().UTC().Format(time.RFC3339)
 		}
 		e.hub.Publish(ctx, ActivityEvent{
 			AgentRole: "browser_automation", EventType: "gmail_followup_completed", Severity: "success",
