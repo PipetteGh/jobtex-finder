@@ -5,7 +5,8 @@ RUN apk add --no-cache ca-certificates git
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
 COPY backend/ ./
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/jobtex ./cmd/jobtex
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/jobtex ./cmd/jobtex && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/taskctl ./cmd/taskctl
 
 # Stage 2: Minimal Hardened Runtime
 FROM alpine:3.21
@@ -20,7 +21,9 @@ RUN apk add --no-cache ca-certificates tzdata curl poppler-utils && \
     adduser -S -u 10001 -G jobtex jobtex
 WORKDIR /app
 COPY --from=builder /out/jobtex /app/jobtex
+COPY --from=builder /out/taskctl /app/taskctl
 COPY skills/ /app/skills/
+COPY LOOPS.md /app/LOOPS.md
 RUN mkdir -p /app/data /app/keys /app/skills && chown -R jobtex:jobtex /app
 USER 10001:10001
 EXPOSE 9387
