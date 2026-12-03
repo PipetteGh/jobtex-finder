@@ -1347,6 +1347,12 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		})
 		return map[string]any{"summary": "Generated master CV " + cv.VersionName, "cv_id": cv.ID}, map[string]any{"pdf_path": cv.PDFPath, "docx_path": cv.DOCXPath}, nil
 
+	case "discover_web_search":
+		RecordToolInvocation(ctx, e.store, "discover_web_search")
+		e.useSkill(ctx, "web-job-portal-discovery", "job_discovery", ci.TaskID, ci.ID, strVal("country"))
+		e.useSkill(ctx, "voltagent-browser-application-suite", "job_discovery", ci.TaskID, ci.ID, strVal("country"))
+		return e.executeWebSearchJobDiscovery(ctx, workerID, ci, strVal("country"), strSlice("keywords"), strVal("candidate_id"))
+
 	case "discover_custom_url":
 		RecordToolInvocation(ctx, e.store, "discover_custom_url")
 		e.useSkill(ctx, "ats-job-discovery", "job_discovery", ci.TaskID, ci.ID, strVal("url"))

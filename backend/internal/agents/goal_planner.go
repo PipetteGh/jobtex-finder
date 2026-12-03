@@ -373,7 +373,21 @@ func PlannerRound(ctx context.Context, store *db.Store, router *llm.Router, cand
 			"all_categories": goal.AllCategories,
 		})
 	}
-	todos = append(todos, TodoItem{Key: "discovery", Title: "Discover vacancies across configured portals & URLs", Status: "in_progress"})
+	// Step 2b: Open-Web Live Job & Portal Discovery (NEVER limited to only seeded DB portals!)
+	for _, country := range goal.Countries {
+		cTrim := strings.TrimSpace(country)
+		if cTrim == "" {
+			continue
+		}
+		enqueueIntent("discover_web_search", "job_discovery", "discover_web:"+strings.ToLower(cTrim), "Search live web for job portals & direct ATS roles in "+cTrim, 92, nil, map[string]any{
+			"country":       cTrim,
+			"keywords":      goal.JobCategories,
+			"candidate_id":  candID,
+			"max_age_hours": goal.MaxAgeHours,
+			"limit":         30,
+		})
+	}
+	todos = append(todos, TodoItem{Key: "discovery", Title: "Discover vacancies across configured portals, custom URLs & live web search", Status: "in_progress"})
 
 	// Step 3: Dispatch Job Analysis intents for discovered vacancies not yet analyzed
 	if rows, err := store.Pool.Query(ctx, `

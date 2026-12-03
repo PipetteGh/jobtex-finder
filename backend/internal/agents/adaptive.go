@@ -41,6 +41,7 @@ func SeedBuiltinAgentsAndTools(ctx context.Context, store *db.Store) {
 	}{
 		{"discover_portal", "Portal Adapter Search", "discovery", "Queries live JSON/ATS recruitment adapters (Arbeitnow, Remotive, Remote OK, Greenhouse, Lever, SmartRecruiters) via Egress Governor.", false},
 		{"discover_custom_url", "Custom Website Job Discovery", "discovery", "Inspects user-supplied career URLs using Playwright Chromium + Schema.org JobPosting JSON-LD extraction.", false},
+		{"discover_web_search", "Open-Web Job & Portal Search", "discovery", "Searches the live web for direct ATS postings and regional employer career portals for any country beyond seeded database portals.", false},
 		{"vacancy_match_score", "Weighted Suitability Scorer", "analysis", "Computes 8-factor match scores distinguishing mandatory vs preferred skills, salary, and visa sponsorship.", false},
 		{"cv_extract", "Multi-Format CV Extractor", "candidate", "Extracts structured skills, experience, education, and languages from PDF, DOCX, DOC, and TXT uploads.", false},
 		{"linkedin_import", "LinkedIn Export Importer", "candidate", "Ingests official LinkedIn PDF/JSON exports and computes non-destructive CV conflict diffs.", false},
