@@ -15,6 +15,7 @@ export default function ChatPage() {
   const [messages, setMessages] = useState<any[]>([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const loadConvs = async () => {
     const [cRes, aRes] = await Promise.all([
@@ -60,24 +61,35 @@ export default function ChatPage() {
 
   const sendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!draft.trim()) return;
+    const text = draft.trim();
+    if (!text) return;
     setSending(true);
+    setErrorMsg(null);
+    const optimisticId = `opt-${Date.now()}`;
+    setMessages((prev) => [
+      ...prev,
+      { id: optimisticId, role: "user", agent_key: "operator", content: text, created_at: new Date().toISOString() },
+    ]);
+    setDraft("");
     try {
       let target = activeConv;
       if (!target) {
         target = await apiFetch<any>("/api/chat/conversations", {
           method: "POST",
-          body: JSON.stringify({ title: draft.slice(0, 48), agent_key: agentFilter || "main_brain" }),
+          body: JSON.stringify({ title: text.slice(0, 48), agent_key: agentFilter || "main_brain" }),
         });
         setActiveConv(target);
       }
       await apiFetch(`/api/chat/conversations/${target.id}/messages`, {
         method: "POST",
-        body: JSON.stringify({ content: draft.trim() }),
+        body: JSON.stringify({ content: text }),
       });
-      setDraft("");
       await loadConvs();
       await selectConv(target);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to send message. Ensure backend is running and you are signed in.");
+      setDraft(text);
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
     } finally {
       setSending(false);
     }
@@ -173,6 +185,19 @@ export default function ChatPage() {
                     }`}
                   >
                     {m.content}
+                    {Array.isArray(m.tool_events) && m.tool_events.length > 0 && (
+                      <div className="mt-2 pt-2 border-t border-border/60 flex flex-wrap gap-2">
+                        {m.tool_events.map((ev: any, idx: number) => (
+                          <a
+                            key={idx}
+                            href="/tasks"
+                            className="inline-flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:underline"
+                          >
+                            Task Launched: {ev.name || ev.task_id?.slice(0, 8)} ({ev.status || "running"}) →
+                          </a>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="text-[10px] text-muted-foreground px-1 flex items-center gap-2">
                     <span>{isUser ? "Operator" : m.agent_key}</span>
@@ -185,6 +210,11 @@ export default function ChatPage() {
           )}
         </div>
 
+        {errorMsg && (
+          <div className="mx-3 mb-2 px-3 py-2 rounded-md bg-destructive/10 text-destructive text-xs border border-destructive/30">
+            {errorMsg}
+          </div>
+        )}
         <form onSubmit={sendMessage} className="p-3 border-t border-border flex gap-2">
           <Input
             value={draft}

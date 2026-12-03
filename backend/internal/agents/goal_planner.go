@@ -142,12 +142,17 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 			g.MinMatchThreshold = n
 		}
 	}
-	if strings.Contains(low, "72 hour") || strings.Contains(low, "72h") || strings.Contains(low, "3 day") || strings.Contains(low, "three day") {
+	reHours := regexp.MustCompile(`(?i)(\d{1,3})\s*(?:hours?|hrs?|\bh\b)`)
+	if m := reHours.FindStringSubmatch(instruction); len(m) == 2 {
+		if n, err := strconv.Atoi(m[1]); err == nil && n > 0 && n <= 720 {
+			g.MaxAgeHours = n
+		}
+	} else if strings.Contains(low, "3 day") || strings.Contains(low, "three day") {
 		g.MaxAgeHours = 72
-	} else if strings.Contains(low, "24 hour") || strings.Contains(low, "24h") || strings.Contains(low, "1 day") {
+	} else if strings.Contains(low, "1 day") || strings.Contains(low, "24h") {
 		g.MaxAgeHours = 24
 	}
-	if strings.Contains(low, "not limit") || strings.Contains(low, "don't limit") || strings.Contains(low, "any open job") || strings.Contains(low, "all open job") || strings.Contains(low, "all categories") || strings.Contains(low, "not only it") {
+	if strings.Contains(low, "not limit") || strings.Contains(low, "don't limit") || strings.Contains(low, "any open job") || strings.Contains(low, "all open job") || strings.Contains(low, "all categories") || strings.Contains(low, "not only it") || regexp.MustCompile(`(?i)\ball\s+(?:\w+\s+)?jobs\b`).MatchString(low) {
 		g.AllCategories = true
 	}
 
@@ -200,8 +205,16 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 		"United States", "Canada", "Australia", "New Zealand", "Singapore", "Japan", "Europe",
 	}
 	for _, c := range countryCatalog {
-		if strings.Contains(low, strings.ToLower(c)) || (c == "United Kingdom" && strings.Contains(low, " uk")) {
-			g.Countries = append(g.Countries, c)
+		if strings.Contains(low, strings.ToLower(c)) ||
+			(c == "United Kingdom" && (strings.Contains(low, " uk") || strings.Contains(low, "british"))) ||
+			(c == "United States" && (strings.Contains(low, "american") || strings.Contains(low, "america") || strings.Contains(low, "usa") || strings.Contains(low, "u.s.") || regexp.MustCompile(`(?i)\bus\s+jobs\b|\bin\s+us\b`).MatchString(low))) ||
+			(c == "Netherlands" && strings.Contains(low, "dutch")) ||
+			(c == "Greece" && strings.Contains(low, "greek")) ||
+			(c == "Canada" && strings.Contains(low, "canadian")) ||
+			(c == "Germany" && strings.Contains(low, "german")) {
+			if !containsStr(g.Countries, c) {
+				g.Countries = append(g.Countries, c)
+			}
 		}
 	}
 	if strings.Contains(low, "visa") || strings.Contains(low, "sponsorship") {
@@ -215,8 +228,16 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 		for _, c := range g.Countries {
 			lc := strings.ToLower(c)
 			switch {
+			case strings.Contains(lc, "united states"):
+				defaults = append([]string{"us_ashby", "us_greenhouse"}, defaults...)
+			case strings.Contains(lc, "united kingdom"):
+				defaults = append([]string{"uk_ashby", "uk_greenhouse"}, defaults...)
 			case strings.Contains(lc, "canada"):
 				defaults = append([]string{"ca_direct"}, defaults...)
+			case strings.Contains(lc, "netherlands"):
+				defaults = append([]string{"nl_direct"}, defaults...)
+			case strings.Contains(lc, "greece"):
+				defaults = append([]string{"gr_direct"}, defaults...)
 			case strings.Contains(lc, "italy"):
 				defaults = append([]string{"it_direct"}, defaults...)
 			case strings.Contains(lc, "luxembourg"):

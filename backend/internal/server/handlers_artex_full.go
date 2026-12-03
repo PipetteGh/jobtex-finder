@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jobtex-finder/backend/internal/agents"
 	"github.com/jobtex-finder/backend/internal/llm"
 	"github.com/jobtex-finder/backend/internal/security"
 )
@@ -307,6 +309,7 @@ func (s *Server) handleListChatMessages(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	u := currentUser(r)
 	convID := r.PathValue("id")
 	var body struct {
 		Content string `json:"content"`
@@ -315,6 +318,7 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "message content is required")
 		return
 	}
+	userText := strings.TrimSpace(body.Content)
 
 	var agentKey, taskID string
 	if err := s.Store.Pool.QueryRow(ctx, `SELECT agent_key, COALESCE(task_id::text,'') FROM chat_conversations WHERE id=$1`, convID).Scan(&agentKey, &taskID); err != nil {
@@ -323,7 +327,7 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Store user message
-	_, _ = s.Store.Pool.Exec(ctx, `INSERT INTO chat_messages (conversation_id, role, agent_key, content) VALUES ($1,'user','operator',$2)`, convID, body.Content)
+	_, _ = s.Store.Pool.Exec(ctx, `INSERT INTO chat_messages (conversation_id, role, agent_key, content) VALUES ($1,'user','operator',$2)`, convID, userText)
 
 	// Load agent's system prompt & live workspace metrics
 	var agentName, sysPrompt string
@@ -335,36 +339,146 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 		sysPrompt = "You are Jobtex-Finder's autonomous recruitment assistant. Provide accurate, grounded guidance based strictly on real workspace telemetry."
 	}
 
-	var vacCnt, appCnt, subCnt, pendCnt, skillCnt int
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies`).Scan(&vacCnt)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE status='submitted'), COUNT(*) FILTER (WHERE status='pending_approval') FROM applications`).Scan(&appCnt, &subCnt, &pendCnt)
-	_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM skills_registry WHERE install_status='installed'`).Scan(&skillCnt)
+	lowMsg := strings.ToLower(userText)
+	isActionDirective := (strings.Contains(lowMsg, "apply") || strings.Contains(lowMsg, "search") || strings.Contains(lowMsg, "find") || strings.Contains(lowMsg, "discover")) &&
+		(strings.Contains(lowMsg, "job") || strings.Contains(lowMsg, "role") || strings.Contains(lowMsg, "position") || strings.Contains(lowMsg, "vacanc"))
 
-	snapshot := fmt.Sprintf("Live Workspace State: %d vacancies discovered, %d applications (%d verified submitted, %d awaiting human approval), %d installed skills.", vacCnt, appCnt, subCnt, pendCnt, skillCnt)
-	skillIndex := s.Skills.BuildAgentSkillIndex(ctx, agentKey)
+	toolEvents := []map[string]any{}
+	modelUsed := "workspace-orchestrator"
+	var reply string
 
-	modelUsed := "workspace-synthesizer"
-	reply := fmt.Sprintf("[%s] %s\n\nI received your directive: %q.\n• To run this autonomously across portals, launch a Task or spawn a specialist worker from Tasks.\n• Pending operator approvals (%d) can be reviewed and authorized under Approvals or Applications.", agentName, snapshot, body.Content, pendCnt)
+	if isActionDirective && u != nil {
+		cid, cErr := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+		if cErr == nil && cid != "" {
+			goal := agents.ParseGoal(ctx, nil, userText, nil, nil, 30, 45)
+			if goal.MinMatchThreshold <= 0 {
+				goal.MinMatchThreshold = 45
+			}
+			countryLabel := "Target Markets"
+			if len(goal.Countries) > 0 {
+				countryLabel = strings.Join(goal.Countries, ", ")
+			}
+			ageLabel := ""
+			if goal.MaxAgeHours > 0 {
+				ageLabel = fmt.Sprintf(" (<=%dh)", goal.MaxAgeHours)
+			}
+			taskName := fmt.Sprintf("%s Jobs%s", countryLabel, ageLabel)
 
-	if resp, err := s.LLM.Complete(ctx, llm.ChatRequest{
-		AgentRole:    agentKey,
-		TaskID:       taskID,
-		SystemPrompt: sysPrompt + "\n\n" + snapshot + "\n" + skillIndex,
-		Messages:     []llm.ChatMessage{{Role: "user", Content: security.WrapUntrusted("operator_chat", body.Content)}},
-	}); err == nil && strings.TrimSpace(resp.Content) != "" {
-		reply = strings.TrimSpace(resp.Content)
-		modelUsed = resp.ProviderName + "/" + resp.Model
+			var newTaskID string
+			insErr := s.Store.Pool.QueryRow(ctx, `
+				INSERT INTO tasks (
+					user_id, candidate_id, name, instruction, status, submission_policy,
+					target_applications, unlimited_target, worker_concurrency, max_token_budget,
+					max_spend_usd, max_duration_minutes, llm_profile_chain, llm_rotate,
+					custom_urls, selected_portals, schedule_cron
+				) VALUES ($1,$2,$3,$4,'draft','auto_low_risk',$5,FALSE,$6,$7,$8,480,$9,FALSE,$10,$11,'')
+				RETURNING id
+			`, u.ID, cid, taskName, userText, goal.ApplicationTarget,
+				s.Cfg.DefaultWorkerCount, s.Cfg.DefaultMaxTokens, s.Cfg.DefaultMaxSpendUSD,
+				[]string{}, nonNilStrings(goal.CustomURLs), nonNilStrings(goal.PermittedPortals)).Scan(&newTaskID)
+
+			if insErr == nil && newTaskID != "" {
+				_, _ = s.Store.Pool.Exec(ctx, `
+					INSERT INTO task_goals (task_id, goal_type, structured_goal, missing_info, status)
+					VALUES ($1, 'job_search', $2, $3, 'active')
+				`, newTaskID, goal, nonNilStrings(goal.MissingInformation))
+				_, _ = s.Store.Pool.Exec(ctx, `UPDATE chat_conversations SET task_id=$2, title=$3, updated_at=NOW() WHERE id=$1`, convID, newTaskID, taskName)
+				_ = s.Engine.StartTask(context.Background(), newTaskID)
+
+				toolEvents = append(toolEvents, map[string]any{
+					"tool":          "create_and_start_task",
+					"task_id":       newTaskID,
+					"name":          taskName,
+					"countries":     goal.Countries,
+					"max_age_hours": goal.MaxAgeHours,
+					"portals":       goal.PermittedPortals,
+					"status":        "running",
+				})
+				ageNote := "any posting age"
+				if goal.MaxAgeHours > 0 {
+					ageNote = fmt.Sprintf("<= %d hours since posted", goal.MaxAgeHours)
+				}
+				reply = fmt.Sprintf("Launched autonomous job-search & application task **%s** (`%s`).\n\n• **Countries**: %s\n• **Freshness filter**: %s\n• **Portals**: %s\n• **Target**: up to %d applications (CV prepared only when role is submittable)\n• **Status**: Running now — workers are discovering, scoring, and applying using your verified candidate profile.",
+					taskName, newTaskID[:8], countryLabel, ageNote, strings.Join(goal.PermittedPortals, ", "), goal.ApplicationTarget)
+			}
+		}
+	}
+
+	if reply == "" {
+		var vacCnt, appCnt, subCnt, pendCnt, skillCnt int
+		_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM vacancies`).Scan(&vacCnt)
+		_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE status='submitted'), COUNT(*) FILTER (WHERE status='pending_approval') FROM applications`).Scan(&appCnt, &subCnt, &pendCnt)
+		_ = s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM skills_registry WHERE install_status='installed'`).Scan(&skillCnt)
+
+		var activeLines []string
+		if rows, err := s.Store.Pool.Query(ctx, `
+			SELECT name, status,
+			       (SELECT COUNT(*) FROM vacancies v WHERE v.task_id=t.id),
+			       (SELECT COUNT(*) FROM applications a WHERE a.task_id=t.id AND a.status='submitted')
+			FROM tasks t ORDER BY updated_at DESC LIMIT 6
+		`); err == nil {
+			for rows.Next() {
+				var tn, ts string
+				var vc, sc int
+				if rows.Scan(&tn, &ts, &vc, &sc) == nil {
+					activeLines = append(activeLines, fmt.Sprintf("- %s [%s]: %d vacancies, %d submitted", tn, ts, vc, sc))
+				}
+			}
+			rows.Close()
+		}
+
+		snapshot := fmt.Sprintf("Live Workspace State: %d vacancies discovered, %d applications (%d verified submitted, %d awaiting human approval), %d installed skills.\nRecent Tasks:\n%s",
+			vacCnt, appCnt, subCnt, pendCnt, skillCnt, strings.Join(activeLines, "\n"))
+		skillIndex := s.Skills.BuildAgentSkillIndex(ctx, agentKey)
+
+		// Include recent conversation history (last 8 messages) for real multi-turn context
+		chatMsgs := []llm.ChatMessage{}
+		if hRows, hErr := s.Store.Pool.Query(ctx, `
+			SELECT role, content FROM (
+				SELECT role, content, created_at FROM chat_messages WHERE conversation_id=$1 ORDER BY created_at DESC LIMIT 8
+			) sub ORDER BY created_at ASC
+		`, convID); hErr == nil {
+			for hRows.Next() {
+				var hr, hc string
+				if hRows.Scan(&hr, &hc) == nil {
+					if hr == "user" {
+						chatMsgs = append(chatMsgs, llm.ChatMessage{Role: "user", Content: security.WrapUntrusted("operator_chat", hc)})
+					} else {
+						chatMsgs = append(chatMsgs, llm.ChatMessage{Role: "assistant", Content: hc})
+					}
+				}
+			}
+			hRows.Close()
+		}
+		if len(chatMsgs) == 0 {
+			chatMsgs = []llm.ChatMessage{{Role: "user", Content: security.WrapUntrusted("operator_chat", userText)}}
+		}
+
+		modelUsed = "workspace-synthesizer"
+		reply = fmt.Sprintf("[%s] %s\n\nI received your message: %q.", agentName, snapshot, userText)
+
+		llmCtx, llmCancel := context.WithTimeout(ctx, 20*time.Second)
+		if resp, err := s.LLM.Complete(llmCtx, llm.ChatRequest{
+			AgentRole:    agentKey,
+			TaskID:       taskID,
+			SystemPrompt: sysPrompt + "\n\n" + snapshot + "\n" + skillIndex,
+			Messages:     chatMsgs,
+		}); err == nil && strings.TrimSpace(resp.Content) != "" {
+			reply = strings.TrimSpace(resp.Content)
+			modelUsed = resp.ProviderName + "/" + resp.Model
+		}
+		llmCancel()
 	}
 
 	var replyID string
 	_ = s.Store.Pool.QueryRow(ctx, `
-		INSERT INTO chat_messages (conversation_id, role, agent_key, content, model_used)
-		VALUES ($1,'assistant',$2,$3,$4) RETURNING id
-	`, convID, agentKey, reply, modelUsed).Scan(&replyID)
+		INSERT INTO chat_messages (conversation_id, role, agent_key, content, model_used, tool_events)
+		VALUES ($1,'assistant',$2,$3,$4,$5) RETURNING id
+	`, convID, agentKey, reply, modelUsed, toolEvents).Scan(&replyID)
 	_, _ = s.Store.Pool.Exec(ctx, `UPDATE chat_conversations SET updated_at=NOW() WHERE id=$1`, convID)
 
 	writeJSON(w, http.StatusCreated, map[string]any{
-		"id": replyID, "role": "assistant", "agent_key": agentKey, "content": reply, "model_used": modelUsed,
+		"id": replyID, "role": "assistant", "agent_key": agentKey, "content": reply, "model_used": modelUsed, "tool_events": toolEvents,
 	})
 }
 
