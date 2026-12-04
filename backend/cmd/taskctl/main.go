@@ -16,7 +16,8 @@ func main() {
 	dsn := flag.String("dsn", os.Getenv("JOBTEX_POSTGRES_DSN"), "PostgreSQL DSN")
 	countriesFlag := flag.String("countries", "", "Comma-separated list of countries to create tasks for (e.g. Germany,Canada,Netherlands,Greece)")
 	maxAgeHours := flag.Int("max-age-hours", 96, "Maximum posting age in hours")
-	targetApps := flag.Int("target", 30, "Target applications per country task")
+	targetApps := flag.Int("target", 0, "Target applications per country task (0 = unlimited)")
+	unlimited := flag.Bool("unlimited", true, "Run unlimited applications as long as submittable roles exist")
 	minMatch := flag.Int("min-match", 45, "Minimum match score threshold")
 	policy := flag.String("policy", "auto_low_risk", "Submission policy (auto_low_risk | fill_and_approve)")
 	status := flag.String("status", "running", "Initial task status (running | draft)")
@@ -68,7 +69,12 @@ func main() {
 		goal := agents.ParseGoal(ctx, nil, instruction, nil, nil, *targetApps, *minMatch)
 		goal.Countries = []string{country}
 		goal.MaxAgeHours = *maxAgeHours
-		goal.ApplicationTarget = *targetApps
+		goal.UnlimitedTarget = *unlimited || *targetApps <= 0
+		if goal.UnlimitedTarget {
+			goal.ApplicationTarget = 0
+		} else {
+			goal.ApplicationTarget = *targetApps
+		}
 		goal.MinMatchThreshold = *minMatch
 
 		if goal.CustomURLs == nil {
@@ -88,10 +94,10 @@ func main() {
 				target_applications, unlimited_target, worker_concurrency, max_token_budget,
 				max_spend_usd, max_duration_minutes, llm_profile_chain, llm_rotate,
 				custom_urls, selected_portals, schedule_cron, started_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,FALSE,4,2000000,25.0,480,$8,FALSE,$9,$10,'',NOW())
+			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,8,2000000,25.0,480,$9,FALSE,$10,$11,'',NOW())
 			RETURNING id
 		`, userID, candID, name, instruction, *status, *policy, goal.ApplicationTarget,
-			[]string{}, goal.CustomURLs, goal.PermittedPortals).Scan(&taskID)
+			goal.UnlimitedTarget, []string{}, goal.CustomURLs, goal.PermittedPortals).Scan(&taskID)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "insert task for %s: %v\n", country, err)
 			os.Exit(1)

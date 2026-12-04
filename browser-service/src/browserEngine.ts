@@ -540,6 +540,57 @@ export class BrowserEngine {
     }
   }
 
+  /**
+   * Screen Intelligence Inspector: captures viewport screenshot + visual/structural screen layout
+   * (headings, active modals, step progress, validation errors, interactive counts, and verification/challenge flags).
+   */
+  async analyzeScreen(targetURL: string, sessionId?: string) {
+    await validateBrowserURL(targetURL);
+    const { page, cleanup } = await this.newPage(sessionId);
+    try {
+      await this.attachEgressFilter(page);
+      await page.goto(targetURL, { waitUntil: "domcontentloaded", timeout: 18000 });
+      await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => { });
+      await page.waitForTimeout(200);
+      const shot = await this.saveScreenshot(page, "screen_intel");
+      const screen = await page.evaluate(() => {
+        const bodyTxt = (document.body?.innerText || "").replace(/\s+/g, " ").trim();
+        const low = bodyTxt.toLowerCase();
+        const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
+          .filter((h) => { const r = h.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+          .map((h) => (h.textContent || "").replace(/\s+/g, " ").trim().slice(0, 90))
+          .filter(Boolean)
+          .slice(0, 6);
+        const modals = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"]'))
+          .filter((m) => { const r = m.getBoundingClientRect(); return r.width >= 100 && r.height >= 50; })
+          .map((m) => (m.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140))
+          .filter(Boolean)
+          .slice(0, 3);
+        const errors = Array.from(document.querySelectorAll('[role="alert"], .error, .field-error, .invalid-feedback'))
+          .map((e) => (e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120))
+          .filter((t) => t.length >= 4)
+          .slice(0, 6);
+        const stepEl = document.querySelector('[aria-current="step"], [class*="step" i][class*="active" i]');
+        const hasChallenge = /verify you are human|complete the captcha|cloudflare turnstile|friendlycaptcha|security check|i am not a robot/i.test(low) ||
+          Boolean(document.querySelector('.g-recaptcha, .h-captcha, .cf-turnstile, .frc-captcha, iframe[src*="turnstile"], iframe[src*="hcaptcha"]'));
+        return {
+          title: (document.title || "").slice(0, 100),
+          headings,
+          modals,
+          errors,
+          step_indicator: (stepEl?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60),
+          clickables_count: document.querySelectorAll('a[href], button, [role="button"]').length,
+          inputs_count: document.querySelectorAll('input:not([type="hidden"]), textarea, select, [role="combobox"], [role="radio"]').length,
+          has_captcha_or_security_check: hasChallenge,
+          visible_text_summary: bodyTxt.slice(0, 500),
+        };
+      });
+      return { ok: true, url: page.url(), ...screen, screenshot_path: shot };
+    } finally {
+      await cleanup();
+    }
+  }
+
   async fillOrSubmitApplication(req: {
     url: string;
     session_id?: string;
@@ -768,16 +819,34 @@ export class BrowserEngine {
             .map((e) => (e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120))
             .filter((t) => t.length >= 4)
             .slice(0, 6);
+          // Screen Intelligence: visible headings, active modals/overlays, wizard step indicator, and compact visible text summary
+          const headings = Array.from(document.querySelectorAll("h1, h2, h3"))
+            .filter((h) => { const r = h.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+            .map((h) => (h.textContent || "").replace(/\s+/g, " ").trim().slice(0, 90))
+            .filter(Boolean)
+            .slice(0, 6);
+          const modals = Array.from(document.querySelectorAll('[role="dialog"], [aria-modal="true"], [class*="modal" i]'))
+            .filter((m) => { const r = m.getBoundingClientRect(); return r.width >= 120 && r.height >= 60; })
+            .map((m) => (m.textContent || "").replace(/\s+/g, " ").trim().slice(0, 140))
+            .filter(Boolean)
+            .slice(0, 3);
+          const stepEl = document.querySelector('[aria-current="step"], [class*="step" i][class*="active" i], [class*="progress" i]');
+          const stepIndicator = (stepEl?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60);
+          const visibleTextSummary = (document.body?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 420);
           return {
             url: window.location.href,
             title: (document.title || "").slice(0, 100),
             language: document.documentElement?.lang || "",
+            headings,
+            modals,
+            step_indicator: stepIndicator,
+            visible_text_summary: visibleTextSummary,
             clickables,
             inputs,
             radios,
             errors,
           };
-        }, { url: page.url(), title: "", language: "", clickables: [], inputs: [], radios: [], errors: [] });
+        }, { url: page.url(), title: "", language: "", headings: [], modals: [], step_indicator: "", visible_text_summary: "", clickables: [], inputs: [], radios: [], errors: [] });
         const iframes = page.frames()
           .filter((f) => f !== page.mainFrame())
           .map((f) => f.url())
@@ -850,9 +919,9 @@ export class BrowserEngine {
       // ═══════════════════════════════════════════════════════════════
       const initialJoinHost = (() => { try { return new URL(page.url()).hostname.toLowerCase(); } catch { return ""; } })();
       if (initialJoinHost.includes("join.com")) {
-        // Wait for magic-link redirect (verify-login-link -> /apply/... or /talent/applications)
-        if (/verify-login-link|loginToken/i.test(page.url())) {
-          await page.waitForURL((u) => !/verify-login-link/i.test(u.toString()), { timeout: 12000 }).catch(() => { });
+        // Wait for magic-link / complete-application auth redirect -> /apply/... or /talent/applications
+        if (/verify-login-link|loginToken|\/auth\/candidates\/complete-application/i.test(page.url())) {
+          await page.waitForURL((u) => !/verify-login-link|\/auth\/candidates\/complete-application/i.test(u.toString()), { timeout: 14000 }).catch(() => { });
           await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => { });
           await dismissCookieBanner(page);
           // Persist authenticated JOIN.com session cookies so older expired magic-link emails can reuse the live session!

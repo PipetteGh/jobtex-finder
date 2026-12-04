@@ -350,9 +350,15 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 	if isActionDirective && u != nil {
 		cid, cErr := s.Candidate.EnsureProfileForUser(ctx, u.ID)
 		if cErr == nil && cid != "" {
-			goal := agents.ParseGoal(ctx, nil, userText, nil, nil, 30, 45)
+			goal := agents.ParseGoal(ctx, nil, userText, nil, nil, 0, 45)
 			if goal.MinMatchThreshold <= 0 {
 				goal.MinMatchThreshold = 45
+			}
+			// Default to UNLIMITED applications unless the user explicitly requested a numeric cap (e.g. "apply to 15 jobs")
+			isUnlimited := goal.UnlimitedTarget || goal.ApplicationTarget <= 0
+			if isUnlimited {
+				goal.UnlimitedTarget = true
+				goal.ApplicationTarget = 0
 			}
 			countryLabel := "Target Markets"
 			if len(goal.Countries) > 0 {
@@ -371,9 +377,9 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 					target_applications, unlimited_target, worker_concurrency, max_token_budget,
 					max_spend_usd, max_duration_minutes, llm_profile_chain, llm_rotate,
 					custom_urls, selected_portals, schedule_cron
-				) VALUES ($1,$2,$3,$4,'draft','auto_low_risk',$5,FALSE,$6,$7,$8,480,$9,FALSE,$10,$11,'')
+				) VALUES ($1,$2,$3,$4,'draft','auto_low_risk',$5,$6,$7,$8,$9,480,$10,FALSE,$11,$12,'')
 				RETURNING id
-			`, u.ID, cid, taskName, userText, goal.ApplicationTarget,
+			`, u.ID, cid, taskName, userText, goal.ApplicationTarget, isUnlimited,
 				s.Cfg.DefaultWorkerCount, s.Cfg.DefaultMaxTokens, s.Cfg.DefaultMaxSpendUSD,
 				[]string{}, nonNilStrings(goal.CustomURLs), nonNilStrings(goal.PermittedPortals)).Scan(&newTaskID)
 
@@ -398,8 +404,12 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 				if goal.MaxAgeHours > 0 {
 					ageNote = fmt.Sprintf("<= %d hours since posted", goal.MaxAgeHours)
 				}
-				reply = fmt.Sprintf("Launched autonomous job-search & application task **%s** (`%s`).\n\n• **Countries**: %s\n• **Freshness filter**: %s\n• **Portals**: %s\n• **Target**: up to %d applications (CV prepared only when role is submittable)\n• **Status**: Running now — workers are discovering, scoring, and applying using your verified candidate profile.",
-					taskName, newTaskID[:8], countryLabel, ageNote, strings.Join(goal.PermittedPortals, ", "), goal.ApplicationTarget)
+				targetNote := "unlimited (all submittable matching roles)"
+				if !isUnlimited && goal.ApplicationTarget > 0 {
+					targetNote = fmt.Sprintf("up to %d applications", goal.ApplicationTarget)
+				}
+				reply = fmt.Sprintf("Launched autonomous job-search & application task **%s** (`%s`).\n\n• **Countries**: %s\n• **Freshness filter**: %s\n• **Portals**: %s + live open-web discovery\n• **Target**: %s (CV prepared only when role is submittable)\n• **Status**: Running now — workers are discovering, scoring, and applying using your verified candidate profile.",
+					taskName, newTaskID[:8], countryLabel, ageNote, strings.Join(goal.PermittedPortals, ", "), targetNote)
 			}
 		}
 	}

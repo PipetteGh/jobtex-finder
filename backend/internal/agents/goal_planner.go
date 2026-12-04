@@ -134,6 +134,9 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 			if n, err := strconv.Atoi(m[1]); err == nil && n > 0 {
 				g.ApplicationTarget = n
 			}
+		} else {
+			g.UnlimitedTarget = true
+			g.ApplicationTarget = 0
 		}
 	}
 	reThresh := regexp.MustCompile(`(?i)(\d{2})\s*%`)

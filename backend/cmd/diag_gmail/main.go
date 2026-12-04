@@ -16,7 +16,7 @@ import (
 func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	pool, err := pgxpool.New(ctx, "postgres://jobtex:jobtex_local_dev@127.0.0.1:55436/jobtex?sslmode=disable")
+	pool, err := pgxpool.New(ctx, "postgres://jobtex:jobtex_local_dev@127.0.0.1:55432/jobtex?sslmode=disable")
 	if err != nil {
 		panic(err)
 	}

@@ -54,6 +54,17 @@ app.post("/api/browser/analyze-form", async (req, res) => {
   }
 });
 
+app.post("/api/browser/screen-intel", async (req, res) => {
+  try {
+    const { url, session_id } = req.body || {};
+    if (!url) return res.status(400).json({ ok: false, error: "url is required" });
+    const out = await engine.analyzeScreen(String(url), session_id ? String(session_id) : undefined);
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
 app.post("/api/browser/apply", async (req, res) => {
   try {
     const body = req.body || {};

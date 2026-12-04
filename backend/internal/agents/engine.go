@@ -1865,6 +1865,9 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	// Never give up on first failure: canonicalize wrapper URLs, inspect outcome, learn & pivot across 5 approaches!
 	// ============================================================================
 	e.useSkill(ctx, "artex-adaptive-application-loop", "browser_automation", ci.TaskID, ci.ID, appID)
+	e.useSkill(ctx, "ai-self-improving-skills", "browser_automation", ci.TaskID, ci.ID, appID)
+	e.useSkill(ctx, "self-healing-error-recovery", "browser_automation", ci.TaskID, ci.ID, appID)
+	e.useSkill(ctx, "screen-intelligence", "browser_automation", ci.TaskID, ci.ID, appID)
 
 	canonicalizeDirectATS := func(rawURL, employer string) string {
 		u := strings.TrimSpace(rawURL)
@@ -2070,9 +2073,10 @@ Rules:
 			pCancel()
 		}
 
-		// Choose next distinct strategy: honor Ollama's deep-thinking zero-shot DOM choice first, then stealth_camoufox / deep_hunt / field_repair / ats_web_search_fallback!
+		// Self-Healing & Error Recovery Classifier: classify root cause before choosing next strategy
 		noForm := lastErr != nil || resp == nil || !resp.Submitted || strings.Contains(lowDiag, "no application form") || strings.Contains(lowDiag, "no employer application form") || strings.Contains(lowDiag, "submit button not found")
-		looksBotBlocked := strings.Contains(lowDiag, "403") || strings.Contains(lowDiag, "access denied") || strings.Contains(lowDiag, "blocked") || strings.Contains(lowDiag, "cloudflare") || (snapClicks == 0 && snapInputs == 0 && noForm)
+		isTransientNet := strings.Contains(lowDiag, "timeout") || strings.Contains(lowDiag, "econnreset") || strings.Contains(lowDiag, "net::err") || strings.Contains(lowDiag, "502") || strings.Contains(lowDiag, "503") || strings.Contains(lowDiag, "eof")
+		looksBotBlocked := strings.Contains(lowDiag, "403") || strings.Contains(lowDiag, "access denied") || strings.Contains(lowDiag, "blocked") || strings.Contains(lowDiag, "cloudflare") || (snapClicks == 0 && snapInputs == 0 && noForm && !isTransientNet)
 		hasStrat := func(s string) bool {
 			for _, x := range triedStrategies {
 				if x == s {
@@ -2093,7 +2097,12 @@ Rules:
 
 		nextStrategy := ""
 		llmChoice := strings.ToLower(strings.TrimSpace(llmPlan.NextStrategy))
-		if domActions != nil && step < 2 {
+		if isTransientNet && !hasStrat("transient_retry") {
+			time.Sleep(1500 * time.Millisecond)
+			triedStrategies = append(triedStrategies, "transient_retry")
+			resp, lastErr = runAttempt("deep_hunt", currentURL, nil)
+			continue
+		} else if domActions != nil && step < 2 {
 			nextStrategy = "dom_guided"
 		} else if (llmChoice == "stealth_camoufox" || llmChoice == "deep_hunt" || llmChoice == "field_repair" || llmChoice == "ats_web_search_fallback") && !hasStrat(llmChoice) {
 			nextStrategy = llmChoice
@@ -2301,6 +2310,15 @@ Rules:
 
 	if verified {
 		_, _ = e.store.Pool.Exec(ctx, `UPDATE vacancies SET status='applied', updated_at=NOW() WHERE id=(SELECT vacancy_id FROM applications WHERE id=$1)`, appID)
+		if len(triedStrategies) > 1 {
+			// Mid-task AI Self-Improvement: record the winning self-healing chain so future workers reuse it immediately!
+			_, _ = e.store.Pool.Exec(ctx, `
+				INSERT INTO worker_traces (task_id, worker_id, agent_role, event_type, message, data)
+				VALUES ($1,$2,'auditor','self_healed_verified',$3,$4)
+			`, ci.TaskID, workerID, fmt.Sprintf("[Self-Healed & Verified] %s @ %s succeeded via %s", pos, emp, strings.Join(triedStrategies, " -> ")), map[string]any{
+				"employer": emp, "position": pos, "url": currentURL, "recovery_chain": triedStrategies, "reference": resp.ReferenceNumber,
+			})
+		}
 	}
 
 	evNode := e.graphs.AddExplorationNode(ctx, ci.TaskID, "Evidence", appID, fmt.Sprintf("%s: %s (Ref: %s)", strings.ToUpper(finalAppStatus), pos, nonEmpty(resp.ReferenceNumber, "none")), finalAppStatus, "auditor", map[string]any{

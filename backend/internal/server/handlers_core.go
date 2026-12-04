@@ -207,7 +207,8 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		body.MaxDurationMinutes = 480
 	}
 	if body.TargetApplications <= 0 && !body.UnlimitedTarget {
-		body.TargetApplications = 20
+		body.UnlimitedTarget = true
+		body.TargetApplications = 0
 	}
 
 	// Goal Agent converts NL instruction + structured fields into a structured goal

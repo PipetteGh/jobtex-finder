@@ -50,19 +50,32 @@ func FetchApplicationFollowUpLinks(ctx context.Context, email, appPassword strin
 		return nil, fmt.Errorf("select INBOX failed: %w", err)
 	}
 
-	sinceDate := since.UTC().Add(-24 * time.Hour).Format("02-Jan-2006")
-	searchLines, _, err := c.cmd("SEARCH SINCE " + sinceDate)
-	if err != nil {
-		return nil, fmt.Errorf("IMAP search failed: %w", err)
+	// Server-side IMAP subject search finds ALL uncompleted application emails across INBOX
+	// regardless of local system clock skew or how many newer confirmation emails arrived afterward!
+	searchQueries := []string{
+		`SEARCH SUBJECT "Complete your application"`,
+		`SEARCH SUBJECT "complete application"`,
+		`SEARCH SUBJECT "finish your application"`,
+		`SEARCH SUBJECT "continue your application"`,
+		`SEARCH SUBJECT "Bewerbung absch"`,
+		`SEARCH SUBJECT "action required"`,
+		"SEARCH SINCE " + since.UTC().Add(-24*time.Hour).Format("02-Jan-2006"),
 	}
-
+	seqSet := map[int]bool{}
 	var seqNums []int
-	for _, l := range searchLines {
-		if strings.HasPrefix(strings.ToUpper(l), "* SEARCH") {
-			fields := strings.Fields(strings.TrimPrefix(l, "* SEARCH"))
-			for _, f := range fields {
-				if n, err := strconv.Atoi(f); err == nil && n > 0 {
-					seqNums = append(seqNums, n)
+	for _, sq := range searchQueries {
+		searchLines, _, sErr := c.cmd(sq)
+		if sErr != nil {
+			continue
+		}
+		for _, l := range searchLines {
+			if strings.HasPrefix(strings.ToUpper(l), "* SEARCH") {
+				fields := strings.Fields(strings.TrimPrefix(l, "* SEARCH"))
+				for _, f := range fields {
+					if n, err := strconv.Atoi(f); err == nil && n > 0 && !seqSet[n] {
+						seqSet[n] = true
+						seqNums = append(seqNums, n)
+					}
 				}
 			}
 		}
@@ -70,11 +83,19 @@ func FetchApplicationFollowUpLinks(ctx context.Context, email, appPassword strin
 	if len(seqNums) == 0 {
 		return nil, nil
 	}
+	// Sort ascending so we iterate newest (highest seq) first
+	for i := 0; i < len(seqNums); i++ {
+		for j := i + 1; j < len(seqNums); j++ {
+			if seqNums[j] < seqNums[i] {
+				seqNums[i], seqNums[j] = seqNums[j], seqNums[i]
+			}
+		}
+	}
 
 	var results []FollowUpEmail
 	start := len(seqNums) - 1
 	checked := 0
-	for i := start; i >= 0 && checked < 25; i-- {
+	for i := start; i >= 0 && checked < 60; i-- {
 		checked++
 		seq := seqNums[i]
 		hdrLines, _, err := c.cmd(fmt.Sprintf("FETCH %d (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID FROM SUBJECT DATE CONTENT-TRANSFER-ENCODING)])", seq))
@@ -87,9 +108,6 @@ func FetchApplicationFollowUpLinks(ctx context.Context, email, appPassword strin
 		if dateStr != "" {
 			if parsedT, pErr := mail.ParseDate(dateStr); pErr == nil {
 				msgTime = parsedT
-				if parsedT.Before(since) {
-					continue
-				}
 			}
 		}
 		if !isCandidateFollowUpHeader(from, subject) {

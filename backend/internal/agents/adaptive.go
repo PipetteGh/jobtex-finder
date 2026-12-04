@@ -49,6 +49,7 @@ func SeedBuiltinAgentsAndTools(ctx context.Context, store *db.Store) {
 		{"generate_tailored_cv", "Tailored CV Generator (PDF/DOCX)", "documents", "Tailors verified skills and bullets to a specific vacancy without fabricating qualifications.", false},
 		{"generate_cover_letter", "EN/DE Cover Letter Writer", "documents", "Generates localized English or DIN 5008 German Anschreiben PDF and DOCX cover letters.", false},
 		{"playwright_analyze_form", "Playwright ATS Form Inspector", "browser", "Inspects visible & hidden multi-step DOM form fields, file upload inputs, CAPTCHAs, and legal declarations.", false},
+		{"screen_intelligence", "Visual & Structural Screen Intelligence", "browser", "Captures viewport screenshots, headings, modals, wizard step indicators, select options, radio groups, and alerts for planning and verification.", false},
 		{"playwright_fill_submit", "Playwright Application Submitter", "browser", "Maps verified candidate fields, uploads CV/CL PDFs, and submits authorized applications.", true},
 		{"verification_auditor", "Submission Verification Auditor", "audit", "Verifies employer confirmation text, reference codes, and receipt screenshots.", false},
 		{"interview_prep", "Interview Brief Generator", "coaching", "Generates role-specific technical/behavioral questions and gap-mitigation notes.", false},
