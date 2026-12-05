@@ -156,6 +156,7 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Name               string   `json:"name"`
+		Description        string   `json:"description"`
 		Instruction        string   `json:"instruction"`
 		JobTitles          []string `json:"job_titles"`
 		Countries          []string `json:"countries"`
@@ -176,6 +177,8 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		LLMRotate          bool     `json:"llm_rotate"`
 		CustomURLs         []string `json:"custom_urls"`
 		SelectedPortals    []string `json:"selected_portals"`
+		SearchAllPortals   *bool    `json:"search_all_portals"`
+		SearchWebPortals   *bool    `json:"search_web_portals"`
 		ScheduleCron       string   `json:"schedule_cron"`
 		AutoStart          bool     `json:"auto_start"`
 		MaxAgeHours        int      `json:"max_age_hours"`
@@ -185,14 +188,15 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.TrimSpace(body.Instruction) == "" {
-		writeErr(w, http.StatusBadRequest, "instruction is required")
+		writeErr(w, http.StatusBadRequest, "job search goal is required")
 		return
 	}
-	if strings.TrimSpace(body.Name) == "" {
-		body.Name = fmt.Sprintf("Job Search — %s", time.Now().UTC().Format("2006-01-02 15:04"))
+	fullPrompt := strings.TrimSpace(body.Instruction)
+	if d := strings.TrimSpace(body.Description); d != "" && !strings.Contains(strings.ToLower(fullPrompt), strings.ToLower(d)) {
+		fullPrompt = fullPrompt + "\nContext: " + d
 	}
 	if body.SubmissionPolicy == "" {
-		body.SubmissionPolicy = "fill_and_approve"
+		body.SubmissionPolicy = "auto_low_risk"
 	}
 	if body.WorkerConcurrency <= 0 {
 		body.WorkerConcurrency = s.Cfg.DefaultWorkerCount
@@ -211,8 +215,8 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		body.TargetApplications = 0
 	}
 
-	// Goal Agent converts NL instruction + structured fields into a structured goal
-	goal := agents.ParseGoal(ctx, s.LLM, body.Instruction, body.CustomURLs, body.SelectedPortals, body.TargetApplications, body.MinMatchThreshold)
+	// Goal Agent + prompt-goal-refiner skill converts NL goal + optional constraints into a fine-tuned StructuredGoal
+	goal := agents.ParseGoal(ctx, s.LLM, fullPrompt, body.CustomURLs, body.SelectedPortals, body.TargetApplications, body.MinMatchThreshold)
 	if len(body.JobTitles) > 0 {
 		goal.JobCategories = body.JobTitles
 	}
@@ -237,7 +241,29 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 	if body.MaxAgeHours > 0 {
 		goal.MaxAgeHours = body.MaxAgeHours
 	}
-	goal.UnlimitedTarget = body.UnlimitedTarget
+	goal.UnlimitedTarget = body.UnlimitedTarget || goal.UnlimitedTarget
+	if goal.UnlimitedTarget {
+		goal.ApplicationTarget = 0
+	}
+	if body.SearchAllPortals != nil && !*body.SearchAllPortals && len(body.SelectedPortals) == 0 {
+		goal.PermittedPortals = []string{}
+	}
+	if body.SearchWebPortals != nil {
+		goal.SearchWebPortals = *body.SearchWebPortals
+	} else {
+		goal.SearchWebPortals = true
+	}
+	if strings.TrimSpace(body.Name) == "" {
+		cLabel := "Global"
+		if len(goal.Countries) > 0 {
+			cLabel = strings.Join(goal.Countries, ", ")
+		}
+		ageTag := ""
+		if goal.MaxAgeHours > 0 {
+			ageTag = fmt.Sprintf(" (<=%dh)", goal.MaxAgeHours)
+		}
+		body.Name = fmt.Sprintf("%s Jobs%s", cLabel, ageTag)
+	}
 
 	var taskID string
 	err = s.Store.Pool.QueryRow(ctx, `

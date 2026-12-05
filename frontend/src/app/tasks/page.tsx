@@ -49,25 +49,29 @@ export default function TasksPage() {
   const [creatingTask, setCreatingTask] = useState(false);
   const [msg, setMsg] = useState("");
 
-  // Wizard fields (Section 16)
+  // Streamlined Task Creation fields (prompt-goal-refiner fine-tunes the Job Search Goal!)
   const [name, setName] = useState("");
-  const [instruction, setInstruction] = useState(
-    "Find 50 suitable Cybersecurity Engineer, Cloud Security Engineer, DevSecOps Engineer and Security Architect positions in Germany, Austria, Netherlands and UK. Use my uploaded CV and LinkedIn profile, prioritize English-speaking roles offering visa sponsorship with >=70% match."
-  );
-  const [jobTitles, setJobTitles] = useState("Cybersecurity Engineer, Cloud Security Engineer, DevSecOps Engineer");
-  const [countries, setCountries] = useState("Germany, Austria, Netherlands, United Kingdom");
-  const [cities, setCities] = useState("Berlin, Munich, Vienna, Amsterdam");
-  const [minSalary, setMinSalary] = useState(75000);
-  const [minMatch, setMinMatch] = useState(65);
-  const [targetApps, setTargetApps] = useState(25);
-  const [unlimited, setUnlimited] = useState(false);
-  const [requireVisa, setRequireVisa] = useState(true);
+  const [description, setDescription] = useState("");
+  const [instruction, setInstruction] = useState("");
+  const [searchAllPortals, setSearchAllPortals] = useState(true);
+  const [searchWebPortals, setSearchWebPortals] = useState(true);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+
+  // Optional Advanced constraints (blank by default so they never override the Goal prompt)
+  const [jobTitles, setJobTitles] = useState("");
+  const [countries, setCountries] = useState("");
+  const [cities, setCities] = useState("");
+  const [minSalary, setMinSalary] = useState(0);
+  const [minMatch, setMinMatch] = useState(45);
+  const [targetApps, setTargetApps] = useState(0);
+  const [unlimited, setUnlimited] = useState(true);
+  const [requireVisa, setRequireVisa] = useState(false);
   const [customURLs, setCustomURLs] = useState("");
-  const [portalsSel, setPortalsSel] = useState("arbeitnow, remotive, greenhouse, mock_test");
-  const [concurrency, setConcurrency] = useState(3);
+  const [portalsSel, setPortalsSel] = useState("");
+  const [concurrency, setConcurrency] = useState(8);
   const [maxTokens, setMaxTokens] = useState(2000000);
-  const [maxSpend, setMaxSpend] = useState(20);
-  const [policy, setPolicy] = useState("fill_and_approve");
+  const [maxSpend, setMaxSpend] = useState(25);
+  const [policy, setPolicy] = useState("auto_low_risk");
   const [autoStart, setAutoStart] = useState(true);
 
   const loadTasks = async () => {
@@ -195,27 +199,32 @@ export default function TasksPage() {
       const res = await apiFetch<{ id: string }>("/api/tasks", {
         method: "POST",
         body: JSON.stringify({
-          name: name || "Autonomous European Cybersecurity Search",
-          instruction,
+          name: name.trim(),
+          description: description.trim(),
+          instruction: instruction.trim(),
+          search_all_portals: searchAllPortals,
+          search_web_portals: searchWebPortals,
           job_titles: splitCSV(jobTitles),
           countries: splitCSV(countries),
           cities: splitCSV(cities),
           min_salary_eur: Number(minSalary) || 0,
-          min_match_threshold: Number(minMatch) || 65,
-          target_applications: Number(targetApps) || 20,
+          min_match_threshold: Number(minMatch) || 45,
+          target_applications: unlimited ? 0 : (Number(targetApps) || 0),
           unlimited_target: unlimited,
           require_visa_sponsorship: requireVisa,
           custom_urls: customURLs.split(/\n|,/).map((x) => x.trim()).filter(Boolean),
           selected_portals: splitCSV(portalsSel),
-          worker_concurrency: Number(concurrency) || 3,
+          worker_concurrency: Number(concurrency) || 8,
           max_token_budget: Number(maxTokens) || 2000000,
-          max_spend_usd: Number(maxSpend) || 20,
+          max_spend_usd: Number(maxSpend) || 25,
           submission_policy: policy,
           auto_start: autoStart,
         }),
       });
       setShowWizard(false);
       setName("");
+      setDescription("");
+      setInstruction("");
       setMsg(`Task ${res.id.slice(0, 8)} created successfully.`);
       emitToast({ title: "Autonomous Task Created", message: `Task ${res.id.slice(0, 8)} launched with Planner + workers.`, variant: "success" });
       await loadTasks();
@@ -327,215 +336,196 @@ export default function TasksPage() {
       {showWizard && (
         <form onSubmit={createTask} className="card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-semibold text-base">Task Creation Wizard (Natural Language + Structured Constraints)</h2>
+            <div>
+              <h2 className="font-semibold text-base">Create Autonomous Job-Search Task</h2>
+              <p className="text-xs text-[var(--fg-muted)]">
+                Describe your goal in plain language — the <code>prompt-goal-refiner</code> skill automatically extracts countries, freshness, remote mode, and portals.
+              </p>
+            </div>
             <button type="button" onClick={saveAsTemplate} className="btn-secondary !py-1 text-xs flex items-center gap-1.5">
               <BookmarkPlus className="w-3.5 h-3.5 text-teal-500" /> Save as Template
             </button>
           </div>
 
-          {templates.length > 0 && (
-            <div className="space-y-1.5">
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
-                Quick-Start Campaign Templates
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {templates.map((tpl) => (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => applyTemplate(tpl)}
-                    className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] hover:border-teal-500 text-xs text-left transition"
-                  >
-                    <span className="font-medium">{tpl.name}</span>
-                    <span className="ml-1.5 text-[10px] text-[var(--fg-muted)] uppercase">({tpl.category})</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-medium block mb-1">Task Name</label>
-              <input className="input-field" value={name} onChange={(e) => setName(e.target.value)} placeholder="EU Cybersecurity 2026 Campaign" />
+              <label className="text-xs font-medium block mb-1">Task Name (optional — auto-generated from goal)</label>
+              <input
+                className="input-field"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="e.g. America Remote Jobs (<=72h)"
+              />
             </div>
             <div>
-              <label className="text-xs font-medium block mb-1">Submission Authorization Policy</label>
-              <select className="input-field" value={policy} onChange={(e) => setPolicy(e.target.value)}>
-                <option value="prepare_only">Prepare Only (CV + Cover Letter)</option>
-                <option value="fill_and_approve">Fill Forms & Request Human Approval (Recommended)</option>
-                <option value="auto_low_risk">Auto-Submit Low-Risk (Still gates legal declarations)</option>
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label className="text-xs font-medium block mb-1">Natural-Language Objective (Goal Agent parses constraints & URLs)</label>
-            <textarea className="input-field min-h-[84px]" value={instruction} onChange={(e) => setInstruction(e.target.value)} required />
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div>
-              <label className="text-xs font-medium block mb-1">Job Titles (CSV)</label>
-              <input className="input-field" value={jobTitles} onChange={(e) => setJobTitles(e.target.value)} />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Countries (CSV)</label>
-              <input className="input-field" value={countries} onChange={(e) => setCountries(e.target.value)} />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Cities (CSV)</label>
-              <input className="input-field" value={cities} onChange={(e) => setCities(e.target.value)} />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Active Portal Adapters (CSV)</label>
-              <input className="input-field font-mono text-xs" value={portalsSel} onChange={(e) => setPortalsSel(e.target.value)} />
-            </div>
-            <div className="md:col-span-2">
-              <label className="text-xs font-medium block mb-1">Custom Target URLs (auto-populated from Saved Websites below, or paste any URL)</label>
-              <textarea
-                className="input-field font-mono text-xs min-h-[54px]"
-                value={customURLs}
-                onChange={(e) => {
-                  setCustomURLs(e.target.value);
-                  setSelectedPortalURLs(e.target.value.split(/\n|,/).map((x) => x.trim()).filter(Boolean));
-                }}
-                placeholder="https://www.stellenanzeigen.de/, https://www.jobfind.gr/JobAds/it-software"
+              <label className="text-xs font-medium block mb-1">Description (optional)</label>
+              <input
+                className="input-field"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Brief note or extra context for this campaign"
               />
             </div>
           </div>
 
-          {/* Saved Job Websites & Portals Multi-Selector */}
-          {savedPortals.length > 0 && (() => {
-            const countryList = Array.from(new Set(savedPortals.map((p) => p.country).filter(Boolean))).sort();
-            const visiblePortals = savedPortals.filter((p) => {
-              const matchCountry = portalCountryFilter === "All" || p.country === portalCountryFilter;
-              const q = portalSearch.trim().toLowerCase();
-              const matchQ = !q || (p.name || "").toLowerCase().includes(q) || (p.base_url || "").toLowerCase().includes(q) || (p.country || "").toLowerCase().includes(q);
-              return matchCountry && matchQ;
-            });
-            return (
-              <div className="rounded-lg border border-teal-500/30 bg-teal-500/5 p-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-teal-700 dark:text-teal-300">
-                      Saved Job Websites Directory ({savedPortals.length} saved · {selectedPortalURLs.length} selected)
-                    </h3>
-                    <p className="text-[11px] text-[var(--fg-muted)]">
-                      Filter by country or click <strong>Select All</strong> to apply across all saved European &amp; global websites in one click.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => selectPortalBatch(visiblePortals.map((p) => p.base_url))}
-                      className="btn-primary !px-2.5 !py-1 text-[11px]"
-                    >
-                      Select All Visible ({visiblePortals.length})
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => selectPortalBatch(savedPortals.filter((p) => Array.isArray(p.categories) && p.categories.includes("Saved European Portals")).map((p) => p.base_url))}
-                      className="btn-secondary !px-2.5 !py-1 text-[11px]"
-                    >
-                      Select All European Saved
-                    </button>
-                    {selectedPortalURLs.length > 0 && (
-                      <button type="button" onClick={clearSelectedPortals} className="btn-secondary !px-2 !py-1 text-[11px] text-rose-500">
-                        Clear ({selectedPortalURLs.length})
-                      </button>
-                    )}
-                  </div>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <select
-                    className="input-field !w-48 text-xs"
-                    value={portalCountryFilter}
-                    onChange={(e) => setPortalCountryFilter(e.target.value)}
-                  >
-                    <option value="All">All Countries ({savedPortals.length})</option>
-                    {countryList.map((c) => (
-                      <option key={c} value={c}>
-                        {c} ({savedPortals.filter((p) => p.country === c).length})
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    className="input-field flex-1 min-w-[180px] text-xs"
-                    placeholder="Search saved websites (e.g. Greece, jobs.ch, karriere.at, cvbankas)…"
-                    value={portalSearch}
-                    onChange={(e) => setPortalSearch(e.target.value)}
-                  />
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 max-h-52 overflow-y-auto pr-1">
-                  {visiblePortals.map((p) => {
-                    const checked = selectedPortalURLs.includes(p.base_url);
-                    return (
-                      <label
-                        key={p.id}
-                        className={`flex items-center gap-2 p-2 rounded border text-xs cursor-pointer transition ${
-                          checked
-                            ? "border-teal-500 bg-teal-500/15"
-                            : "border-[var(--border)] bg-[var(--surface)] hover:border-teal-500/40"
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => togglePortalURL(p.base_url)}
-                          className="accent-teal-500 shrink-0"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="font-medium truncate">{p.name}</div>
-                          <div className="text-[10px] text-[var(--fg-muted)] truncate">
-                            {p.country || p.region || "Global"} · {p.application_auto_support || "full"}
-                          </div>
-                        </div>
-                      </label>
-                    );
-                  })}
+          <div>
+            <label className="text-xs font-semibold block mb-1">
+              Job Search Goal <span className="text-teal-500">*</span>
+            </label>
+            <textarea
+              className="input-field min-h-[96px]"
+              value={instruction}
+              onChange={(e) => setInstruction(e.target.value)}
+              placeholder="e.g. Apply for all kinds of remote jobs in America posted within the last 72 hours using my candidate information"
+              required
+            />
+          </div>
+
+          {/* Clean 2-Option Discovery Source Selector */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label
+              className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition ${
+                searchAllPortals ? "border-teal-500 bg-teal-500/10" : "border-[var(--border)] bg-[var(--surface-muted)]"
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={searchAllPortals}
+                onChange={(e) => setSearchAllPortals(e.target.checked)}
+                className="accent-teal-500 mt-0.5"
+              />
+              <div className="text-xs">
+                <div className="font-semibold">Select All Database Portals</div>
+                <div className="text-[var(--fg-muted)] mt-0.5">
+                  Search all built-in ATS &amp; regional portals automatically matched to your goal.
                 </div>
               </div>
-            );
-          })()}
+            </label>
 
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-3">
-            <div>
-              <label className="text-xs font-medium block mb-1">Min Salary (€)</label>
-              <input className="input-field" type="number" value={minSalary} onChange={(e) => setMinSalary(Number(e.target.value))} />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Min Match %</label>
-              <input className="input-field" type="number" min={0} max={100} value={minMatch} onChange={(e) => setMinMatch(Number(e.target.value))} />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Target Apps</label>
-              <input className="input-field" type="number" min={1} value={targetApps} onChange={(e) => setTargetApps(Number(e.target.value))} disabled={unlimited} />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Workers</label>
-              <input className="input-field" type="number" min={1} max={16} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Max Tokens</label>
-              <input className="input-field" type="number" value={maxTokens} onChange={(e) => setMaxTokens(Number(e.target.value))} />
-            </div>
-            <div>
-              <label className="text-xs font-medium block mb-1">Max Spend ($)</label>
-              <input className="input-field" type="number" step="0.5" value={maxSpend} onChange={(e) => setMaxSpend(Number(e.target.value))} />
+            <label
+              className={`flex items-start gap-2.5 p-3 rounded-lg border cursor-pointer transition ${
+                searchWebPortals ? "border-teal-500 bg-teal-500/10" : "border-[var(--border)] bg-[var(--surface-muted)]"
+              }`}
+            >
+              <input
+                type="checkbox"
+                checked={searchWebPortals}
+                onChange={(e) => setSearchWebPortals(e.target.checked)}
+                className="accent-teal-500 mt-0.5"
+              />
+              <div className="text-xs">
+                <div className="font-semibold">Search the Open Web for Job Portals</div>
+                <div className="text-[var(--fg-muted)] mt-0.5">
+                  Live web search for direct ATS postings and country career boards beyond the database.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div className="flex items-center justify-between pt-1">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced(!showAdvanced)}
+              className="text-xs text-[var(--fg-muted)] hover:text-[var(--fg)] underline underline-offset-4"
+            >
+              {showAdvanced ? "Hide Advanced Options" : "Show Advanced Options (optional: custom URLs, templates, limits)"}
+            </button>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => setShowWizard(false)} className="btn-secondary">Cancel</button>
+              <button type="submit" disabled={creatingTask} className="btn-primary">
+                {creatingTask ? "Launching..." : "Launch Autonomous Task"}
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-6 text-xs">
-            <label className="flex items-center gap-2"><input type="checkbox" checked={requireVisa} onChange={(e) => setRequireVisa(e.target.checked)} /> Prioritize Visa Sponsorship</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} /> Unlimited Application Target (Budget-Bounded)</label>
-            <label className="flex items-center gap-2"><input type="checkbox" checked={autoStart} onChange={(e) => setAutoStart(e.target.checked)} /> Start Background Execution Immediately</label>
-          </div>
+          {showAdvanced && (
+            <div className="pt-3 border-t border-[var(--border)] space-y-4">
+              {templates.length > 0 && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--fg-muted)]">
+                    Quick-Start Campaign Templates
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {templates.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => applyTemplate(tpl)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] hover:border-teal-500 text-xs text-left transition"
+                      >
+                        <span className="font-medium">{tpl.name}</span>
+                        <span className="ml-1.5 text-[10px] text-[var(--fg-muted)] uppercase">({tpl.category})</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setShowWizard(false)} className="btn-secondary">Cancel</button>
-            <button type="submit" className="btn-primary">Launch Autonomous Task</button>
-          </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="text-xs font-medium block mb-1">Override Job Titles (CSV)</label>
+                  <input className="input-field" value={jobTitles} onChange={(e) => setJobTitles(e.target.value)} placeholder="Leave blank to auto-parse from goal" />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Override Countries (CSV)</label>
+                  <input className="input-field" value={countries} onChange={(e) => setCountries(e.target.value)} placeholder="Leave blank to auto-parse from goal" />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Submission Policy</label>
+                  <select className="input-field" value={policy} onChange={(e) => setPolicy(e.target.value)}>
+                    <option value="auto_low_risk">Auto-Submit Eligible Roles (Recommended)</option>
+                    <option value="fill_and_approve">Fill Forms &amp; Request Human Approval</option>
+                    <option value="prepare_only">Prepare Only (CV + Cover Letter)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Specific Portal Adapters (CSV)</label>
+                  <input className="input-field font-mono text-xs" value={portalsSel} onChange={(e) => setPortalsSel(e.target.value)} placeholder="Blank = all matched portals" />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="text-xs font-medium block mb-1">Custom Target URLs (optional)</label>
+                  <textarea
+                    className="input-field font-mono text-xs min-h-[48px]"
+                    value={customURLs}
+                    onChange={(e) => {
+                      setCustomURLs(e.target.value);
+                      setSelectedPortalURLs(e.target.value.split(/\n|,/).map((x) => x.trim()).filter(Boolean));
+                    }}
+                    placeholder="https://example.com/careers"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+                <div>
+                  <label className="text-xs font-medium block mb-1">Min Match %</label>
+                  <input className="input-field" type="number" min={0} max={100} value={minMatch} onChange={(e) => setMinMatch(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Target Limit</label>
+                  <input className="input-field" type="number" min={0} value={targetApps} onChange={(e) => setTargetApps(Number(e.target.value))} disabled={unlimited} />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Workers</label>
+                  <input className="input-field" type="number" min={1} max={16} value={concurrency} onChange={(e) => setConcurrency(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Min Salary (€)</label>
+                  <input className="input-field" type="number" value={minSalary} onChange={(e) => setMinSalary(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="text-xs font-medium block mb-1">Max Spend ($)</label>
+                  <input className="input-field" type="number" step="0.5" value={maxSpend} onChange={(e) => setMaxSpend(Number(e.target.value))} />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-6 text-xs">
+                <label className="flex items-center gap-2"><input type="checkbox" checked={unlimited} onChange={(e) => setUnlimited(e.target.checked)} /> Unlimited Applications (default)</label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={requireVisa} onChange={(e) => setRequireVisa(e.target.checked)} /> Prioritize Visa Sponsorship</label>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={autoStart} onChange={(e) => setAutoStart(e.target.checked)} /> Start Immediately</label>
+              </div>
+            </div>
+          )}
         </form>
       )}
 

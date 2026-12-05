@@ -32,6 +32,7 @@ type StructuredGoal struct {
 	UnlimitedTarget    bool     `json:"unlimited_target"`
 	MaxAgeHours        int      `json:"max_age_hours,omitempty"`
 	AllCategories      bool     `json:"all_categories,omitempty"`
+	SearchWebPortals   bool     `json:"search_web_portals,omitempty"`
 	PermittedPortals   []string `json:"permitted_portals"`
 	CustomURLs         []string `json:"custom_urls"`
 	MissingInformation []string `json:"missing_information"`
@@ -84,9 +85,16 @@ refined_objective (string), milestones ([]string), job_categories ([]string), co
 		}
 	}
 	if goal.RefinedObjective == "" {
-		goal.RefinedObjective = fmt.Sprintf("Discover, score (>=%d%% match), prepare verified CV/Cover Letter packages, and submit up to %d applications for %s in %s.",
-			goal.MinMatchThreshold, goal.ApplicationTarget,
-			strings.Join(goal.JobCategories, ", "),
+		targetDesc := "unlimited matching"
+		if !goal.UnlimitedTarget && goal.ApplicationTarget > 0 {
+			targetDesc = fmt.Sprintf("up to %d", goal.ApplicationTarget)
+		}
+		roleDesc := strings.Join(goal.JobCategories, ", ")
+		if goal.AllCategories || roleDesc == "" {
+			roleDesc = "all matching roles"
+		}
+		goal.RefinedObjective = fmt.Sprintf("Discover, score (>=%d%% match), prepare verified CV/Cover Letter packages (submittable roles only), and submit %s applications for %s in %s.",
+			goal.MinMatchThreshold, targetDesc, roleDesc,
 			firstOr(goal.Countries, "target markets"))
 	}
 	if len(goal.Milestones) == 0 {
@@ -118,10 +126,15 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 		EmploymentTypes:   []string{"full-time"},
 		WorkModes:         []string{"remote", "hybrid", "onsite"},
 		Languages:         []string{"English"},
-		MinMatchThreshold: 60,
-		ApplicationTarget: 20,
+		MinMatchThreshold: 45,
+		ApplicationTarget: 0,
+		UnlimitedTarget:   true,
+		SearchWebPortals:  true,
 		PermittedPortals:  append([]string(nil), selectedPortals...),
 		CustomURLs:        append([]string(nil), customURLs...),
+	}
+	if strings.Contains(low, "remote") && !strings.Contains(low, "onsite") && !strings.Contains(low, "on-site") && !strings.Contains(low, "hybrid") {
+		g.WorkModes = []string{"remote"}
 	}
 	if minMatch > 0 {
 		g.MinMatchThreshold = minMatch
@@ -382,18 +395,24 @@ func PlannerRound(ctx context.Context, store *db.Store, router *llm.Router, cand
 		})
 	}
 	// Step 2b: Open-Web Live Job & Portal Discovery (NEVER limited to only seeded DB portals!)
-	for _, country := range goal.Countries {
-		cTrim := strings.TrimSpace(country)
-		if cTrim == "" {
-			continue
+	webCountries := goal.Countries
+	if len(webCountries) == 0 && goal.SearchWebPortals {
+		webCountries = []string{"Remote"}
+	}
+	if goal.SearchWebPortals || len(goal.PermittedPortals) == 0 {
+		for _, country := range webCountries {
+			cTrim := strings.TrimSpace(country)
+			if cTrim == "" {
+				continue
+			}
+			enqueueIntent("discover_web_search", "job_discovery", "discover_web:"+strings.ToLower(cTrim), "Search live web for job portals & direct ATS roles in "+cTrim, 92, nil, map[string]any{
+				"country":       cTrim,
+				"keywords":      goal.JobCategories,
+				"candidate_id":  candID,
+				"max_age_hours": goal.MaxAgeHours,
+				"limit":         30,
+			})
 		}
-		enqueueIntent("discover_web_search", "job_discovery", "discover_web:"+strings.ToLower(cTrim), "Search live web for job portals & direct ATS roles in "+cTrim, 92, nil, map[string]any{
-			"country":       cTrim,
-			"keywords":      goal.JobCategories,
-			"candidate_id":  candID,
-			"max_age_hours": goal.MaxAgeHours,
-			"limit":         30,
-		})
 	}
 	todos = append(todos, TodoItem{Key: "discovery", Title: "Discover vacancies across configured portals, custom URLs & live web search", Status: "in_progress"})
 
