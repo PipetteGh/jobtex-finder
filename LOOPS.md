@@ -19,3 +19,63 @@ Prompt:
 > When an application fails or ends uncertain, inspect the error, DOM snapshot, and HTTP/anti-bot signals. Mutate one strategy at a time (`direct` -> `deep_hunt` -> `stealth_camoufox` -> `dom_guided` -> `field_repair` -> `ats_web_search_fallback`), re-run the independent Submission Auditor check, keep only verified improvements in the universal skill playbook, and stop on confirmation, human CAPTCHA/MFA gate, or exhausted approaches.
 
 Saved: 2026-11-29
+
+### Run Receipt — 2026-12-03 00:06 UTC (ace2eb2d)
+- **Task**: Autonomous Job Search (`ace2eb2d`)
+- **Evidence**: 664 vacancies discovered, 9 verified submitted, 0 staged/CAPTCHA, 5 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-03 04:49 UTC (87f1d601)
+- **Task**: Autonomous Job Search (`87f1d601`)
+- **Evidence**: 748 vacancies discovered, 23 verified submitted, 0 staged/CAPTCHA, 14 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-03 04:56 UTC (4ab3866b)
+- **Task**: Autonomous Job Search (`4ab3866b`)
+- **Evidence**: 780 vacancies discovered, 28 verified submitted, 0 staged/CAPTCHA, 9 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-03 04:56 UTC (2136a8cd)
+- **Task**: Autonomous Job Search (`2136a8cd`)
+- **Evidence**: 146 vacancies discovered, 30 verified submitted, 0 staged/CAPTCHA, 15 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-03 05:20 UTC (95e2d4cf)
+- **Task**: Autonomous Job Search (`95e2d4cf`)
+- **Evidence**: 619 vacancies discovered, 37 verified submitted, 0 staged/CAPTCHA, 2 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-04 01:30 UTC (f92fc73f)
+- **Task**: Autonomous Job Search (`f92fc73f`)
+- **Evidence**: 742 vacancies discovered, 25 verified submitted, 0 staged/CAPTCHA, 2 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-04 02:22 UTC (08201b7f)
+- **Task**: Autonomous Job Search (`08201b7f`)
+- **Evidence**: 511 vacancies discovered, 32 verified submitted, 0 staged/CAPTCHA, 2 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-04 04:06 UTC (f1a54b98)
+- **Task**: Autonomous Job Search (`f1a54b98`)
+- **Evidence**: 719 vacancies discovered, 23 verified submitted, 0 staged/CAPTCHA, 5 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-04 05:35 UTC (2e278c0f)
+- **Task**: Autonomous Job Search (`2e278c0f`)
+- **Evidence**: 810 vacancies discovered, 12 verified submitted, 0 staged/CAPTCHA, 5 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-04 20:28 UTC (2c1951c7)
+- **Task**: Autonomous Job Search (`2c1951c7`)
+- **Evidence**: 819 vacancies discovered, 14 verified submitted, 0 staged/CAPTCHA, 0 uncertain
+- **Stop Reason**: goal_satisfied
+
+### Run Receipt — 2026-12-04 21:01 UTC (1e790552)
+- **Task**: Autonomous Job Search (`1e790552`)
+- **Evidence**: 873 vacancies discovered, 4 verified submitted, 0 staged/CAPTCHA, 0 uncertain
+- **Stop Reason**: goal_satisfied
+
+### Run Receipt — 2026-12-04 21:13 UTC (8cb914a6)
+- **Task**: Autonomous Job Search (`8cb914a6`)
+- **Evidence**: 917 vacancies discovered, 21 verified submitted, 0 staged/CAPTCHA, 44 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated

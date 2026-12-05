@@ -78,3 +78,73 @@ This single unified self-learning skill governs autonomous discovery, truthful t
 - Observed yield: 89 vacancies discovered, 4 verified submissions, 0 staged for human approval/CAPTCHA, 4 uncertain.
 - Custom career boards inspected: https://www.skywalker.gr/en/jobs, https://www.jobily.gr/jobs, https://grabjobs.co/greece/jobs-in-greece (check for FriendlyCaptcha/Turnstile and mandatory employer dropdowns).
 - Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-03 00:05 UTC · Self-Learned Playbook: cybersecurity engineer-greece · Task ace2eb2d)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for Cybersecurity Engineer, DevOps Engineer in Greece.
+- Target roles: Cybersecurity Engineer, DevOps Engineer | Markets: Greece
+- Observed yield: 664 vacancies discovered, 9 verified submissions, 0 staged for human approval/CAPTCHA, 5 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-03 04:49 UTC · Self-Learned Playbook: cybersecurity engineer-netherlands · Task 87f1d601)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for Cybersecurity Engineer, DevOps Engineer in Netherlands.
+- Target roles: Cybersecurity Engineer, DevOps Engineer | Markets: Netherlands
+- Observed yield: 748 vacancies discovered, 23 verified submissions, 0 staged for human approval/CAPTCHA, 14 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-03 04:56 UTC · Self-Learned Playbook: cybersecurity engineer-germany · Task 4ab3866b)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for Cybersecurity Engineer, DevOps Engineer in Germany.
+- Target roles: Cybersecurity Engineer, DevOps Engineer | Markets: Germany
+- Observed yield: 780 vacancies discovered, 28 verified submissions, 0 staged for human approval/CAPTCHA, 9 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-03 04:56 UTC · Self-Learned Playbook: cybersecurity engineer-canada · Task 2136a8cd)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for Cybersecurity Engineer, DevOps Engineer in Canada.
+- Target roles: Cybersecurity Engineer, DevOps Engineer | Markets: Canada
+- Observed yield: 146 vacancies discovered, 30 verified submissions, 0 staged for human approval/CAPTCHA, 15 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-03 05:20 UTC · Self-Learned Playbook: cybersecurity engineer-united states · Task 95e2d4cf)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for Cybersecurity Engineer, DevOps Engineer in United States.
+- Target roles: Cybersecurity Engineer, DevOps Engineer | Markets: United States
+- Observed yield: 619 vacancies discovered, 37 verified submissions, 0 staged for human approval/CAPTCHA, 2 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-04 01:30 UTC · Self-Learned Playbook: it support-turkey · Task f92fc73f)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for IT Support, Technical Support, Helpdesk, Data Entry, System Administrator, IT Specialist, Software Engineer in Turkey.
+- Target roles: IT Support, Technical Support, Helpdesk, Data Entry, System Administrator, IT Specialist, Software Engineer | Markets: Turkey
+- Observed yield: 742 vacancies discovered, 25 verified submissions, 0 staged for human approval/CAPTCHA, 2 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-04 02:22 UTC · Self-Learned Playbook: it support-germany · Task 08201b7f)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for IT Support, Technical Support, Helpdesk, Data Entry, System Administrator, IT Specialist, Software Engineer in Germany.
+- Target roles: IT Support, Technical Support, Helpdesk, Data Entry, System Administrator, IT Specialist, Software Engineer | Markets: Germany, Netherlands, Sweden, Greece, Turkey, Canada
+- Observed yield: 511 vacancies discovered, 32 verified submissions, 0 staged for human approval/CAPTCHA, 2 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-04 04:06 UTC · Self-Learned Playbook: recruitment-france · Task f1a54b98)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for  in France.
+- Target roles:  | Markets: France
+- Observed yield: 719 vacancies discovered, 23 verified submissions, 0 staged for human approval/CAPTCHA, 5 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-04 05:35 UTC · Self-Learned Playbook: recruitment-united states · Task 2e278c0f)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 30 applications for  in United States.
+- Target roles:  | Markets: United States
+- Observed yield: 810 vacancies discovered, 12 verified submissions, 0 staged for human approval/CAPTCHA, 5 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-04 20:28 UTC · Self-Learned Playbook: recruitment-united states · Task 2c1951c7)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 0 applications for  in United States.
+- Target roles:  | Markets: United States
+- Observed yield: 819 vacancies discovered, 14 verified submissions, 0 staged for human approval/CAPTCHA, 0 uncertain.
+
+## Universal Self-Learning Update (2026-12-04 21:01 UTC · Self-Learned Playbook: recruitment · Task 1e790552)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 0 applications for  in target markets.
+- Target roles:  | Markets:
+- Observed yield: 873 vacancies discovered, 4 verified submissions, 0 staged for human approval/CAPTCHA, 0 uncertain.
+
+## Universal Self-Learning Update (2026-12-04 21:13 UTC · Self-Learned Playbook: recruitment-greece · Task 8cb914a6)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 0 applications for  in Greece.
+- Target roles:  | Markets: Greece, Turkey, United States, Canada
+- Observed yield: 917 vacancies discovered, 21 verified submissions, 0 staged for human approval/CAPTCHA, 44 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
