@@ -327,6 +327,7 @@ func AdaptiveStrategyPivot(
 				FROM vacancies v
 				JOIN job_matches jm ON jm.vacancy_id = v.id AND jm.candidate_id = $2
 				WHERE v.task_id = $1 AND jm.overall_score >= $3
+				  AND v.status NOT IN ('skipped', 'applied')
 				  AND NOT EXISTS (
 					SELECT 1 FROM applications a
 					WHERE a.candidate_id = $2

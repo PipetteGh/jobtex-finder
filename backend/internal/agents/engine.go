@@ -1486,20 +1486,27 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 			return nil, nil, err
 		}
 
-		// Pre-flight Submittability Gate: ONLY prepare tailored CV & cover letter when the role is actually submittable!
+		// Pre-flight Submittability Gate: ONLY prepare tailored CV & cover letter when the role is submittable!
+		// Skip ONLY on hard unsubmittable blockers (empty URL, unreachable/404, CAPTCHA/MFA, unauthenticated login wall).
+		// NEVER reject merely because !analysis.FormFound on the landing page (most career sites reveal the form after clicking "Apply" in browser_apply!).
+		// Always mark skipped vacancies as status='skipped' so PlannerRound advances cleanly to remaining shortlisted roles.
+		markVacancySkipped := func(reason string) (map[string]any, map[string]any, error) {
+			_, _ = e.store.Pool.Exec(ctx, `UPDATE vacancies SET status='skipped', updated_at=NOW() WHERE id=$1`, vid)
+			return map[string]any{"summary": reason, "skipped_unsubmittable": true}, nil, nil
+		}
 		if strings.TrimSpace(appURL) == "" {
-			return map[string]any{"summary": "Skipped CV preparation: no application URL for " + title, "skipped_unsubmittable": true}, nil, nil
+			return markVacancySkipped("Skipped CV preparation: no application URL for " + title)
 		}
 		if e.browser != nil {
-			aCtx, aCancel := context.WithTimeout(ctx, 30*time.Second)
+			aCtx, aCancel := context.WithTimeout(ctx, 25*time.Second)
 			analysis, aErr := e.browser.AnalyzeForm(aCtx, nil, nil, &ci.TaskID, workerID, appURL)
 			aCancel()
 			if aErr != nil {
-				return map[string]any{"summary": fmt.Sprintf("Skipped CV preparation for %s @ %s: URL unreachable/unsubmittable (%v)", title, emp, aErr), "skipped_unsubmittable": true}, nil, nil
+				return markVacancySkipped(fmt.Sprintf("Skipped CV preparation for %s @ %s: URL unreachable/unsubmittable (%v)", title, emp, aErr))
 			}
 			if analysis != nil {
 				if analysis.HasCaptchaOrMFA {
-					return map[string]any{"summary": fmt.Sprintf("Skipped CV preparation for %s @ %s: interactive CAPTCHA/MFA gate detected", title, emp), "skipped_unsubmittable": true}, nil, nil
+					return markVacancySkipped(fmt.Sprintf("Skipped CV preparation for %s @ %s: interactive CAPTCHA/MFA gate detected", title, emp))
 				}
 				if analysis.RequiresAuthentication {
 					hasSavedSession := false
@@ -1511,13 +1518,8 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 						}
 					}
 					if !hasSavedSession {
-						return map[string]any{"summary": fmt.Sprintf("Skipped CV preparation for %s @ %s: login wall requires authentication", title, emp), "skipped_unsubmittable": true}, nil, nil
+						return markVacancySkipped(fmt.Sprintf("Skipped CV preparation for %s @ %s: login wall requires authentication", title, emp))
 					}
-				}
-				lu := strings.ToLower(appURL)
-				isKnownATS := strings.Contains(lu, "greenhouse.io") || strings.Contains(lu, "lever.co") || strings.Contains(lu, "ashbyhq.com") || strings.Contains(lu, "workable.com") || strings.Contains(lu, "recruitee.com") || strings.Contains(lu, "arbeitnow.") || strings.Contains(lu, "join.com") || strings.Contains(lu, "gh_jid=")
-				if !analysis.FormFound && !isKnownATS {
-					return map[string]any{"summary": fmt.Sprintf("Skipped CV preparation for %s @ %s: no submittable application form detected", title, emp), "skipped_unsubmittable": true}, nil, nil
 				}
 			}
 		}

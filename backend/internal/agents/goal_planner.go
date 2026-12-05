@@ -204,13 +204,18 @@ func deterministicGoalParse(instruction string, customURLs, selectedPortals []st
 		"Belgium", "Luxembourg", "Poland", "Czech Republic", "Slovakia", "Slovenia", "Croatia",
 		"Sweden", "Norway", "Denmark", "Finland", "Lithuania", "Estonia", "Greece", "Cyprus",
 		"Malta", "Albania", "Spain", "Italy", "Portugal", "Turkiye", "Turkey",
+		"Ghana", "Nigeria", "Kenya", "South Africa", "Rwanda", "Uganda", "Tanzania", "Ethiopia", "Morocco", "Senegal",
 		"Jordan", "United Arab Emirates", "Saudi Arabia", "Qatar", "Egypt",
-		"United States", "Canada", "Australia", "New Zealand", "Singapore", "Japan", "Europe",
+		"United States", "Canada", "Australia", "New Zealand", "Singapore", "Japan", "South Korea",
+		"India", "Philippines", "Indonesia", "Vietnam", "Brazil", "Mexico", "Colombia", "Argentina", "Chile", "Europe",
 	}
 	for _, c := range countryCatalog {
 		if strings.Contains(low, strings.ToLower(c)) ||
 			(c == "United Kingdom" && (strings.Contains(low, " uk") || strings.Contains(low, "british"))) ||
 			(c == "United States" && (strings.Contains(low, "american") || strings.Contains(low, "america") || strings.Contains(low, "usa") || strings.Contains(low, "u.s.") || regexp.MustCompile(`(?i)\bus\s+jobs\b|\bin\s+us\b`).MatchString(low))) ||
+			(c == "Ghana" && strings.Contains(low, "ghanaian")) ||
+			(c == "Nigeria" && strings.Contains(low, "nigerian")) ||
+			(c == "Kenya" && strings.Contains(low, "kenyan")) ||
 			(c == "Netherlands" && strings.Contains(low, "dutch")) ||
 			(c == "Greece" && strings.Contains(low, "greek")) ||
 			(c == "Canada" && strings.Contains(low, "canadian")) ||
@@ -448,6 +453,7 @@ func PlannerRound(ctx context.Context, store *db.Store, router *llm.Router, cand
 				FROM vacancies v
 				JOIN job_matches jm ON jm.vacancy_id = v.id AND jm.candidate_id = $2
 				WHERE v.task_id = $1 AND jm.overall_score >= $3
+				  AND v.status NOT IN ('skipped', 'applied')
 				  AND NOT EXISTS (
 					SELECT 1 FROM applications a
 					WHERE a.candidate_id = $2
