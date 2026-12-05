@@ -79,3 +79,8 @@ Saved: 2026-11-29
 - **Task**: Autonomous Job Search (`8cb914a6`)
 - **Evidence**: 917 vacancies discovered, 21 verified submitted, 0 staged/CAPTCHA, 44 uncertain
 - **Stop Reason**: bounded_round_exhausted_or_gated
+
+### Run Receipt — 2026-12-05 05:01 UTC (3efccd22)
+- **Task**: Autonomous Job Search (`3efccd22`)
+- **Evidence**: 716 vacancies discovered, 92 verified submitted, 0 staged/CAPTCHA, 62 uncertain
+- **Stop Reason**: bounded_round_exhausted_or_gated

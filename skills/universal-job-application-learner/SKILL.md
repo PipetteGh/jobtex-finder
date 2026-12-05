@@ -148,3 +148,9 @@ This single unified self-learning skill governs autonomous discovery, truthful t
 - Target roles:  | Markets: Greece, Turkey, United States, Canada
 - Observed yield: 917 vacancies discovered, 21 verified submissions, 0 staged for human approval/CAPTCHA, 44 uncertain.
 - Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
+
+## Universal Self-Learning Update (2026-12-05 05:01 UTC · Self-Learned Playbook: cybersecurity engineer-ghana · Task 3efccd22)
+- Task objective: Discover, score (>=45% match), prepare verified CV/Cover Letter packages, and submit up to 0 applications for Cybersecurity Engineer, DevOps Engineer in Ghana.
+- Target roles: Cybersecurity Engineer, DevOps Engineer | Markets: Ghana
+- Observed yield: 716 vacancies discovered, 92 verified submissions, 0 staged for human approval/CAPTCHA, 62 uncertain.
+- Actionable improvement: Enterprise ATS forms on these boards frequently enforce CAPTCHA or employer-specific fields (salutation, salary, start date); stage clean pre-filled approvals with direct job links.
