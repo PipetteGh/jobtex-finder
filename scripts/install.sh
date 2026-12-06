@@ -96,7 +96,18 @@ if ! docker compose version >/dev/null 2>&1; then
   esac
 fi
 
-if command -v systemctl >/dev/null 2>&1; then
+if [ "$(uname -s)" = "Darwin" ]; then
+  if ! docker info >/dev/null 2>&1; then
+    echo "  -> Launching Docker Desktop on macOS and waiting for engine..."
+    open -a Docker || true
+    for _ in $(seq 1 45); do
+      sleep 2
+      if docker info >/dev/null 2>&1; then
+        break
+      fi
+    done
+  fi
+elif command -v systemctl >/dev/null 2>&1; then
   if ! ${SUDO} systemctl is-active --quiet docker 2>/dev/null; then
     echo "  -> Starting Docker daemon..."
     ${SUDO} systemctl enable --now docker || true
