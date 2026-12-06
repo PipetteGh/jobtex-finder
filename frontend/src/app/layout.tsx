@@ -7,7 +7,10 @@ import { cn } from "@/lib/utils";
 const geist = Geist({ subsets: ["latin"], variable: "--font-sans" });
 
 export const metadata: Metadata = {
-  title: "Jobtex-Finder — Autonomous AI Job Discovery & Application Platform",
+  title: {
+    default: "Jobtex-Finder | Autonomous AI Job Discovery & Application Platform",
+    template: "%s | Jobtex-Finder",
+  },
   description:
     "Autonomous multi-agent recruitment intelligence, CV/LinkedIn optimization, and Playwright application automation.",
   icons: {

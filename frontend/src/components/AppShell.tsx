@@ -128,6 +128,60 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }, [user?.role]);
   const allItems = useMemo(() => visibleNavGroups.flatMap((g) => g.items), [visibleNavGroups]);
 
+  // Set dynamic page-specific document.title with "|" separator on every route
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const ROUTE_TITLES: Record<string, string> = {
+      "/welcome": "Jobtex-Finder | Autonomous AI Job Discovery & Application Platform",
+      "/login": "Sign In | Jobtex-Finder",
+      "/register": "Create Account | Jobtex-Finder",
+      "/setup": "Initial Setup | Jobtex-Finder",
+      "/superadmin": "Super Admin | Jobtex-Finder",
+      "/chat": "Chat | Jobtex-Finder",
+      "/tasks": "Tasks | Jobtex-Finder",
+      "/jobs": "Job Opportunities | Jobtex-Finder",
+      "/applications": "Applications | Jobtex-Finder",
+      "/candidate": "Candidate & LinkedIn | Jobtex-Finder",
+      "/documents": "Documents | Jobtex-Finder",
+      "/executions": "Tool Execution | Jobtex-Finder",
+      "/llm-records": "LLM Recording | Jobtex-Finder",
+      "/graph": "Graph Explorer | Jobtex-Finder",
+      "/activity": "Live Activity | Jobtex-Finder",
+      "/portals": "Job Portals | Jobtex-Finder",
+      "/browser": "Browser Sessions | Jobtex-Finder",
+      "/workspace": "Workspace | Jobtex-Finder",
+      "/providers": "LLM Providers | Jobtex-Finder",
+      "/agents": "Agents | Jobtex-Finder",
+      "/mcp": "MCP Servers | Jobtex-Finder",
+      "/skills": "Skills | Jobtex-Finder",
+      "/tools": "Tools | Jobtex-Finder",
+      "/notifications": "Notifications | Jobtex-Finder",
+      "/guardrails": "Guardrail Rules | Jobtex-Finder",
+      "/approvals": "Approval Records | Jobtex-Finder",
+      "/logs": "Logs | Jobtex-Finder",
+      "/settings": "System Settings | Jobtex-Finder",
+    };
+    const cleanPath = (pathname || "/").replace(/\/+$/, "") || "/";
+    let nextTitle = "Dashboard | Jobtex-Finder";
+    if (cleanPath === "/") {
+      nextTitle =
+        showLanding && !user
+          ? "Jobtex-Finder | Autonomous AI Job Discovery & Application Platform"
+          : "Dashboard | Jobtex-Finder";
+    } else if (ROUTE_TITLES[cleanPath]) {
+      nextTitle = ROUTE_TITLES[cleanPath];
+    } else {
+      const seg = cleanPath.replace(/^\//, "").split("/")[0] || "Dashboard";
+      const pretty = seg.charAt(0).toUpperCase() + seg.slice(1).replace(/-/g, " ");
+      nextTitle = `${pretty} | Jobtex-Finder`;
+    }
+    document.title = nextTitle;
+    const t = window.setTimeout(() => {
+      document.title = nextTitle;
+    }, 50);
+    return () => window.clearTimeout(t);
+  }, [pathname, showLanding, user]);
+
   // Track EVERY page navigation & key UI interactions for Super Admin visitor analytics (enriched via ipwho.is)
   useEffect(() => {
     if (typeof window === "undefined") return;
