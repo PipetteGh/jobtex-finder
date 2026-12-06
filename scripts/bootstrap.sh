@@ -28,13 +28,22 @@ if ! command -v git >/dev/null 2>&1; then
 fi
 
 INSTALL_DIR="${HOME}/jobtex-finder"
+CLONE_URL="https://github.com/PipetteGh/jobtex-finder.git"
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  CLONE_URL="https://x-access-token:${GITHUB_TOKEN}@github.com/PipetteGh/jobtex-finder.git"
+fi
+
 echo "[2/3] Fetching Jobtex-Finder into ${INSTALL_DIR}..."
 if [ -d "${INSTALL_DIR}/.git" ]; then
   cd "${INSTALL_DIR}"
   git pull origin main
 else
-  git clone https://github.com/PipetteGh/jobtex-finder.git "${INSTALL_DIR}"
+  git clone "${CLONE_URL}" "${INSTALL_DIR}"
   cd "${INSTALL_DIR}"
+fi
+
+if [ -n "${GITHUB_TOKEN:-}" ] && command -v docker >/dev/null 2>&1; then
+  echo "${GITHUB_TOKEN}" | docker login ghcr.io -u PipetteGh --password-stdin >/dev/null 2>&1 || true
 fi
 
 echo "[3/3] Running automated prerequisite & Docker installer..."

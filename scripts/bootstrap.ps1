@@ -3,10 +3,13 @@
   Jobtex-Finder — Zero-Prerequisite Windows One-Line Bootstrap Installer
 .DESCRIPTION
   Run on ANY fresh Windows 10/11 PC (even without Git, Python, or Docker installed):
-    irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
+    Public repo:
+      irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
+    Private repo (set a GitHub Personal Access Token with repo + read:packages scopes):
+      $env:GITHUB_TOKEN="ghp_xxx"; irm -Headers @{Authorization="token $env:GITHUB_TOKEN"} https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
   Automatically installs missing dependencies (Git, Python 3, Docker Desktop),
-  downloads/clones Jobtex-Finder into $HOME\jobtex-finder, starts it on port 9387,
-  and configures silent background auto-start on reboot.
+  downloads/clones Jobtex-Finder into $HOME\jobtex-finder, logs into GHCR if
+  GITHUB_TOKEN is set, starts it on port 9387, and configures auto-start on reboot.
 #>
 $ErrorActionPreference = "Stop"
 
@@ -63,6 +66,13 @@ Install-MissingTool -Cmd "python" -WingetId "Python.Python.3.12" -Label "Python 
 Install-MissingTool -Cmd "docker" -WingetId "Docker.DockerDesktop" -Label "Docker Desktop" | Out-Null
 
 $InstallDir = Join-Path $HOME "jobtex-finder"
+$Token = $env:GITHUB_TOKEN
+$CloneUrl = if ($Token) {
+    "https://x-access-token:$Token@github.com/PipetteGh/jobtex-finder.git"
+} else {
+    "https://github.com/PipetteGh/jobtex-finder.git"
+}
+
 Write-Host "`n[2/3] Fetching Jobtex-Finder into $InstallDir ..." -ForegroundColor White
 
 if (Test-Path (Join-Path $InstallDir ".git")) {
@@ -71,13 +81,15 @@ if (Test-Path (Join-Path $InstallDir ".git")) {
         git pull origin main
     }
 } elseif ($hasGit) {
-    git clone https://github.com/PipetteGh/jobtex-finder.git $InstallDir
+    git clone $CloneUrl $InstallDir
 } else {
     # Fallback when Git is unavailable without a shell restart: download & extract official GitHub ZIP!
     Write-Host "  -> Downloading Jobtex-Finder archive directly from GitHub (no git required)..." -ForegroundColor Yellow
     $zipPath = Join-Path $env:TEMP "jobtex-finder-main.zip"
     $extractTmp = Join-Path $env:TEMP "jobtex-finder-extract"
-    Invoke-WebRequest -Uri "https://github.com/PipetteGh/jobtex-finder/archive/refs/heads/main.zip" -OutFile $zipPath -UseBasicParsing
+    $dlHeaders = @{}
+    if ($Token) { $dlHeaders["Authorization"] = "token $Token" }
+    Invoke-WebRequest -Uri "https://github.com/PipetteGh/jobtex-finder/archive/refs/heads/main.zip" -Headers $dlHeaders -OutFile $zipPath -UseBasicParsing
     if (Test-Path $extractTmp) { Remove-Item -Recurse -Force $extractTmp }
     Expand-Archive -Path $zipPath -DestinationPath $extractTmp -Force
     if (-not (Test-Path $InstallDir)) { New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null }
@@ -85,6 +97,11 @@ if (Test-Path (Join-Path $InstallDir ".git")) {
     Remove-Item -Force $zipPath -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $extractTmp -ErrorAction SilentlyContinue
     Write-Host "  [OK] Extracted Jobtex-Finder to $InstallDir" -ForegroundColor Green
+}
+
+# If GITHUB_TOKEN is provided and Docker is running, log into GHCR automatically for private packages
+if ($Token -and (Get-Command docker -ErrorAction SilentlyContinue)) {
+    $Token | docker login ghcr.io -u PipetteGh --password-stdin 2>$null | Out-Null
 }
 
 Set-Location $InstallDir
