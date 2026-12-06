@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { CheckCircle2, Cpu, FileCode2, Plus, RefreshCw, Trash2, Zap } from "lucide-react";
+import { CheckCircle2, Cpu, FileCode2, Pencil, Plus, RefreshCw, Trash2, X, Zap } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TokenUsagePanel } from "@/components/TokenUsagePanel";
@@ -27,6 +27,7 @@ export default function ProvidersPage() {
   const [records, setRecords] = useState<any[]>([]);
   const [msg, setMsg] = useState("");
 
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [ptype, setPtype] = useState("ollama");
   const [baseURL, setBaseURL] = useState("http://localhost:11434");
@@ -34,6 +35,7 @@ export default function ProvidersPage() {
   const [defaultModel, setDefaultModel] = useState("llama3.1:8b");
   const [budget, setBudget] = useState(50);
   const [policy, setPolicy] = useState("explicit_consent");
+  const [isEnabled, setIsEnabled] = useState(true);
 
   const load = async () => {
     const [p, r, u, rec] = await Promise.all([
@@ -56,27 +58,63 @@ export default function ProvidersPage() {
     load();
   }, []);
 
-  const createProvider = async (e: React.FormEvent) => {
+  const resetForm = () => {
+    setEditingId(null);
+    setName("");
+    setPtype("ollama");
+    setBaseURL("http://localhost:11434");
+    setApiKey("");
+    setDefaultModel("llama3.1:8b");
+    setBudget(50);
+    setPolicy("explicit_consent");
+    setIsEnabled(true);
+  };
+
+  const startEdit = (p: any) => {
+    setEditingId(p.id);
+    setName(p.name || "");
+    setPtype(p.provider_type || "ollama");
+    setBaseURL(p.base_url || "");
+    setApiKey("");
+    setDefaultModel(p.default_model || "");
+    setBudget(Number(p.monthly_budget_usd ?? 50));
+    setPolicy(p.data_sharing_policy || (p.provider_type === "ollama" ? "local_only" : "explicit_consent"));
+    setIsEnabled(p.is_enabled !== false);
+    setMsg(`Editing "${p.name}". Leave API Key blank to keep the existing encrypted key.`);
+    if (typeof window !== "undefined") {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
+
+  const saveProvider = async (e: React.FormEvent) => {
     e.preventDefault();
     setMsg("");
     try {
-      await apiFetch("/api/llm/providers", {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          provider_type: ptype,
-          base_url: baseURL,
-          api_key: apiKey,
-          default_model: defaultModel,
-          is_enabled: true,
-          is_local: ptype === "ollama",
-          monthly_budget_usd: Number(budget) || 50,
-          data_sharing_policy: ptype === "ollama" ? "local_only" : policy,
-        }),
-      });
-      setName("");
-      setApiKey("");
-      setMsg("Provider saved with AES-256-GCM encrypted API key.");
+      const payload = {
+        name,
+        provider_type: ptype,
+        base_url: baseURL,
+        api_key: apiKey,
+        default_model: defaultModel,
+        is_enabled: isEnabled,
+        is_local: ptype === "ollama",
+        monthly_budget_usd: Number(budget) || 50,
+        data_sharing_policy: ptype === "ollama" ? "local_only" : policy,
+      };
+      if (editingId) {
+        await apiFetch(`/api/llm/providers/${editingId}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        setMsg(`Updated provider "${name}". Click Test to verify connectivity.`);
+      } else {
+        await apiFetch("/api/llm/providers", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        setMsg("Provider saved with AES-256-GCM encrypted API key.");
+      }
+      resetForm();
       await load();
     } catch (err: any) {
       setMsg(`Error: ${err.message}`);
@@ -186,40 +224,163 @@ export default function ProvidersPage() {
         </TabsList>
 
         <TabsContent value="providers" className="space-y-4">
-          {/* Add Provider Form */}
-          <form onSubmit={createProvider} className="card p-5 space-y-3">
-            <h2 className="font-semibold text-sm flex items-center gap-1.5"><Plus className="w-4 h-4 text-teal-500" /> Add AI Provider</h2>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-              <input className="input-field" value={name} onChange={(e) => setName(e.target.value)} placeholder="Profile Name (e.g. Claude Sonnet Primary)" required />
-              <select className="input-field" value={ptype} onChange={(e) => {
-                const v = e.target.value;
-                setPtype(v);
-                if (v === "ollama") { setBaseURL("http://localhost:11434"); setDefaultModel("llama3.1:8b"); }
-                if (v === "anthropic") { setBaseURL("https://api.anthropic.com"); setDefaultModel("claude-sonnet-4-5"); }
-                if (v === "openai") { setBaseURL("https://api.openai.com/v1"); setDefaultModel("gpt-4.1-mini"); }
-                if (v === "deepseek") { setBaseURL("https://api.deepseek.com/v1"); setDefaultModel("deepseek-chat"); }
-                if (v === "gemini") { setBaseURL("https://generativelanguage.googleapis.com"); setDefaultModel("gemini-2.5-flash"); }
-              }}>
-                <option value="ollama">Ollama (Local / Self-Hosted)</option>
-                <option value="anthropic">Anthropic Claude API</option>
-                <option value="openai">OpenAI API</option>
-                <option value="deepseek">DeepSeek API</option>
-                <option value="gemini">Google Gemini API</option>
-                <option value="openai_compatible">Custom OpenAI-Compatible Endpoint</option>
-              </select>
-              <input className="input-field font-mono" value={baseURL} onChange={(e) => setBaseURL(e.target.value)} placeholder="Base URL" />
-              <input className="input-field font-mono" type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="API Key (encrypted at rest; blank for Ollama)" />
-              <input className="input-field font-mono" value={defaultModel} onChange={(e) => setDefaultModel(e.target.value)} placeholder="Default Model ID" />
-              <div className="flex gap-2">
-                <input className="input-field" type="number" value={budget} onChange={(e) => setBudget(Number(e.target.value))} placeholder="Monthly USD Cap" />
-                <select className="input-field" value={policy} onChange={(e) => setPolicy(e.target.value)}>
-                  <option value="explicit_consent">Private CV: Consent Required</option>
-                  <option value="allowed">Private CV: Authorized</option>
-                  <option value="local_only">Local Only</option>
+          {/* Add / Edit Provider Form */}
+          <form onSubmit={saveProvider} className={`card p-5 space-y-4 ${editingId ? "ring-2 ring-teal-500/50" : ""}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="font-semibold text-sm flex items-center gap-1.5">
+                {editingId ? (
+                  <>
+                    <Pencil className="w-4 h-4 text-teal-500" /> Edit AI Provider
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 text-teal-500" /> Add AI Provider
+                  </>
+                )}
+              </h2>
+              {editingId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetForm();
+                    setMsg("");
+                  }}
+                  className="btn-secondary !px-2.5 !py-1 text-xs flex items-center gap-1"
+                >
+                  <X className="w-3.5 h-3.5" /> Cancel Edit
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+              <div className="space-y-1">
+                <label className="block font-medium text-[var(--fg-muted)]">Profile Name</label>
+                <input
+                  className="input-field"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. LAN Ollama Qwen or Claude Primary"
+                  required
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-medium text-[var(--fg-muted)]">Provider Type</label>
+                <select
+                  className="input-field"
+                  value={ptype}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setPtype(v);
+                    if (!editingId) {
+                      if (v === "ollama") { setBaseURL("http://localhost:11434"); setDefaultModel("llama3.1:8b"); }
+                      if (v === "anthropic") { setBaseURL("https://api.anthropic.com"); setDefaultModel("claude-sonnet-4-5"); }
+                      if (v === "openai") { setBaseURL("https://api.openai.com/v1"); setDefaultModel("gpt-4.1-mini"); }
+                      if (v === "deepseek") { setBaseURL("https://api.deepseek.com/v1"); setDefaultModel("deepseek-chat"); }
+                      if (v === "gemini") { setBaseURL("https://generativelanguage.googleapis.com"); setDefaultModel("gemini-2.5-flash"); }
+                    }
+                  }}
+                >
+                  <option value="ollama">Ollama (Local / Self-Hosted)</option>
+                  <option value="anthropic">Anthropic Claude API</option>
+                  <option value="openai">OpenAI API</option>
+                  <option value="deepseek">DeepSeek API</option>
+                  <option value="gemini">Google Gemini API</option>
+                  <option value="openai_compatible">Custom OpenAI-Compatible Endpoint</option>
                 </select>
               </div>
+
+              <div className="space-y-1">
+                <label className="block font-medium text-[var(--fg-muted)]">Base URL</label>
+                <input
+                  className="input-field font-mono"
+                  value={baseURL}
+                  onChange={(e) => setBaseURL(e.target.value)}
+                  placeholder="http://192.168.x.x:11434"
+                />
+                <p className="text-[11px] text-[var(--fg-muted)]">
+                  Local or LAN Ollama IPs (e.g. 192.168.x.x:11434) are automatically allowed.
+                </p>
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-medium text-[var(--fg-muted)]">API Key</label>
+                <input
+                  className="input-field font-mono"
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={editingId ? "Leave blank to keep existing key" : "Encrypted at rest; blank for Ollama"}
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-medium text-[var(--fg-muted)]">Default Model ID</label>
+                <input
+                  className="input-field font-mono"
+                  value={defaultModel}
+                  onChange={(e) => setDefaultModel(e.target.value)}
+                  placeholder="e.g. qwen3.5:abliterated or llama3.1:8b"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-1">
+                  <label className="block font-medium text-[var(--fg-muted)]">Monthly Spend Cap (USD)</label>
+                  <input
+                    className="input-field"
+                    type="number"
+                    min={0}
+                    step="1"
+                    value={budget}
+                    onChange={(e) => setBudget(Number(e.target.value))}
+                    placeholder="50"
+                  />
+                  <p className="text-[10px] text-[var(--fg-muted)]">
+                    Max USD/month before failover.
+                  </p>
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-medium text-[var(--fg-muted)]">Private CV Policy</label>
+                  <select className="input-field" value={policy} onChange={(e) => setPolicy(e.target.value)}>
+                    <option value="explicit_consent">Consent Required</option>
+                    <option value="allowed">Authorized</option>
+                    <option value="local_only">Local Only</option>
+                  </select>
+                  <p className="text-[10px] text-[var(--fg-muted)]">
+                    CV data-sharing rule.
+                  </p>
+                </div>
+              </div>
             </div>
-            <button type="submit" className="btn-primary text-xs">Save Provider</button>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <label className="inline-flex items-center gap-2 text-xs text-[var(--fg-muted)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={isEnabled}
+                  onChange={(e) => setIsEnabled(e.target.checked)}
+                  className="rounded border-[var(--border)] accent-teal-600"
+                />
+                <span>Provider Enabled (active for autonomous tasks &amp; chat)</span>
+              </label>
+              <div className="flex items-center gap-2">
+                {editingId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetForm();
+                      setMsg("");
+                    }}
+                    className="btn-secondary text-xs"
+                  >
+                    Cancel
+                  </button>
+                )}
+                <button type="submit" className="btn-primary text-xs">
+                  {editingId ? "Save Changes" : "Save Provider"}
+                </button>
+              </div>
+            </div>
           </form>
 
           {/* Provider Cards & Role Matrix */}
@@ -241,8 +402,15 @@ export default function ProvidersPage() {
                       {p.last_error && <div className="text-rose-400 mt-0.5">{p.last_error}</div>}
                     </div>
                     <div className="flex gap-1.5">
-                      <button onClick={() => testProvider(p.id)} className="btn-secondary !px-2.5 !py-1 text-xs flex items-center gap-1"><Zap className="w-3 h-3" /> Test</button>
-                      <button onClick={() => apiFetch(`/api/llm/providers/${p.id}`, { method: "DELETE" }).then(load)} className="btn-secondary !px-2 !py-1 text-rose-500"><Trash2 className="w-3.5 h-3.5" /></button>
+                      <button onClick={() => startEdit(p)} className="btn-secondary !px-2.5 !py-1 text-xs flex items-center gap-1" title="Edit provider">
+                        <Pencil className="w-3 h-3" /> Edit
+                      </button>
+                      <button onClick={() => testProvider(p.id)} className="btn-secondary !px-2.5 !py-1 text-xs flex items-center gap-1">
+                        <Zap className="w-3 h-3" /> Test
+                      </button>
+                      <button onClick={() => apiFetch(`/api/llm/providers/${p.id}`, { method: "DELETE" }).then(load)} className="btn-secondary !px-2 !py-1 text-rose-500" title="Delete provider">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   </div>
                 ))}

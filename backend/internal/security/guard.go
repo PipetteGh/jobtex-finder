@@ -19,6 +19,7 @@ import (
 
 // EgressGuard enforces SSRF protections on outbound HTTP requests and browser destinations.
 type EgressGuard struct {
+	mu           sync.RWMutex
 	allowPrivate map[string]struct{}
 	allowAllLoop bool
 }
@@ -34,9 +35,67 @@ func NewEgressGuard(allowPrivate []string) *EgressGuard {
 	return &EgressGuard{allowPrivate: m}
 }
 
+// Clone returns an independent copy of this EgressGuard so subsystem-specific allowlists
+// (such as user-configured LAN Ollama / OpenAI-compatible LLM endpoints) never relax SSRF
+// protections for general web scraping or portal discovery.
+func (g *EgressGuard) Clone() *EgressGuard {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	m := make(map[string]struct{}, len(g.allowPrivate))
+	for k := range g.allowPrivate {
+		m[k] = struct{}{}
+	}
+	return &EgressGuard{
+		allowPrivate: m,
+		allowAllLoop: g.allowAllLoop,
+	}
+}
+
+// AllowPrivateURL explicitly allowlists the exact "host:port" of a user-configured private endpoint
+// (e.g. a LAN Ollama server like http://192.168.101.60:11434/v1). Cloud metadata (169.254.0.0/16),
+// link-local, 0.0.0.0/8, and multicast addresses remain unconditionally blocked by checkIP.
+func (g *EgressGuard) AllowPrivateURL(rawURL string) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return
+	}
+	host := u.Hostname()
+	if host == "" {
+		return
+	}
+	port := u.Port()
+	if port == "" {
+		if scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	hostPort := strings.ToLower(net.JoinHostPort(host, port))
+	g.mu.Lock()
+	if g.allowPrivate == nil {
+		g.allowPrivate = make(map[string]struct{})
+	}
+	g.allowPrivate[hostPort] = struct{}{}
+	g.mu.Unlock()
+}
+
+func (g *EgressGuard) isPrivateAllowed(hostPort string) bool {
+	g.mu.RLock()
+	_, ok := g.allowPrivate[hostPort]
+	g.mu.RUnlock()
+	return ok
+}
+
 // AllowLoopbackForTesting permits loopback connections (used only in local unit/E2E test suites).
 func (g *EgressGuard) AllowLoopbackForTesting(allow bool) {
+	g.mu.Lock()
 	g.allowAllLoop = allow
+	g.mu.Unlock()
 }
 
 // ValidateURL verifies scheme, hostname, and resolved IP addresses against SSRF blocklists.
@@ -62,7 +121,7 @@ func (g *EgressGuard) ValidateURL(ctx context.Context, rawURL string) (*url.URL,
 		}
 	}
 	hostPort := strings.ToLower(net.JoinHostPort(host, port))
-	_, privateAllowed := g.allowPrivate[hostPort]
+	privateAllowed := g.isPrivateAllowed(hostPort)
 
 	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 	if err != nil {
@@ -125,7 +184,7 @@ func (g *EgressGuard) NewHTTPClient(timeout time.Duration) *http.Client {
 				return nil, err
 			}
 			hostPort := strings.ToLower(net.JoinHostPort(host, port))
-			_, privateAllowed := g.allowPrivate[hostPort]
+			privateAllowed := g.isPrivateAllowed(hostPort)
 			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
 			if err != nil {
 				return nil, err

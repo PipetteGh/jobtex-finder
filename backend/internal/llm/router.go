@@ -28,7 +28,10 @@ type Router struct {
 
 // NewRouter creates a database-backed multi-provider LLM router.
 func NewRouter(store *db.Store, vault *security.Vault, egress *security.EgressGuard) *Router {
-	hc := egress.NewHTTPClient(90 * time.Second)
+	// Clone egress guard so user-configured LAN LLM servers (e.g. http://192.168.x.x:11434)
+	// can be explicitly allowlisted for LLM calls without relaxing SSRF for web scraping.
+	llmEgress := egress.Clone()
+	hc := llmEgress.NewHTTPClient(90 * time.Second)
 	if tr, ok := hc.Transport.(*http.Transport); ok && tr != nil {
 		tr.MaxIdleConns = 16
 		tr.MaxIdleConnsPerHost = 4
@@ -38,9 +41,18 @@ func NewRouter(store *db.Store, vault *security.Vault, egress *security.EgressGu
 	return &Router{
 		store:      store,
 		vault:      vault,
-		egress:     egress,
+		egress:     llmEgress,
 		httpClient: hc,
 		localSem:   make(chan struct{}, 1),
+	}
+}
+
+func (r *Router) allowProviderEndpoint(p ProviderConfig) {
+	if r.egress == nil || strings.TrimSpace(p.BaseURL) == "" {
+		return
+	}
+	if p.IsLocal || p.ProviderType == ProviderOllama || p.ProviderType == ProviderOpenAICompatible {
+		r.egress.AllowPrivateURL(p.BaseURL)
 	}
 }
 
@@ -227,6 +239,7 @@ func (r *Router) CreateProvider(ctx context.Context, cfg ProviderConfig) (*Provi
 		return nil, err
 	}
 	out.HasAPIKey = encKey != ""
+	r.allowProviderEndpoint(out)
 	return &out, nil
 }
 
@@ -297,6 +310,7 @@ func (r *Router) UpdateProvider(ctx context.Context, id string, cfg ProviderConf
 		return nil, err
 	}
 	out.HasAPIKey = encKey != ""
+	r.allowProviderEndpoint(out)
 	return &out, nil
 }
 
@@ -312,6 +326,7 @@ func (r *Router) TestProvider(ctx context.Context, id string) ([]ModelInfo, erro
 	if err != nil {
 		return nil, err
 	}
+	r.allowProviderEndpoint(*p)
 	cl, err := clientForProvider(p.ProviderType, r.httpClient)
 	if err != nil {
 		return nil, err
@@ -446,6 +461,7 @@ func (r *Router) Complete(ctx context.Context, req ChatRequest) (*ChatResponse, 
 			}
 		}
 
+		r.allowProviderEndpoint(p)
 		cl, err := clientForProvider(p.ProviderType, r.httpClient)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", p.Name, err))

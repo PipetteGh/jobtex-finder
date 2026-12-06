@@ -102,12 +102,12 @@ if (-not $Docker) {
     Write-Host "`n[4/6] Building Playwright browser-service & Next.js frontend..." -ForegroundColor White
     Push-Location (Join-Path $RootDir "browser-service")
     try {
-        npm install --no-audit --no-fund
+        npm.cmd install --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw "browser-service npm install failed." }
-        npm run build
+        npm.cmd run build
         if ($LASTEXITCODE -ne 0) { throw "browser-service build failed." }
         Write-Host "  -> Ensuring Playwright Chromium browser is installed..." -ForegroundColor Yellow
-        npx playwright install chromium
+        npx.cmd playwright install chromium
         Write-Host "  [OK] browser-service ready." -ForegroundColor Green
     } finally {
         Pop-Location
@@ -116,9 +116,9 @@ if (-not $Docker) {
     Push-Location (Join-Path $RootDir "frontend")
     try {
         $env:NEXT_PUBLIC_API_URL = "http://127.0.0.1:9387"
-        npm install --no-audit --no-fund
+        npm.cmd install --no-audit --no-fund
         if ($LASTEXITCODE -ne 0) { throw "frontend npm install failed." }
-        npm run build
+        npm.cmd run build
         if ($LASTEXITCODE -ne 0) { throw "frontend build failed." }
         Write-Host "  [OK] frontend production build ready." -ForegroundColor Green
     } finally {
