@@ -92,34 +92,32 @@ Jobtex-Finder lets you mix local open-weights models and frontier cloud APIs acr
 
 All screenshots below were freshly captured directly from the live full-stack Jobtex-Finder deployment (PostgreSQL 16 + Go Orchestration Engine + Playwright/Camoufox Microservice + Next.js 15 `shadcn/ui` Dashboard).
 
-| Super Admin Console (Users, CVs, LLM Keys & `ipwho.is` Visitors) | New-User & New-Device Onboarding Wizard (Gmail Auto-OTP Rationale) |
+| Overview Dashboard (Multi-Tenant KPIs & Live Activity) | New-User & New-Device Onboarding Wizard (Gmail Auto-OTP Rationale) |
 | --- | --- |
-| ![Super Admin Console](screenshots/superadmin.png) | ![Onboarding Wizard](screenshots/onboarding.png) |
+| ![Overview Dashboard](screenshots/overview.png) | ![Onboarding Wizard](screenshots/onboarding.png) |
 | **Streamlined Task Creation (Prompt-Refined Goal & Open-Web Search)** | **Action-Capable Multi-Agent Chat** |
 | ![Streamlined Tasks](screenshots/tasks.png) | ![Multi-Agent Chat](screenshots/chat.png) |
 
 <details>
-<summary><strong>View 15 More Live Screenshots (Overview, Applications, Multi-LLM Providers, 20+ Self-Learning Skills, 651+ Portals, Settings, Graph Explorer, Registration OTP, Candidate & LinkedIn, Jobs, AI Agents Studio, LLM Records, Tools, Guardrails, Executions, Live Activity)</strong></summary>
+<summary><strong>View 14 More Live Screenshots (Applications, Multi-LLM Providers, 20+ Self-Learning Skills, 651+ Portals, Settings, Graph Explorer, Registration OTP, Candidate & LinkedIn, Jobs, AI Agents Studio, LLM Records, Tools, Guardrails, Executions, Live Activity)</strong></summary>
 
 <br />
 
-| Overview Dashboard (Multi-Tenant KPIs & Live Activity) | Applications (Bulk Retry/Delete & Verified Receipts) |
+| Applications (Bulk Retry/Delete & Verified Receipts) | Per-User Multi-LLM Providers & Super Admin Fallback |
 | --- | --- |
-| ![Overview Dashboard](screenshots/overview.png) | ![Applications & Bulk Actions](screenshots/applications.png) |
-| **Per-User Multi-LLM Providers & Super Admin Fallback** | **20+ Built-In Skills (Camoufox, Self-Healing, Screen Intelligence, Loopy)** |
-| ![Multi-LLM Providers](screenshots/providers.png) | ![Skills Library](screenshots/skills-mcp.png) |
-| **651+ Default-Seeded Global Portals & Open Web Discovery** | **Settings (Gmail Auto-OTP, Follow-Ups, Auto-Approve All & Registration)** |
-| ![Global Portal Directory](screenshots/portals.png) | ![Settings & Gmail Auto-OTP](screenshots/settings.png) |
-| **Task-Scoped ARTEX Exploration Graph Explorer** | **Public Self-Registration with 6-Digit Email OTP** |
-| ![Task Graph Explorer](screenshots/graph-explorer.png) | ![Registration Email OTP](screenshots/register-otp.png) |
-| **Candidate Profile, CV & Work Experience Tailoring** | **AI Agents Studio (`@shadcn/helpers/ai-sdk`)** |
-| ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) | ![AI Agents Studio](screenshots/agents-studio.png) |
-| **Job Opportunities & 8-Factor Weighted Match Breakdown** | **Token Usage, Cache-Hit Rate & LLM Wire Records** |
-| ![Job Opportunities](screenshots/jobs.png) | ![Token Usage & LLM Records](screenshots/llm-records.png) |
-| **Tools Governance & Live Invocation Counts** | **Guardrails & Interception Policy Rules** |
-| ![Tools Governance](screenshots/tools.png) | ![Guardrails Rules](screenshots/guardrails.png) |
-| **Unified Tool Execution Ledger** | **Live SSE Activity Stream & Shared Traces** |
-| ![Tool Execution Ledger](screenshots/executions.png) | ![Live Activity Stream](screenshots/live-activity.png) |
+| ![Applications & Bulk Actions](screenshots/applications.png) | ![Multi-LLM Providers](screenshots/providers.png) |
+| **20+ Built-In Skills (Camoufox, Self-Healing, Screen Intelligence, Loopy)** | **651+ Default-Seeded Global Portals & Open Web Discovery** |
+| ![Skills Library](screenshots/skills-mcp.png) | ![Global Portal Directory](screenshots/portals.png) |
+| **Settings (Gmail Auto-OTP, Follow-Ups, Auto-Approve All & Registration)** | **Task-Scoped ARTEX Exploration Graph Explorer** |
+| ![Settings & Gmail Auto-OTP](screenshots/settings.png) | ![Task Graph Explorer](screenshots/graph-explorer.png) |
+| **Public Self-Registration with 6-Digit Email OTP** | **Candidate Profile, CV & Work Experience Tailoring** |
+| ![Registration Email OTP](screenshots/register-otp.png) | ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) |
+| **AI Agents Studio (`@shadcn/helpers/ai-sdk`)** | **Job Opportunities & 8-Factor Weighted Match Breakdown** |
+| ![AI Agents Studio](screenshots/agents-studio.png) | ![Job Opportunities](screenshots/jobs.png) |
+| **Token Usage, Cache-Hit Rate & LLM Wire Records** | **Tools Governance & Live Invocation Counts** |
+| ![Token Usage & LLM Records](screenshots/llm-records.png) | ![Tools Governance](screenshots/tools.png) |
+| **Guardrails & Interception Policy Rules** | **Unified Tool Execution Ledger & Live Activity** |
+| ![Guardrails Rules](screenshots/guardrails.png) | ![Tool Execution Ledger](screenshots/executions.png) |
 
 </details>
 
