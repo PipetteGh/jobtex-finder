@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Bot, MessageSquare, Plus, Send, Trash2 } from "lucide-react";
+import { AlertTriangle, Bot, MessageSquare, Plus, Send, Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -16,15 +16,22 @@ export default function ChatPage() {
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [profileReady, setProfileReady] = useState(true);
+  const [profileReadyMsg, setProfileReadyMsg] = useState("");
 
   const loadConvs = async () => {
-    const [cRes, aRes] = await Promise.all([
+    const [cRes, aRes, candRes] = await Promise.all([
       apiFetch<{ conversations: any[] }>("/api/chat/conversations").catch(() => ({ conversations: [] })),
       apiFetch<{ agents: any[] }>("/api/agent-definitions").catch(() => ({ agents: [] })),
+      apiFetch<{ profile_ready?: boolean; profile_ready_message?: string }>("/api/candidate").catch(() => ({ profile_ready: true, profile_ready_message: "" })),
     ]);
     const list = cRes.conversations || [];
     setConvs(list);
     setAgents(aRes.agents || []);
+    if (typeof candRes.profile_ready === "boolean") {
+      setProfileReady(candRes.profile_ready);
+      setProfileReadyMsg(candRes.profile_ready_message || "");
+    }
     if (!activeConv && list.length > 0) {
       selectConv(list[0]);
     }
@@ -164,6 +171,21 @@ export default function ChatPage() {
           </div>
           <span className="text-[11px] text-muted-foreground">Live workspace-grounded replies</span>
         </div>
+
+        {!profileReady && (
+          <div className="mx-4 mt-3 p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+              <div>
+                <span className="font-semibold">Profile / CV Required for Job Search: </span>
+                {profileReadyMsg || "Upload your CV, link LinkedIn, or fill in your candidate details before asking agents to search or apply for jobs."}
+              </div>
+            </div>
+            <a href="/candidate" className="btn-primary !px-2.5 !py-1 text-xs shrink-0">
+              Upload CV / Profile →
+            </a>
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {messages.length === 0 ? (

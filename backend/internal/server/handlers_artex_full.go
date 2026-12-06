@@ -398,8 +398,12 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 	var reply string
 
 	if isActionDirective && u != nil {
-		cid, cErr := s.Candidate.EnsureProfileForUser(ctx, u.ID)
-		if cErr == nil && cid != "" {
+		if ready, reason := s.checkCandidateReady(ctx, u.ID); !ready {
+			reply = "⚠️ **Candidate Profile Incomplete — Cannot Start Job Search Yet**\n\n" +
+				reason + "\n\n" +
+				"Once you upload a CV (PDF/DOCX), connect/import LinkedIn, or fill in your headline/summary/skills/experience at **/candidate**, send your search request again and I will launch the autonomous search immediately."
+			modelUsed = "readiness-guard"
+		} else if cid, cErr := s.Candidate.EnsureProfileForUser(ctx, u.ID); cErr == nil && cid != "" {
 			goal := agents.ParseGoal(ctx, nil, userText, nil, nil, 0, 45)
 			if goal.MinMatchThreshold <= 0 {
 				goal.MinMatchThreshold = 45

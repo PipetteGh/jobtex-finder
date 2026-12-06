@@ -193,6 +193,10 @@ func (s *Server) handleCreateTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "job search goal is required")
 		return
 	}
+	if ready, reason := s.checkCandidateReady(ctx, u.ID); !ready {
+		writeErr(w, http.StatusBadRequest, reason)
+		return
+	}
 	fullPrompt := strings.TrimSpace(body.Instruction)
 	if d := strings.TrimSpace(body.Description); d != "" && !strings.Contains(strings.ToLower(fullPrompt), strings.ToLower(d)) {
 		fullPrompt = fullPrompt + "\nContext: " + d
@@ -506,6 +510,12 @@ func (s *Server) handleStartTask(w http.ResponseWriter, r *http.Request) {
 	if !s.assertTaskOwner(r, id) {
 		writeErr(w, http.StatusNotFound, "task not found")
 		return
+	}
+	if u := currentUser(r); u != nil {
+		if ready, reason := s.checkCandidateReady(r.Context(), u.ID); !ready {
+			writeErr(w, http.StatusBadRequest, reason)
+			return
+		}
 	}
 	if err := s.Engine.StartTask(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -845,13 +855,47 @@ func (s *Server) handleAnalyzeJob(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 // CANDIDATE, CV, LINKEDIN & RECONCILIATION
 // ============================================================================
+// checkCandidateReady verifies the user has uploaded a CV, linked LinkedIn, or filled in core CV profile details
+// before allowing job-search tasks or search directives to start.
+func (s *Server) checkCandidateReady(ctx context.Context, userID string) (bool, string) {
+	const missingMsg = "Please upload your CV, link your LinkedIn profile, or fill in your candidate profile details in Candidate & LinkedIn (/candidate) before starting a job search."
+	var cid, linkedinURL, headline, summary string
+	if err := s.Store.Pool.QueryRow(ctx, `
+		SELECT id, COALESCE(linkedin_url,''), COALESCE(headline,''), COALESCE(professional_summary,'')
+		FROM candidate_profiles WHERE user_id=$1
+	`, userID).Scan(&cid, &linkedinURL, &headline, &summary); err != nil || cid == "" {
+		return false, missingMsg
+	}
+	if strings.TrimSpace(linkedinURL) != "" || strings.TrimSpace(headline) != "" || strings.TrimSpace(summary) != "" {
+		return true, ""
+	}
+	var hasData int
+	_ = s.Store.Pool.QueryRow(ctx, `
+		SELECT
+			(SELECT COUNT(*) FROM cv_versions WHERE candidate_id=$1) +
+			(SELECT COUNT(*) FROM linkedin_profiles WHERE candidate_id=$1) +
+			(SELECT COUNT(*) FROM candidate_skills WHERE candidate_id=$1) +
+			(SELECT COUNT(*) FROM candidate_experience WHERE candidate_id=$1) +
+			(SELECT COUNT(*) FROM candidate_education WHERE candidate_id=$1)
+	`, cid).Scan(&hasData)
+	if hasData > 0 {
+		return true, ""
+	}
+	return false, missingMsg
+}
+
 func (s *Server) handleGetCandidate(w http.ResponseWriter, r *http.Request) {
 	prof, err := s.Candidate.GetFullProfile(r.Context(), currentUser(r).ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"profile": prof})
+	ready, readyMsg := s.checkCandidateReady(r.Context(), currentUser(r).ID)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"profile":               prof,
+		"profile_ready":         ready,
+		"profile_ready_message": readyMsg,
+	})
 }
 
 func (s *Server) handleUpdateCandidate(w http.ResponseWriter, r *http.Request) {

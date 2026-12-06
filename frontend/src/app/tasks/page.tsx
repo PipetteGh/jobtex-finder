@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import {
+  AlertTriangle,
   Archive,
   BookmarkPlus,
   Compass,
@@ -47,6 +48,8 @@ export default function TasksPage() {
   const [showWizard, setShowWizard] = useState(false);
   const [tasksLoading, setTasksLoading] = useState(true);
   const [creatingTask, setCreatingTask] = useState(false);
+  const [profileReady, setProfileReady] = useState(true);
+  const [profileReadyMsg, setProfileReadyMsg] = useState("");
   const [msg, setMsg] = useState("");
 
   // Streamlined Task Creation fields (prompt-goal-refiner fine-tunes the Job Search Goal!)
@@ -75,14 +78,19 @@ export default function TasksPage() {
   const [autoStart, setAutoStart] = useState(true);
 
   const loadTasks = async () => {
-    const [res, tpl, port] = await Promise.all([
+    const [res, tpl, port, cand] = await Promise.all([
       apiFetch<{ tasks: any[] }>("/api/tasks").catch(() => ({ tasks: [] })),
       apiFetch<{ templates: any[] }>("/api/task-templates").catch(() => ({ templates: [] })),
       apiFetch<{ portals: any[] }>("/api/portals").catch(() => ({ portals: [] })),
+      apiFetch<{ profile_ready?: boolean; profile_ready_message?: string }>("/api/candidate").catch(() => ({ profile_ready: true, profile_ready_message: "" })),
     ]);
     setTasks(res.tasks || []);
     setTemplates(tpl.templates || []);
     setSavedPortals((port.portals || []).filter((p: any) => p.is_enabled !== false && p.base_url));
+    if (typeof cand.profile_ready === "boolean") {
+      setProfileReady(cand.profile_ready);
+      setProfileReadyMsg(cand.profile_ready_message || "");
+    }
     setTasksLoading(false);
   };
 
@@ -192,6 +200,12 @@ export default function TasksPage() {
 
   const createTask = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!profileReady) {
+      const warn = profileReadyMsg || "Please upload your CV, link your LinkedIn profile, or fill in your candidate profile in /candidate before starting a job search.";
+      setMsg(warn);
+      emitToast({ title: "CV / Candidate Profile Required", message: warn, variant: "warning" });
+      return;
+    }
     setMsg("");
     setCreatingTask(true);
     try {
@@ -330,6 +344,23 @@ export default function TasksPage() {
           </button>
         </div>
       </div>
+
+      {!profileReady && (
+        <div className="card p-4 border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 text-xs">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <div className="space-y-0.5">
+              <div className="font-semibold">CV, LinkedIn, or Candidate Profile Required Before Searching</div>
+              <div>
+                {profileReadyMsg || "Upload your CV, link your LinkedIn profile, or fill in your candidate details before creating or starting a job-search task."}
+              </div>
+            </div>
+          </div>
+          <a href="/candidate" className="btn-primary text-xs shrink-0">
+            Complete Profile / Upload CV →
+          </a>
+        </div>
+      )}
 
       {msg && <div className="card p-3 text-sm border-teal-500/40 bg-teal-500/10">{msg}</div>}
 

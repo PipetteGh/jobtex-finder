@@ -44,6 +44,52 @@ function Refresh-InstallPath {
     ) + $extraPaths) -join ";"
 }
 
+function Ensure-WindowsFirewallRules {
+    param([string]$RootPath)
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+        [Security.Principal.WindowsBuiltInRole]::Administrator
+    )
+    if (-not $isAdmin) {
+        Write-Host "  [WARN] Not running as Administrator; skipping Windows Firewall rule creation." -ForegroundColor Yellow
+        Write-Host "         (Re-run in an elevated PowerShell to open TCP ports 3000, 9387, 9388 for LAN/network access.)" -ForegroundColor DarkGray
+        return
+    }
+    if (-not (Get-Command New-NetFirewallRule -ErrorAction SilentlyContinue)) {
+        Write-Host "  [WARN] NetSecurity firewall cmdlets unavailable; skipping firewall rules." -ForegroundColor Yellow
+        return
+    }
+    $portRules = @(
+        @{ Name = "Jobtex-Finder Web UI (TCP 3000 In)";         Direction = "Inbound";  Port = 3000; Profile = "Any" },
+        @{ Name = "Jobtex-Finder Web UI (TCP 3000 Out)";        Direction = "Outbound"; Port = 3000; Profile = "Any" },
+        @{ Name = "Jobtex-Finder Backend API (TCP 9387 In)";    Direction = "Inbound";  Port = 9387; Profile = "Any" },
+        @{ Name = "Jobtex-Finder Backend API (TCP 9387 Out)";   Direction = "Outbound"; Port = 9387; Profile = "Any" },
+        @{ Name = "Jobtex-Finder Browser Service (TCP 9388 In)";Direction = "Inbound";  Port = 9388; Profile = "Domain,Private" },
+        @{ Name = "Jobtex-Finder Browser Service (TCP 9388 Out)";Direction = "Outbound";Port = 9388; Profile = "Domain,Private" }
+    )
+    foreach ($r in $portRules) {
+        try {
+            $existing = Get-NetFirewallRule -DisplayName $r.Name -ErrorAction SilentlyContinue
+            if (-not $existing) {
+                New-NetFirewallRule -DisplayName $r.Name -Direction $r.Direction -Protocol TCP -LocalPort $r.Port -Action Allow -Profile $r.Profile -Enabled True | Out-Null
+            }
+        } catch {
+            Write-Host "  [WARN] Could not add firewall rule '$($r.Name)': $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+    $backendExe = Join-Path $RootPath "backend\jobtex.exe"
+    if (Test-Path $backendExe) {
+        foreach ($dir in @("Inbound", "Outbound")) {
+            $progRuleName = "Jobtex-Finder Backend Program ($dir)"
+            try {
+                $existing = Get-NetFirewallRule -DisplayName $progRuleName -ErrorAction SilentlyContinue
+                if ($existing) { Remove-NetFirewallRule -DisplayName $progRuleName -ErrorAction SilentlyContinue }
+                New-NetFirewallRule -DisplayName $progRuleName -Direction $dir -Program $backendExe -Action Allow -Profile Any -Enabled True | Out-Null
+            } catch {}
+        }
+    }
+    Write-Host "  [OK] Windows Firewall rules configured (TCP 3000, 9387, 9388 + jobtex.exe Inbound/Outbound)." -ForegroundColor Green
+}
+
 function Ensure-WingetPackage {
     param(
         [string]$CommandName,
@@ -139,7 +185,8 @@ if (-not $Docker) {
         Pop-Location
     }
 
-    Write-Host "`n[5/6] Enabling automatic background startup on Windows reboot..." -ForegroundColor White
+    Write-Host "`n[5/6] Configuring Windows Firewall rules & automatic background startup on reboot..." -ForegroundColor White
+    Ensure-WindowsFirewallRules -RootPath $RootDir
     $autostartScript = Join-Path $PSScriptRoot "enable-autostart.ps1"
     if (Test-Path $autostartScript) {
         try {
@@ -261,7 +308,8 @@ if ($UseGHCR -and (Test-Path "docker-compose.ghcr.yml")) {
     docker compose up -d --build
 }
 
-Write-Host "`n[6/6] Enabling automatic background startup on Windows reboot..." -ForegroundColor White
+Write-Host "`n[6/6] Configuring Windows Firewall rules & automatic background startup on reboot..." -ForegroundColor White
+Ensure-WindowsFirewallRules -RootPath $RootDir
 $autostartScript = Join-Path $PSScriptRoot "enable-autostart.ps1"
 if (Test-Path $autostartScript) {
     try {
