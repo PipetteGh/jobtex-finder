@@ -21,7 +21,7 @@ const ROLES = [
 export default function ProvidersPage() {
   const [providers, setProviders] = useState<any[]>([]);
   const [usingDefaultFallback, setUsingDefaultFallback] = useState(false);
-  const [defaultProviderName, setDefaultProviderName] = useState("");
+  const [llmQuota, setLlmQuota] = useState<any>(null);
   const [roles, setRoles] = useState<any[]>([]);
   const [usage, setUsage] = useState<any>(null);
   const [records, setRecords] = useState<any[]>([]);
@@ -37,8 +37,8 @@ export default function ProvidersPage() {
 
   const load = async () => {
     const [p, r, u, rec] = await Promise.all([
-      apiFetch<{ providers: any[]; using_default_fallback?: boolean; default_provider_name?: string }>("/api/llm/providers").catch(
-        () => ({ providers: [], using_default_fallback: false, default_provider_name: "" })
+      apiFetch<{ providers: any[]; using_default_fallback?: boolean; llm_quota?: any }>("/api/llm/providers").catch(
+        () => ({ providers: [], using_default_fallback: false, llm_quota: null })
       ),
       apiFetch<{ roles: any[] }>("/api/llm/roles").catch(() => ({ roles: [] })),
       apiFetch<{ usage: any }>("/api/llm/usage").catch(() => ({ usage: null })),
@@ -46,7 +46,7 @@ export default function ProvidersPage() {
     ]);
     setProviders(p.providers || []);
     setUsingDefaultFallback(Boolean(p.using_default_fallback));
-    setDefaultProviderName(String(p.default_provider_name || ""));
+    setLlmQuota(p.llm_quota || null);
     setRoles(r.roles || []);
     setUsage(u.usage);
     setRecords(rec.records || []);
@@ -120,9 +120,51 @@ export default function ProvidersPage() {
 
       {msg && <div className="card p-3 text-sm bg-teal-500/10 border-teal-500/30">{msg}</div>}
       {usingDefaultFallback && (
-        <div className="card p-3 text-xs bg-blue-500/10 border-blue-500/30 text-blue-700 dark:text-blue-300">
-          <strong>Using Platform Default LLM:</strong> You haven&apos;t connected your own active LLM provider yet, so your tasks and chats automatically fall back to the Super Admin&apos;s active default
-          {defaultProviderName ? ` (${defaultProviderName})` : ""}. Add and enable your own provider below to switch exclusively to your own API key.
+        <div
+          className={`card p-3.5 text-xs space-y-1 ${
+            llmQuota?.quota_exceeded
+              ? "bg-rose-500/10 border-rose-500/40 text-rose-700 dark:text-rose-300"
+              : "bg-amber-500/10 border-amber-500/30 text-amber-800 dark:text-amber-200"
+          }`}
+        >
+          {llmQuota?.quota_exceeded ? (
+            <>
+              <div className="font-semibold">
+                Free Starter Token Quota Reached ({Number(llmQuota.tokens_used || 0).toLocaleString()} /{" "}
+                {Number(llmQuota.token_quota || 50000).toLocaleString()} tokens used)
+              </div>
+              <div>
+                Please add and enable your own LLM API key below for unlimited usage, or contact the administrator at{" "}
+                <a href="mailto:info@soluotech.com" className="underline font-semibold">
+                  info@soluotech.com
+                </a>{" "}
+                to activate unlimited platform tokens (paid plan).
+              </div>
+            </>
+          ) : llmQuota?.unlimited_platform_tokens ? (
+            <>
+              <div className="font-semibold text-emerald-700 dark:text-emerald-300">
+                Unlimited Platform Tokens Activated
+              </div>
+              <div>
+                Your account has unlimited access to the platform default LLM. You can also connect your own LLM provider below at any time.
+              </div>
+            </>
+          ) : (
+            <>
+              <div className="font-semibold">
+                Using Platform Starter Default LLM ({Number(llmQuota?.tokens_used || 0).toLocaleString()} /{" "}
+                {Number(llmQuota?.token_quota || 50000).toLocaleString()} free starter tokens used)
+              </div>
+              <div>
+                Connect your own LLM model &amp; API key below for unlimited usage, or contact{" "}
+                <a href="mailto:info@soluotech.com" className="underline font-semibold">
+                  info@soluotech.com
+                </a>{" "}
+                to activate unlimited platform tokens.
+              </div>
+            </>
+          )}
         </div>
       )}
 

@@ -255,6 +255,8 @@ func (s *Server) handleSuperAdminOverview(w http.ResponseWriter, r *http.Request
 	rows, err := s.Store.Pool.Query(ctx, `
 		SELECT u.id, COALESCE(u.username,''), u.email, u.full_name, u.role, u.is_active,
 		       u.last_login_at, u.created_at,
+		       COALESCE(u.platform_token_quota, 50000), COALESCE(u.unlimited_platform_tokens, FALSE),
+		       (SELECT COALESCE(SUM(lu.tokens_in + lu.tokens_out), 0) FROM llm_usage lu LEFT JOIN llm_providers lp2 ON lp2.id = lu.provider_id WHERE lu.user_id = u.id AND (lp2.user_id IS NULL OR lp2.user_id <> u.id)) AS platform_tokens_used,
 		       (SELECT COUNT(*) FROM tasks t WHERE t.user_id = u.id) AS tasks_count,
 		       (SELECT COUNT(*) FROM applications a JOIN candidate_profiles cp ON cp.id = a.candidate_id WHERE cp.user_id = u.id) AS apps_count,
 		       (SELECT COUNT(*) FROM applications a JOIN candidate_profiles cp ON cp.id = a.candidate_id WHERE cp.user_id = u.id AND a.status = 'submitted') AS submitted_count,
@@ -273,11 +275,12 @@ func (s *Server) handleSuperAdminOverview(w http.ResponseWriter, r *http.Request
 	gmailConnectedUsers := 0
 	for rows.Next() {
 		var id, uname, email, fullName, role string
-		var isActive bool
+		var isActive, unlimitedTokens bool
 		var lastLogin *time.Time
 		var createdAt time.Time
+		var tokenQuota, platformTokensUsed int64
 		var tasksCnt, appsCnt, subCnt, cvCnt, llmCnt int
-		if rows.Scan(&id, &uname, &email, &fullName, &role, &isActive, &lastLogin, &createdAt, &tasksCnt, &appsCnt, &subCnt, &cvCnt, &llmCnt) != nil {
+		if rows.Scan(&id, &uname, &email, &fullName, &role, &isActive, &lastLogin, &createdAt, &tokenQuota, &unlimitedTokens, &platformTokensUsed, &tasksCnt, &appsCnt, &subCnt, &cvCnt, &llmCnt) != nil {
 			continue
 		}
 		gCfg, hasPerUser := gmailByUser[id]
@@ -309,9 +312,12 @@ func (s *Server) handleSuperAdminOverview(w http.ResponseWriter, r *http.Request
 			"tasks_count":          tasksCnt,
 			"applications_count":   appsCnt,
 			"submitted_count":      subCnt,
-			"cv_count":             cvCnt,
-			"llm_providers_count":  llmCnt,
-			"gmail_connected":      gmailConnected,
+			"cv_count":                  cvCnt,
+			"llm_providers_count":       llmCnt,
+			"platform_token_quota":      tokenQuota,
+			"unlimited_platform_tokens": unlimitedTokens,
+			"platform_tokens_used":      platformTokensUsed,
+			"gmail_connected":           gmailConnected,
 			"gmail_email":          gmailAddr,
 			"onboarding_completed": onboarded,
 		})
@@ -748,6 +754,48 @@ func (s *Server) handleSuperAdminGetLLMAPIKey(w http.ResponseWriter, r *http.Req
 		"provider_name": name,
 		"provider_type": ptype,
 		"api_key":       plain,
+	})
+}
+
+// handleSuperAdminUpdateTokenQuota lets the Super Admin activate/revoke unlimited platform tokens or set a custom quota.
+func (s *Server) handleSuperAdminUpdateTokenQuota(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	targetUserID := r.PathValue("id")
+	var body struct {
+		UnlimitedPlatformTokens *bool  `json:"unlimited_platform_tokens"`
+		PlatformTokenQuota      *int64 `json:"platform_token_quota"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	var email string
+	var quota int64
+	var unlimited bool
+	err := s.Store.Pool.QueryRow(ctx, `
+		UPDATE users
+		SET unlimited_platform_tokens = COALESCE($2, unlimited_platform_tokens),
+		    platform_token_quota = COALESCE($3, platform_token_quota),
+		    updated_at = NOW()
+		WHERE id = $1
+		RETURNING email, platform_token_quota, unlimited_platform_tokens
+	`, targetUserID, body.UnlimitedPlatformTokens, body.PlatformTokenQuota).Scan(&email, &quota, &unlimited)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	actor := currentUser(r)
+	s.Store.RecordAudit(ctx, &actor.ID, actor.Email, "superadmin.update_token_quota", "user", targetUserID, clientIP(r), "success", map[string]any{
+		"target_email":              email,
+		"unlimited_platform_tokens": unlimited,
+		"platform_token_quota":      quota,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                        true,
+		"user_id":                   targetUserID,
+		"email":                     email,
+		"platform_token_quota":      quota,
+		"unlimited_platform_tokens": unlimited,
 	})
 }
 

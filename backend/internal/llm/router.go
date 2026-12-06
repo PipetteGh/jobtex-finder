@@ -523,6 +523,45 @@ func (r *Router) CompleteJSON(ctx context.Context, req ChatRequest, dst any) (*C
 	return nil, lastErr
 }
 
+// GetUserPlatformTokenQuota computes a user's starter token quota on the Super Admin's default LLM.
+func (r *Router) GetUserPlatformTokenQuota(ctx context.Context, userID string) (*PlatformTokenQuotaStatus, error) {
+	st := &PlatformTokenQuotaStatus{
+		TokenQuota:          50000,
+		DefaultProviderName: r.ActiveDefaultProviderName(ctx),
+		ContactEmail:        "info@soluotech.com",
+	}
+	if strings.TrimSpace(userID) == "" {
+		st.UnlimitedPlatformTokens = true
+		return st, nil
+	}
+	var role string
+	_ = r.store.Pool.QueryRow(ctx, `
+		SELECT role, COALESCE(platform_token_quota, 50000), COALESCE(unlimited_platform_tokens, FALSE)
+		FROM users WHERE id = $1
+	`, userID).Scan(&role, &st.TokenQuota, &st.UnlimitedPlatformTokens)
+	if role == "superadmin" || role == "admin" {
+		st.UnlimitedPlatformTokens = true
+	}
+	var ownEnabled int
+	_ = r.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM llm_providers WHERE user_id = $1 AND is_enabled = TRUE`, userID).Scan(&ownEnabled)
+	st.HasOwnLLM = ownEnabled > 0
+	st.UsingPlatformDefault = !st.HasOwnLLM && role != "superadmin"
+
+	// Count tokens this user consumed on platform/default providers (providers not owned by this user)
+	_ = r.store.Pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(u.tokens_in + u.tokens_out), 0)
+		FROM llm_usage u
+		LEFT JOIN llm_providers lp ON lp.id = u.provider_id
+		WHERE u.user_id = $1
+		  AND (lp.user_id IS NULL OR lp.user_id <> $1)
+	`, userID).Scan(&st.TokensUsed)
+
+	if st.UsingPlatformDefault && !st.UnlimitedPlatformTokens && st.TokenQuota > 0 && st.TokensUsed >= st.TokenQuota {
+		st.QuotaExceeded = true
+	}
+	return st, nil
+}
+
 func (r *Router) resolveCandidateProviders(ctx context.Context, req ChatRequest) ([]ProviderConfig, string, error) {
 	all, err := r.ListProviders(ctx)
 	if err != nil {
@@ -564,10 +603,15 @@ func (r *Router) resolveCandidateProviders(ctx context.Context, req ChatRequest)
 
 	// Strict per-user routing rule:
 	// - If the user has configured at least one enabled LLM of their own, use ONLY their own LLMs.
-	// - Otherwise (if and only if the user has not set any enabled LLM), fall back to the Super Admin / global active default.
+	// - Otherwise (if and only if the user has not set any enabled LLM), fall back to the Super Admin / global active default
+	//   as long as the user has not exceeded their free starter token quota (or has Unlimited Platform Tokens enabled).
 	selectedPool := defaultPool
 	if len(userOwned) > 0 {
 		selectedPool = userOwned
+	} else if uid != "" {
+		if quota, qErr := r.GetUserPlatformTokenQuota(ctx, uid); qErr == nil && quota.QuotaExceeded {
+			return nil, "", fmt.Errorf("free starter token quota exceeded (%d / %d tokens used). Please connect your own LLM provider in /providers for unlimited usage, or contact %s to activate unlimited platform tokens", quota.TokensUsed, quota.TokenQuota, quota.ContactEmail)
+		}
 	}
 
 	enabledByID := map[string]ProviderConfig{}
@@ -651,10 +695,18 @@ func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string
 	if strings.TrimSpace(req.TaskID) != "" {
 		taskID = &req.TaskID
 	}
+	uid := userIDFromContext(ctx)
+	if uid == "" && taskID != nil {
+		_ = r.store.Pool.QueryRow(ctx, `SELECT user_id::text FROM tasks WHERE id=$1`, *taskID).Scan(&uid)
+	}
+	var uidPtr *string
+	if uid != "" {
+		uidPtr = &uid
+	}
 	_, _ = r.store.Pool.Exec(ctx, `
-		INSERT INTO llm_usage (provider_id, provider_name, model_id, task_id, worker_id, agent_role, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, success, error_message)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
-	`, p.ID, p.Name, model, taskID, req.WorkerID, req.AgentRole, tin, tout, cacheRead, cacheWrite, cost, latency, ok, errMsg)
+		INSERT INTO llm_usage (user_id, provider_id, provider_name, model_id, task_id, worker_id, agent_role, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, success, error_message)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+	`, uidPtr, p.ID, p.Name, model, taskID, req.WorkerID, req.AgentRole, tin, tout, cacheRead, cacheWrite, cost, latency, ok, errMsg)
 
 	var userPromptBuilder strings.Builder
 	for _, m := range req.Messages {
@@ -667,10 +719,10 @@ func (r *Router) recordUsage(ctx context.Context, p ProviderConfig, model string
 	}
 	_, _ = r.store.Pool.Exec(ctx, `
 		INSERT INTO llm_records (
-			provider_id, provider_name, provider_type, model_id, task_id, worker_id, agent_role,
+			user_id, provider_id, provider_name, provider_type, model_id, task_id, worker_id, agent_role,
 			system_prompt, user_prompt, response_text, tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, success, error_message
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)
-	`, p.ID, p.Name, string(p.ProviderType), model, taskID, req.WorkerID, req.AgentRole,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+	`, uidPtr, p.ID, p.Name, string(p.ProviderType), model, taskID, req.WorkerID, req.AgentRole,
 		truncateForLog(req.SystemPrompt, 2000), truncateForLog(userPromptBuilder.String(), 4000),
 		truncateForLog(respText, 4000), tin, tout, cacheRead, cacheWrite, cost, latency, ok, errMsg)
 
@@ -689,8 +741,9 @@ func truncateForLog(s string, maxLen int) string {
 	return s[:maxLen] + "...[truncated]"
 }
 
-// GetUsageSummary returns aggregate token & estimated cost telemetry.
+// GetUsageSummary returns aggregate token & estimated cost telemetry strictly scoped to the user in ctx.
 func (r *Router) GetUsageSummary(ctx context.Context) (*UsageSummary, error) {
+	uid := userIDFromContext(ctx)
 	sum := &UsageSummary{
 		ByProvider: map[string]int64{},
 		CostByRole: map[string]float64{},
@@ -699,11 +752,17 @@ func (r *Router) GetUsageSummary(ctx context.Context) (*UsageSummary, error) {
 		SELECT COUNT(*), COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
 		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0), COALESCE(SUM(cost_usd),0)
 		FROM llm_usage
-	`).Scan(&sum.TotalRequests, &sum.TotalTokensIn, &sum.TotalTokensOut, &sum.TotalCacheRead, &sum.TotalCacheWrite, &sum.TotalCostUSD)
+		WHERE ($1 = '' OR user_id::text = $1)
+	`, uid).Scan(&sum.TotalRequests, &sum.TotalTokensIn, &sum.TotalTokensOut, &sum.TotalCacheRead, &sum.TotalCacheWrite, &sum.TotalCostUSD)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.store.Pool.Query(ctx, `SELECT provider_name, COALESCE(SUM(tokens_in+tokens_out),0) FROM llm_usage GROUP BY provider_name`)
+	rows, err := r.store.Pool.Query(ctx, `
+		SELECT provider_name, COALESCE(SUM(tokens_in+tokens_out),0)
+		FROM llm_usage
+		WHERE ($1 = '' OR user_id::text = $1)
+		GROUP BY provider_name
+	`, uid)
 	if err == nil {
 		defer rows.Close()
 		for rows.Next() {
@@ -714,7 +773,12 @@ func (r *Router) GetUsageSummary(ctx context.Context) (*UsageSummary, error) {
 			}
 		}
 	}
-	r2, err := r.store.Pool.Query(ctx, `SELECT agent_role, COALESCE(SUM(cost_usd),0) FROM llm_usage GROUP BY agent_role`)
+	r2, err := r.store.Pool.Query(ctx, `
+		SELECT agent_role, COALESCE(SUM(cost_usd),0)
+		FROM llm_usage
+		WHERE ($1 = '' OR user_id::text = $1)
+		GROUP BY agent_role
+	`, uid)
 	if err == nil {
 		defer r2.Close()
 		for r2.Next() {
@@ -728,8 +792,9 @@ func (r *Router) GetUsageSummary(ctx context.Context) (*UsageSummary, error) {
 	return sum, nil
 }
 
-// GetUsageAnalytics computes ARTEX-grade token, cache-hit, cost, model, role, task, and daily time-series telemetry.
+// GetUsageAnalytics computes ARTEX-grade token, cache-hit, cost, model, role, task, and daily time-series telemetry scoped to user_id.
 func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAnalytics, error) {
+	uid := userIDFromContext(ctx)
 	if days <= 0 {
 		days = 365
 	}
@@ -752,8 +817,8 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
 		       COALESCE(SUM(cost_usd),0)
 		FROM llm_usage
-		WHERE created_at >= $1
-	`, since).Scan(
+		WHERE created_at >= $1 AND ($2 = '' OR user_id::text = $2)
+	`, since, uid).Scan(
 		&out.Totals.Calls, &out.Totals.Tasks,
 		&out.Totals.InputTokens, &out.Totals.OutputTokens,
 		&out.Totals.CacheReadTokens, &out.Totals.CacheWriteTokens,
@@ -762,12 +827,11 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 		return nil, err
 	}
 
-	// Resolve active connected provider names so deleted legacy providers never appear as phantom 2nd models on the dashboard
 	var singleActiveProvider string
 	var activeProviderCount int
-	_ = r.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM llm_providers WHERE is_enabled=TRUE`).Scan(&activeProviderCount)
+	_ = r.store.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM llm_providers WHERE is_enabled=TRUE AND ($1 = '' OR user_id::text = $1)`, uid).Scan(&activeProviderCount)
 	if activeProviderCount == 1 {
-		_ = r.store.Pool.QueryRow(ctx, `SELECT name FROM llm_providers WHERE is_enabled=TRUE ORDER BY priority ASC LIMIT 1`).Scan(&singleActiveProvider)
+		_ = r.store.Pool.QueryRow(ctx, `SELECT name FROM llm_providers WHERE is_enabled=TRUE AND ($1 = '' OR user_id::text = $1) ORDER BY priority ASC LIMIT 1`, uid).Scan(&singleActiveProvider)
 	}
 
 	if rows, err := r.store.Pool.Query(ctx, `
@@ -779,10 +843,10 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 		       COALESCE(SUM(u.cost_usd),0)
 		FROM llm_usage u
 		LEFT JOIN llm_providers lp ON lp.id = u.provider_id AND lp.is_enabled = TRUE
-		WHERE u.created_at >= $1
+		WHERE u.created_at >= $1 AND ($3 = '' OR u.user_id::text = $3)
 		GROUP BY 1
 		ORDER BY SUM(u.tokens_in + u.tokens_out) DESC
-	`, since, singleActiveProvider); err == nil {
+	`, since, singleActiveProvider, uid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var row ProviderTokenUsage
@@ -800,11 +864,11 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 		       COALESCE(SUM(u.cost_usd),0)
 		FROM llm_usage u
 		LEFT JOIN llm_providers lp ON lp.id = u.provider_id AND lp.is_enabled = TRUE
-		WHERE u.created_at >= $1
+		WHERE u.created_at >= $1 AND ($3 = '' OR u.user_id::text = $3)
 		GROUP BY 1, 2
 		ORDER BY SUM(u.tokens_in + u.tokens_out) DESC
 		LIMIT 30
-	`, since, singleActiveProvider); err == nil {
+	`, since, singleActiveProvider, uid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var row ModelTokenUsage
@@ -819,11 +883,11 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 		       COALESCE(SUM(tokens_in),0), COALESCE(SUM(tokens_out),0),
 		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cost_usd),0)
 		FROM llm_usage
-		WHERE created_at >= $1
+		WHERE created_at >= $1 AND ($2 = '' OR user_id::text = $2)
 		GROUP BY 1
 		ORDER BY SUM(tokens_in + tokens_out) DESC
 		LIMIT 25
-	`, since); err == nil {
+	`, since, uid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var row RoleTokenUsage
@@ -839,11 +903,11 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 		       COALESCE(SUM(u.cache_read_tokens),0), COALESCE(SUM(u.cost_usd),0)
 		FROM llm_usage u
 		LEFT JOIN tasks t ON t.id = u.task_id
-		WHERE u.created_at >= $1 AND u.task_id IS NOT NULL
+		WHERE u.created_at >= $1 AND u.task_id IS NOT NULL AND ($2 = '' OR u.user_id::text = $2)
 		GROUP BY u.task_id, t.name
 		ORDER BY SUM(u.tokens_in + u.tokens_out) DESC
 		LIMIT 25
-	`, since); err == nil {
+	`, since, uid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var row TaskTokenUsage
@@ -861,10 +925,10 @@ func (r *Router) GetUsageAnalytics(ctx context.Context, days int) (*TokenUsageAn
 		       COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_write_tokens),0),
 		       COALESCE(SUM(cost_usd),0)
 		FROM llm_usage
-		WHERE created_at >= $1
+		WHERE created_at >= $1 AND ($2 = '' OR user_id::text = $2)
 		GROUP BY 1, 2
 		ORDER BY 1 ASC, 2 ASC
-	`, since); err == nil {
+	`, since, uid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var row DailyTokenBucket

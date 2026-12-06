@@ -254,12 +254,19 @@ func (s *Server) handleSetEgressProfile(w http.ResponseWriter, r *http.Request) 
 // LLM CALL RECORDS, TASK TEMPLATES, LIVE BACKEND LOGS & REPORT EXPORTS
 // ============================================================================
 func (s *Server) handleListLLMRecords(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	uid := ""
+	if u != nil && u.Role != "superadmin" {
+		uid = u.ID
+	}
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, provider_name, provider_type, model_id, COALESCE(task_id::text,''), worker_id, agent_role,
 		       LEFT(system_prompt, 400), LEFT(user_prompt, 800), LEFT(response_text, 1200),
 		       tokens_in, tokens_out, cache_read_tokens, cache_write_tokens, cost_usd, latency_ms, success, error_message, created_at
-		FROM llm_records ORDER BY created_at DESC LIMIT 80
-	`)
+		FROM llm_records
+		WHERE ($1 = '' OR user_id::text = $1)
+		ORDER BY created_at DESC LIMIT 80
+	`, uid)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return

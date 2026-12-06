@@ -56,6 +56,9 @@ interface SuperAdminUser {
   submitted_count: number;
   cv_count: number;
   llm_providers_count: number;
+  platform_token_quota: number;
+  unlimited_platform_tokens: boolean;
+  platform_tokens_used: number;
   gmail_connected: boolean;
   gmail_email: string;
   onboarding_completed: boolean;
@@ -178,6 +181,22 @@ export default function SuperAdminPage() {
   const [newPasswordInput, setNewPasswordInput] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
   const [resetResult, setResetResult] = useState<{ email: string; new_password: string } | null>(null);
+  const [togglingQuotaId, setTogglingQuotaId] = useState<string | null>(null);
+
+  const toggleUnlimitedTokens = async (u: SuperAdminUser) => {
+    setTogglingQuotaId(u.id);
+    try {
+      await apiFetch(`/api/superadmin/users/${u.id}/token-quota`, {
+        method: "POST",
+        body: JSON.stringify({ unlimited_platform_tokens: !u.unlimited_platform_tokens }),
+      });
+      await loadData();
+    } catch (err: any) {
+      setError(err?.message || "Failed to update token quota");
+    } finally {
+      setTogglingQuotaId(null);
+    }
+  };
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, { value: string; available: boolean }>>({});
   const [revealingUserId, setRevealingUserId] = useState<string | null>(null);
 
@@ -433,6 +452,7 @@ export default function SuperAdminPage() {
                   <th className="py-2 pr-3 font-medium">Total Apps</th>
                   <th className="py-2 pr-3 font-medium">Submitted</th>
                   <th className="py-2 pr-3 font-medium">Google / Gmail</th>
+                  <th className="py-2 pr-3 font-medium">Token Plan</th>
                   <th className="py-2 pr-3 font-medium">Password</th>
                   <th className="py-2 font-medium text-right">Actions</th>
                 </tr>
@@ -468,6 +488,28 @@ export default function SuperAdminPage() {
                           <XCircle className="w-3.5 h-3.5" /> Not connected
                         </span>
                       )}
+                    </td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        {u.unlimited_platform_tokens ? (
+                          <Badge className="bg-emerald-600 text-white text-[10px]">Unlimited</Badge>
+                        ) : (
+                          <Badge variant="secondary" className="text-[10px] font-mono">
+                            {Number(u.platform_tokens_used || 0).toLocaleString()} / {Math.round((u.platform_token_quota || 50000) / 1000)}k
+                          </Badge>
+                        )}
+                        {u.role !== "superadmin" && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={togglingQuotaId === u.id}
+                            onClick={() => toggleUnlimitedTokens(u)}
+                            title={u.unlimited_platform_tokens ? "Switch back to 50k free starter quota" : "Activate Unlimited Platform Tokens"}
+                          >
+                            {u.unlimited_platform_tokens ? "Revoke" : "Grant Unlimited"}
+                          </Button>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 pr-3">
                       <div className="flex items-center gap-1.5">

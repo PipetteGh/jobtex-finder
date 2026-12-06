@@ -250,9 +250,11 @@ export default function SettingsPage() {
           <Button variant="outline" size="sm" onClick={openOnboardingGuide}>
             <Sparkles className="w-4 h-4 text-teal-500" /> Onboarding Guide
           </Button>
-          <button onClick={triggerBackup} className="btn-primary text-xs flex items-center gap-1.5">
-            <Database className="w-4 h-4" /> Create Encrypted Backup
-          </button>
+          {isAdmin && (
+            <button onClick={triggerBackup} className="btn-primary text-xs flex items-center gap-1.5">
+              <Database className="w-4 h-4" /> Create Encrypted Backup
+            </button>
+          )}
         </div>
       </div>
 
@@ -368,9 +370,9 @@ export default function SettingsPage() {
         </CardContent>
       </Card>
 
-      {/* 2. Approval / Consent Mode + 3. Public Registration Access */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <Card className="lg:col-span-2 border-[var(--border)] bg-[var(--surface)]">
+      {/* 2. Approval / Consent Mode + 3. Public Registration Access (Admin Only) */}
+      <div className={`grid grid-cols-1 ${isAdmin ? "lg:grid-cols-3" : ""} gap-4`}>
+        <Card className={`${isAdmin ? "lg:col-span-2" : ""} border-[var(--border)] bg-[var(--surface)]`}>
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -441,7 +443,8 @@ export default function SettingsPage() {
           </CardContent>
         </Card>
 
-        {/* Public Self-Registration Toggle (Default OFF) */}
+        {/* Public Self-Registration Toggle (Strictly Admin / Super Admin Only) */}
+        {isAdmin && (
         <Card className="border-[var(--border)] bg-[var(--surface)]">
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
@@ -487,9 +490,11 @@ export default function SettingsPage() {
             )}
           </CardContent>
         </Card>
+        )}
       </div>
 
-      {/* Outbound Egress Politeness Governor */}
+      {/* Outbound Egress Politeness Governor (Admin Only) */}
+      {isAdmin && (
       <div className="card p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-semibold text-sm flex items-center gap-1.5">
@@ -538,8 +543,10 @@ export default function SettingsPage() {
           </div>
         )}
       </div>
+      )}
 
-      {/* Live Backend Log Stream (SSE) */}
+      {/* Live Backend Log Stream (SSE — Admin Only) */}
+      {isAdmin && (
       <div className="card p-4 space-y-2.5">
         <div className="flex items-center justify-between">
           <h2 className="font-semibold text-sm flex items-center gap-1.5">
@@ -572,9 +579,11 @@ export default function SettingsPage() {
           </MessageScrollerProvider>
         </div>
       </div>
+      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Users & RBAC */}
+      <div className={`grid grid-cols-1 ${isAdmin ? "lg:grid-cols-2" : ""} gap-4`}>
+        {/* Users & RBAC (Admin Only) */}
+        {isAdmin && (
         <div className="card p-4 space-y-3">
           <h2 className="font-semibold text-sm flex items-center gap-1.5"><Users className="w-4 h-4 text-teal-500" /> User Accounts & RBAC ({users.length})</h2>
           <form onSubmit={createUser} className="grid grid-cols-2 gap-2 text-xs">
@@ -597,6 +606,7 @@ export default function SettingsPage() {
             ))}
           </div>
         </div>
+        )}
 
         {/* Notifications */}
         <div className="card p-4 space-y-3">

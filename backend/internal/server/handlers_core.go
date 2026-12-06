@@ -93,6 +93,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 	}
 
 	usage, _ := s.LLM.GetUsageSummary(ctx)
+	llmQuota, _ := s.LLM.GetUserPlatformTokenQuota(ctx, u.ID)
 	perf := agents.GetPerformanceIntelligenceForCandidate(ctx, s.Store, cid)
 
 	// Score distribution histogram for Recharts (strictly scoped to current user's candidate profile)
@@ -137,6 +138,7 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			"estimated_ai_cost_usd":    usage.TotalCostUSD,
 		},
 		"llm_usage":     usage,
+		"llm_quota":     llmQuota,
 		"score_chart":   scoreBuckets,
 		"performance":   perf,
 		"recent_events": s.filterEventsForUser(ctx, u.ID, 15),
@@ -1058,6 +1060,36 @@ func (s *Server) handleDownloadDocument(w http.ResponseWriter, r *http.Request) 
 	if !strings.HasPrefix(strings.ToLower(absReq), strings.ToLower(absData+string(os.PathSeparator))) {
 		writeErr(w, http.StatusForbidden, "access outside application data directory denied")
 		return
+	}
+	// Strict per-user ownership check for document downloads (superadmin bypasses)
+	u := currentUser(r)
+	if u != nil && u.Role != "superadmin" {
+		cid, _ := s.Candidate.EnsureProfileForUser(r.Context(), u.ID)
+		lowReq := strings.ToLower(absReq)
+		ownDocPrefix := strings.ToLower(filepath.Join(absData, "documents", cid) + string(os.PathSeparator))
+		ownUpPrefix := strings.ToLower(filepath.Join(absData, "uploads", cid) + string(os.PathSeparator))
+		allowed := cid != "" && (strings.HasPrefix(lowReq, ownDocPrefix) || strings.HasPrefix(lowReq, ownUpPrefix))
+		if !allowed && cid != "" {
+			var ownedInDB bool
+			_ = s.Store.Pool.QueryRow(r.Context(), `
+				SELECT EXISTS(
+					SELECT 1 FROM cv_versions WHERE candidate_id=$1 AND (LOWER(pdf_path)=LOWER($2) OR LOWER(docx_path)=LOWER($2))
+					UNION ALL
+					SELECT 1 FROM application_documents WHERE candidate_id=$1 AND (LOWER(pdf_path)=LOWER($2) OR LOWER(docx_path)=LOWER($2))
+					UNION ALL
+					SELECT 1 FROM uploaded_documents WHERE candidate_id=$1 AND LOWER(storage_path)=LOWER($2)
+					UNION ALL
+					SELECT 1 FROM application_evidence WHERE LOWER(file_path)=LOWER($2) AND application_id IN (SELECT id FROM applications WHERE candidate_id=$1)
+					UNION ALL
+					SELECT 1 FROM browser_actions WHERE LOWER(screenshot_path)=LOWER($2) AND (task_id IN (SELECT id FROM tasks WHERE user_id=$3) OR application_id IN (SELECT id FROM applications WHERE candidate_id=$1))
+				)
+			`, cid, absReq, u.ID).Scan(&ownedInDB)
+			allowed = ownedInDB
+		}
+		if !allowed {
+			writeErr(w, http.StatusForbidden, "access to another user's workspace file denied")
+			return
+		}
 	}
 	if _, err := os.Stat(absReq); err != nil {
 		writeErr(w, http.StatusNotFound, "file not found")

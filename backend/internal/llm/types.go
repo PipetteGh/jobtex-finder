@@ -203,3 +203,15 @@ type TokenUsageAnalytics struct {
 	ByTask     []TaskTokenUsage     `json:"by_task"`
 	Daily      []DailyTokenBucket   `json:"daily"`
 }
+
+// PlatformTokenQuotaStatus reports a user's default-LLM token usage, free starter allowance, and unlimited plan flag.
+type PlatformTokenQuotaStatus struct {
+	HasOwnLLM               bool   `json:"has_own_llm"`
+	UsingPlatformDefault    bool   `json:"using_platform_default"`
+	DefaultProviderName     string `json:"default_provider_name"`
+	TokensUsed              int64  `json:"tokens_used"`
+	TokenQuota              int64  `json:"token_quota"`
+	UnlimitedPlatformTokens bool   `json:"unlimited_platform_tokens"`
+	QuotaExceeded           bool   `json:"quota_exceeded"`
+	ContactEmail            string `json:"contact_email"`
+}

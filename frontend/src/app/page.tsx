@@ -132,6 +132,42 @@ export default function OverviewPage() {
         </div>
       </div>
 
+      {/* Platform Default LLM Reminder / Starter Token Quota Alert */}
+      {data?.llm_quota?.using_platform_default && !data?.llm_quota?.unlimited_platform_tokens && (
+        <div
+          className={`rounded-xl border p-3.5 text-xs flex flex-wrap items-center justify-between gap-3 ${
+            data.llm_quota.quota_exceeded
+              ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
+              : "border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-200"
+          }`}
+        >
+          <div className="space-y-0.5 min-w-0">
+            <div className="font-semibold">
+              {data.llm_quota.quota_exceeded
+                ? `Free Starter Token Quota Exceeded (${Number(data.llm_quota.tokens_used || 0).toLocaleString()} / ${Number(data.llm_quota.token_quota || 50000).toLocaleString()} tokens)`
+                : `Starter AI Token Allowance: ${Number(data.llm_quota.tokens_used || 0).toLocaleString()} / ${Number(data.llm_quota.token_quota || 50000).toLocaleString()} free tokens used`}
+            </div>
+            <div>
+              {data.llm_quota.quota_exceeded
+                ? "Connect your own LLM API key for unlimited usage, or contact the administrator at info@soluotech.com to activate unlimited platform tokens (paid plan)."
+                : "Connect your own LLM model/API key anytime for unlimited usage, or contact info@soluotech.com to activate unlimited platform tokens."}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Link href="/providers">
+              <Button size="xs" variant={data.llm_quota.quota_exceeded ? "default" : "outline"}>
+                Connect My LLM
+              </Button>
+            </Link>
+            <a href="mailto:info@soluotech.com?subject=Activate%20Unlimited%20Jobtex-Finder%20Tokens">
+              <Button size="xs" variant="ghost">
+                Contact info@soluotech.com
+              </Button>
+            </a>
+          </div>
+        </div>
+      )}
+
       {/* 12 Mandatory Clickable KPI Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5">
         {kpiCards.map((c) => (

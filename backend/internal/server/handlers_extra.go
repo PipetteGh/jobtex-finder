@@ -1125,10 +1125,12 @@ func (s *Server) handleListLLMProviders(w http.ResponseWriter, r *http.Request) 
 			break
 		}
 	}
+	quota, _ := s.LLM.GetUserPlatformTokenQuota(ctx, u.ID)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"providers":              list,
 		"using_default_fallback": !isSuper && !hasEnabledOwn,
 		"default_provider_name":  s.LLM.ActiveDefaultProviderName(ctx),
+		"llm_quota":              quota,
 	})
 }
 

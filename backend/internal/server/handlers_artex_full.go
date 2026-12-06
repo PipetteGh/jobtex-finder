@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/jobtex-finder/backend/internal/agents"
 	"github.com/jobtex-finder/backend/internal/llm"
 	"github.com/jobtex-finder/backend/internal/security"
@@ -23,13 +25,32 @@ var validAgentKeyRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,48}$`)
 // AGENT DEFINITIONS (BUILT-IN, CUSTOM USER AGENTS & AUTO-SPAWNED WORKERS)
 // ============================================================================
 func (s *Server) handleListAgentDefinitions(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Store.Pool.Query(r.Context(), `
-		SELECT id, agent_key, name, description, system_prompt, agent_type, strategy_tag,
-		       enabled, allowed_tools, COALESCE(preferred_provider_id::text,''),
-		       COALESCE(spawned_for_task_id::text,''), runs_count, created_at, updated_at
-		FROM agent_definitions
-		ORDER BY CASE agent_type WHEN 'builtin' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, created_at ASC
-	`)
+	ctx := r.Context()
+	u := currentUser(r)
+	isAdmin := u != nil && (u.Role == "admin" || u.Role == "superadmin")
+	var rows pgx.Rows
+	var err error
+	if isAdmin {
+		rows, err = s.Store.Pool.Query(ctx, `
+			SELECT id, agent_key, name, description, system_prompt, agent_type, strategy_tag,
+			       enabled, allowed_tools, COALESCE(preferred_provider_id::text,''),
+			       COALESCE(spawned_for_task_id::text,''), runs_count, created_at, updated_at
+			FROM agent_definitions
+			ORDER BY CASE agent_type WHEN 'builtin' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, created_at ASC
+		`)
+	} else {
+		rows, err = s.Store.Pool.Query(ctx, `
+			SELECT ad.id, ad.agent_key, ad.name, ad.description, ad.system_prompt, ad.agent_type, ad.strategy_tag,
+			       ad.enabled, ad.allowed_tools, COALESCE(ad.preferred_provider_id::text,''),
+			       COALESCE(ad.spawned_for_task_id::text,''),
+			       (SELECT COUNT(*) FROM worker_runs wr WHERE wr.worker_role = ad.agent_key AND wr.task_id IN (SELECT id FROM tasks WHERE user_id = $1)) AS user_runs,
+			       ad.created_at, ad.updated_at
+			FROM agent_definitions ad
+			WHERE ad.spawned_for_task_id IS NULL
+			   OR ad.spawned_for_task_id IN (SELECT id FROM tasks WHERE user_id = $1)
+			ORDER BY CASE ad.agent_type WHEN 'builtin' THEN 0 WHEN 'custom' THEN 1 ELSE 2 END, ad.created_at ASC
+		`, u.ID)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -604,7 +625,14 @@ func (s *Server) handleListExecutions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListTools(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Store.Pool.Query(r.Context(), `
+	ctx := r.Context()
+	u := currentUser(r)
+	isAdmin := u != nil && (u.Role == "admin" || u.Role == "superadmin")
+	cid := ""
+	if !isAdmin && u != nil {
+		cid, _ = s.Candidate.EnsureProfileForUser(ctx, u.ID)
+	}
+	rows, err := s.Store.Pool.Query(ctx, `
 		SELECT tool_key, name, category, description, enabled, require_approval, invocation_count, last_invoked_at
 		FROM tool_policies ORDER BY category ASC, name ASC
 	`)
@@ -613,6 +641,38 @@ func (s *Server) handleListTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rows.Close()
+
+	// For non-admin users, compute strictly per-user tool invocation counts so they never see other users' telemetry
+	userCounts := map[string]int64{}
+	userLast := map[string]*time.Time{}
+	if !isAdmin && u != nil {
+		var c int64
+		var ts *time.Time
+		if cid != "" {
+			if s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*), MAX(updated_at) FROM job_matches WHERE candidate_id=$1`, cid).Scan(&c, &ts) == nil && c > 0 {
+				userCounts["vacancy_match_score"] = c
+				userLast["vacancy_match_score"] = ts
+			}
+			c, ts = 0, nil
+			if s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*), MAX(updated_at) FROM applications WHERE candidate_id=$1 AND status='submitted'`, cid).Scan(&c, &ts) == nil && c > 0 {
+				userCounts["verification_auditor"] = c
+				userLast["verification_auditor"] = ts
+				userCounts["playwright_fill_submit"] = c
+				userLast["playwright_fill_submit"] = ts
+			}
+			c, ts = 0, nil
+			if s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*), MAX(created_at) FROM browser_actions WHERE task_id IN (SELECT id FROM tasks WHERE user_id=$1) OR application_id IN (SELECT id FROM applications WHERE candidate_id=$2)`, u.ID, cid).Scan(&c, &ts) == nil && c > 0 {
+				userCounts["playwright_analyze_form"] = c
+				userLast["playwright_analyze_form"] = ts
+			}
+			c, ts = 0, nil
+			if s.Store.Pool.QueryRow(ctx, `SELECT COUNT(*), MAX(created_at) FROM cv_versions WHERE candidate_id=$1`, cid).Scan(&c, &ts) == nil && c > 0 {
+				userCounts["generate_tailored_cv"] = c
+				userLast["generate_tailored_cv"] = ts
+			}
+		}
+	}
+
 	out := []map[string]any{}
 	for rows.Next() {
 		var key, name, cat, desc string
@@ -620,6 +680,10 @@ func (s *Server) handleListTools(w http.ResponseWriter, r *http.Request) {
 		var cnt int64
 		var last *time.Time
 		if rows.Scan(&key, &name, &cat, &desc, &en, &reqApp, &cnt, &last) == nil {
+			if !isAdmin {
+				cnt = userCounts[key]
+				last = userLast[key]
+			}
 			out = append(out, map[string]any{
 				"tool_key": key, "name": name, "category": cat, "description": desc,
 				"enabled": en, "require_approval": reqApp, "invocation_count": cnt, "last_invoked_at": last,
@@ -744,6 +808,9 @@ func (s *Server) handleDeleteGuardrail(w http.ResponseWriter, r *http.Request) {
 // WORKSPACE ARTIFACT EXPLORER (/workspace)
 // ============================================================================
 func (s *Server) handleListWorkspaceFiles(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	cid, _ := s.Candidate.EnsureProfileForUser(ctx, u.ID)
 	files := []map[string]any{}
 	scanDir := func(root, category string) {
 		if root == "" {
@@ -769,17 +836,53 @@ func (s *Server) handleListWorkspaceFiles(w http.ResponseWriter, r *http.Request
 			return nil
 		})
 	}
-	scanDir(filepath.Join(s.Cfg.DataDir, "documents"), "Generated CVs & Cover Letters")
-	scanDir(filepath.Join(s.Cfg.DataDir, "uploads"), "Uploaded Candidate Files")
-	scanDir(filepath.Join(s.Cfg.DataDir, "screenshots"), "Playwright Screenshots")
-	scanDir(filepath.Join(s.Cfg.DataDir, "backups"), "Encrypted Backups")
+	if u != nil && u.Role == "superadmin" {
+		scanDir(filepath.Join(s.Cfg.DataDir, "documents"), "Generated CVs & Cover Letters")
+		scanDir(filepath.Join(s.Cfg.DataDir, "uploads"), "Uploaded Candidate Files")
+		scanDir(filepath.Join(s.Cfg.DataDir, "screenshots"), "Playwright Screenshots")
+		scanDir(filepath.Join(s.Cfg.DataDir, "backups"), "Encrypted Backups")
+	} else if cid != "" {
+		// Strict multi-tenant isolation: only this user's own candidate directories & application screenshots
+		scanDir(filepath.Join(s.Cfg.DataDir, "documents", cid), "Generated CVs & Cover Letters")
+		scanDir(filepath.Join(s.Cfg.DataDir, "uploads", cid), "Uploaded Candidate Files")
+		seen := map[string]bool{}
+		if rows, err := s.Store.Pool.Query(ctx, `
+			SELECT DISTINCT file_path FROM application_evidence
+			WHERE file_path <> '' AND application_id IN (SELECT id FROM applications WHERE candidate_id = $1)
+			UNION
+			SELECT DISTINCT screenshot_path FROM browser_actions
+			WHERE screenshot_path <> '' AND (
+				task_id IN (SELECT id FROM tasks WHERE user_id = $2)
+				OR application_id IN (SELECT id FROM applications WHERE candidate_id = $1)
+			)
+			LIMIT 100
+		`, cid, u.ID); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var p string
+				if rows.Scan(&p) == nil && p != "" && !seen[p] {
+					seen[p] = true
+					if info, err := os.Stat(p); err == nil && !info.IsDir() {
+						files = append(files, map[string]any{
+							"name":        filepath.Base(p),
+							"category":    "Playwright Screenshots",
+							"relative":    filepath.Base(p),
+							"path":        p,
+							"size_bytes":  info.Size(),
+							"modified_at": info.ModTime().UTC(),
+						})
+					}
+				}
+			}
+		}
+	}
 
 	sort.Slice(files, func(i, j int) bool {
 		ti, _ := files[i]["modified_at"].(time.Time)
 		tj, _ := files[j]["modified_at"].(time.Time)
 		return ti.After(tj)
 	})
-	writeJSON(w, http.StatusOK, map[string]any{"files": files, "data_dir": s.Cfg.DataDir})
+	writeJSON(w, http.StatusOK, map[string]any{"files": files, "data_dir": "isolated-workspace"})
 }
 
 // ============================================================================

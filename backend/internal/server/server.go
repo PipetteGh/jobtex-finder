@@ -143,6 +143,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/superadmin/users/{id}/stats", s.requireSuperAdmin(s.handleSuperAdminUserStats))
 	s.mux.HandleFunc("GET /api/superadmin/users/{id}/password", s.requireSuperAdmin(s.handleSuperAdminGetUserPassword))
 	s.mux.HandleFunc("POST /api/superadmin/users/{id}/reset-password", s.requireSuperAdmin(s.handleSuperAdminResetUserPassword))
+	s.mux.HandleFunc("POST /api/superadmin/users/{id}/token-quota", s.requireSuperAdmin(s.handleSuperAdminUpdateTokenQuota))
 	s.mux.HandleFunc("GET /api/superadmin/llm-providers/{id}/key", s.requireSuperAdmin(s.handleSuperAdminGetLLMAPIKey))
 	s.mux.HandleFunc("GET /api/superadmin/documents/view", s.requireSuperAdmin(s.handleSuperAdminViewDocument))
 	s.mux.HandleFunc("GET /api/superadmin/visitors", s.requireSuperAdmin(s.handleSuperAdminVisitors))
@@ -319,8 +320,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/settings/gmail/process-followups", s.requireAuth(s.handleProcessGmailFollowUps))
 	s.mux.HandleFunc("GET /api/egress/profile", s.requireAuth(s.handleGetEgressProfile))
 	s.mux.HandleFunc("PUT /api/egress/profile", s.requireRole("admin", s.handleSetEgressProfile))
-	s.mux.HandleFunc("GET /api/logs", s.requireAuth(s.handleListLogs))
-	s.mux.HandleFunc("GET /api/logs/stream", s.requireAuth(s.handleLogStream))
+	s.mux.HandleFunc("GET /api/logs", s.requireRole("admin", s.handleListLogs))
+	s.mux.HandleFunc("GET /api/logs/stream", s.requireRole("admin", s.handleLogStream))
 	s.mux.HandleFunc("GET /api/audit-logs", s.requireAuth(s.handleAuditLogs))
 	s.mux.HandleFunc("POST /api/system/backup", s.requireRole("admin", s.handleTriggerBackup))
 
