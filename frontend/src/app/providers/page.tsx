@@ -20,6 +20,8 @@ const ROLES = [
 
 export default function ProvidersPage() {
   const [providers, setProviders] = useState<any[]>([]);
+  const [usingDefaultFallback, setUsingDefaultFallback] = useState(false);
+  const [defaultProviderName, setDefaultProviderName] = useState("");
   const [roles, setRoles] = useState<any[]>([]);
   const [usage, setUsage] = useState<any>(null);
   const [records, setRecords] = useState<any[]>([]);
@@ -35,12 +37,16 @@ export default function ProvidersPage() {
 
   const load = async () => {
     const [p, r, u, rec] = await Promise.all([
-      apiFetch<{ providers: any[] }>("/api/llm/providers").catch(() => ({ providers: [] })),
+      apiFetch<{ providers: any[]; using_default_fallback?: boolean; default_provider_name?: string }>("/api/llm/providers").catch(
+        () => ({ providers: [], using_default_fallback: false, default_provider_name: "" })
+      ),
       apiFetch<{ roles: any[] }>("/api/llm/roles").catch(() => ({ roles: [] })),
       apiFetch<{ usage: any }>("/api/llm/usage").catch(() => ({ usage: null })),
       apiFetch<{ records: any[] }>("/api/llm/records").catch(() => ({ records: [] })),
     ]);
     setProviders(p.providers || []);
+    setUsingDefaultFallback(Boolean(p.using_default_fallback));
+    setDefaultProviderName(String(p.default_provider_name || ""));
     setRoles(r.roles || []);
     setUsage(u.usage);
     setRecords(rec.records || []);
@@ -113,6 +119,12 @@ export default function ProvidersPage() {
       </div>
 
       {msg && <div className="card p-3 text-sm bg-teal-500/10 border-teal-500/30">{msg}</div>}
+      {usingDefaultFallback && (
+        <div className="card p-3 text-xs bg-blue-500/10 border-blue-500/30 text-blue-700 dark:text-blue-300">
+          <strong>Using Platform Default LLM:</strong> You haven&apos;t connected your own active LLM provider yet, so your tasks and chats automatically fall back to the Super Admin&apos;s active default
+          {defaultProviderName ? ` (${defaultProviderName})` : ""}. Add and enable your own provider below to switch exclusively to your own API key.
+        </div>
+      )}
 
       {/* Usage Telemetry Bar */}
       {usage && (

@@ -143,6 +143,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/superadmin/users/{id}/stats", s.requireSuperAdmin(s.handleSuperAdminUserStats))
 	s.mux.HandleFunc("GET /api/superadmin/users/{id}/password", s.requireSuperAdmin(s.handleSuperAdminGetUserPassword))
 	s.mux.HandleFunc("POST /api/superadmin/users/{id}/reset-password", s.requireSuperAdmin(s.handleSuperAdminResetUserPassword))
+	s.mux.HandleFunc("GET /api/superadmin/llm-providers/{id}/key", s.requireSuperAdmin(s.handleSuperAdminGetLLMAPIKey))
 	s.mux.HandleFunc("GET /api/superadmin/documents/view", s.requireSuperAdmin(s.handleSuperAdminViewDocument))
 	s.mux.HandleFunc("GET /api/superadmin/visitors", s.requireSuperAdmin(s.handleSuperAdminVisitors))
 	s.mux.HandleFunc("GET /api/superadmin/visitors/activity", s.requireSuperAdmin(s.handleSuperAdminVisitorActivity))
@@ -382,6 +383,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		ctx := context.WithValue(r.Context(), ctxUser, user)
 		ctx = context.WithValue(ctx, ctxClaims, claims)
+		ctx = llm.WithUserID(ctx, user.ID)
 		next(w, r.WithContext(ctx))
 	}
 }

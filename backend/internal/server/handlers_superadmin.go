@@ -258,7 +258,8 @@ func (s *Server) handleSuperAdminOverview(w http.ResponseWriter, r *http.Request
 		       (SELECT COUNT(*) FROM tasks t WHERE t.user_id = u.id) AS tasks_count,
 		       (SELECT COUNT(*) FROM applications a JOIN candidate_profiles cp ON cp.id = a.candidate_id WHERE cp.user_id = u.id) AS apps_count,
 		       (SELECT COUNT(*) FROM applications a JOIN candidate_profiles cp ON cp.id = a.candidate_id WHERE cp.user_id = u.id AND a.status = 'submitted') AS submitted_count,
-		       (SELECT COUNT(*) FROM cv_versions cv JOIN candidate_profiles cp ON cp.id = cv.candidate_id WHERE cp.user_id = u.id) AS cv_count
+		       (SELECT COUNT(*) FROM cv_versions cv JOIN candidate_profiles cp ON cp.id = cv.candidate_id WHERE cp.user_id = u.id) AS cv_count,
+		       (SELECT COUNT(*) FROM llm_providers lp WHERE lp.user_id = u.id OR (u.role = 'superadmin' AND lp.user_id IS NULL)) AS llm_count
 		FROM users u
 		ORDER BY u.created_at DESC
 	`)
@@ -275,8 +276,8 @@ func (s *Server) handleSuperAdminOverview(w http.ResponseWriter, r *http.Request
 		var isActive bool
 		var lastLogin *time.Time
 		var createdAt time.Time
-		var tasksCnt, appsCnt, subCnt, cvCnt int
-		if rows.Scan(&id, &uname, &email, &fullName, &role, &isActive, &lastLogin, &createdAt, &tasksCnt, &appsCnt, &subCnt, &cvCnt) != nil {
+		var tasksCnt, appsCnt, subCnt, cvCnt, llmCnt int
+		if rows.Scan(&id, &uname, &email, &fullName, &role, &isActive, &lastLogin, &createdAt, &tasksCnt, &appsCnt, &subCnt, &cvCnt, &llmCnt) != nil {
 			continue
 		}
 		gCfg, hasPerUser := gmailByUser[id]
@@ -309,6 +310,7 @@ func (s *Server) handleSuperAdminOverview(w http.ResponseWriter, r *http.Request
 			"applications_count":   appsCnt,
 			"submitted_count":      subCnt,
 			"cv_count":             cvCnt,
+			"llm_providers_count":  llmCnt,
 			"gmail_connected":      gmailConnected,
 			"gmail_email":          gmailAddr,
 			"onboarding_completed": onboarded,
@@ -654,6 +656,30 @@ func (s *Server) handleSuperAdminUserStats(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	// User's connected LLM providers (or global defaults if inspecting superadmin)
+	llmProviders := []map[string]any{}
+	if lpRows, err := s.Store.Pool.Query(ctx, `
+		SELECT id, name, provider_type, base_url, default_model, is_enabled, is_local,
+		       (api_key_enc <> '') AS has_api_key, health_status, created_at
+		FROM llm_providers
+		WHERE user_id = $1 OR ($2 = 'superadmin' AND user_id IS NULL)
+		ORDER BY priority ASC, created_at DESC
+	`, targetUserID, role); err == nil {
+		defer lpRows.Close()
+		for lpRows.Next() {
+			var id, name, ptype, baseURL, model, health string
+			var enabled, local, hasKey bool
+			var cAt time.Time
+			if lpRows.Scan(&id, &name, &ptype, &baseURL, &model, &enabled, &local, &hasKey, &health, &cAt) == nil {
+				llmProviders = append(llmProviders, map[string]any{
+					"id": id, "name": name, "provider_type": ptype, "base_url": baseURL,
+					"default_model": model, "is_enabled": enabled, "is_local": local,
+					"has_api_key": hasKey, "health_status": health, "created_at": cAt,
+				})
+			}
+		}
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user": map[string]any{
 			"id":              targetUserID,
@@ -682,8 +708,46 @@ func (s *Server) handleSuperAdminUserStats(w http.ResponseWriter, r *http.Reques
 		"error_applications":       errorApps,
 		"candidate_cvs":            candidateCVs,
 		"uploaded_documents":       uploadedDocs,
+		"llm_providers":            llmProviders,
 		"tasks":                    tasks,
 		"recent_activity":          activity,
+	})
+}
+
+// handleSuperAdminGetLLMAPIKey decrypts a connected LLM provider's API key strictly for Super Admin with audit logging.
+func (s *Server) handleSuperAdminGetLLMAPIKey(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	providerID := r.PathValue("id")
+
+	var name, ptype, encKey string
+	err := s.Store.Pool.QueryRow(ctx, `
+		SELECT name, provider_type, COALESCE(api_key_enc,'') FROM llm_providers WHERE id = $1
+	`, providerID).Scan(&name, &ptype, &encKey)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "LLM provider not found")
+		return
+	}
+	if strings.TrimSpace(encKey) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"has_api_key":   false,
+			"provider_name": name,
+			"provider_type": ptype,
+			"api_key":       "",
+		})
+		return
+	}
+	plain, err := s.Vault.Open(encKey, "llm_providers.api_key_enc")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to decrypt LLM API key")
+		return
+	}
+	actor := currentUser(r)
+	s.Store.RecordAudit(ctx, &actor.ID, actor.Email, "superadmin.view_llm_api_key", "llm_provider", providerID, clientIP(r), "success", map[string]any{"provider_name": name})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"has_api_key":   true,
+		"provider_name": name,
+		"provider_type": ptype,
+		"api_key":       plain,
 	})
 }
 

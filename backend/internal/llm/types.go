@@ -18,6 +18,7 @@ const (
 // ProviderConfig is a persisted provider configuration (APIKey is decrypted in memory only).
 type ProviderConfig struct {
 	ID                string         `json:"id"`
+	UserID            string         `json:"user_id,omitempty"`
 	Name              string         `json:"name"`
 	ProviderType      string         `json:"provider_type"`
 	BaseURL           string         `json:"base_url"`

@@ -55,6 +55,7 @@ interface SuperAdminUser {
   applications_count: number;
   submitted_count: number;
   cv_count: number;
+  llm_providers_count: number;
   gmail_connected: boolean;
   gmail_email: string;
   onboarding_completed: boolean;
@@ -115,6 +116,7 @@ interface UserStatsResponse {
   error_applications: any[];
   candidate_cvs: any[];
   uploaded_documents: any[];
+  llm_providers: any[];
   tasks: any[];
   recent_activity: any[];
 }
@@ -133,8 +135,35 @@ export default function SuperAdminPage() {
   const [statsModalOpen, setStatsModalOpen] = useState(false);
   const [statsLoading, setStatsLoading] = useState(false);
   const [selectedUserStats, setSelectedUserStats] = useState<UserStatsResponse | null>(null);
-  const [statsTab, setStatsTab] = useState<"submitted" | "unsubmitted" | "errors" | "cvs" | "tasks" | "activity">("submitted");
+  const [statsTab, setStatsTab] = useState<"submitted" | "unsubmitted" | "errors" | "cvs" | "llms" | "tasks" | "activity">("submitted");
   const [previewDoc, setPreviewDoc] = useState<{ title: string; text: string } | null>(null);
+  const [revealedLLMKeys, setRevealedLLMKeys] = useState<Record<string, string>>({});
+  const [revealingLLMId, setRevealingLLMId] = useState<string | null>(null);
+
+  const toggleRevealLLMKey = async (providerId: string) => {
+    if (revealedLLMKeys[providerId] !== undefined) {
+      setRevealedLLMKeys((prev) => {
+        const next = { ...prev };
+        delete next[providerId];
+        return next;
+      });
+      return;
+    }
+    setRevealingLLMId(providerId);
+    try {
+      const res = await apiFetch<{ has_api_key: boolean; api_key: string }>(
+        `/api/superadmin/llm-providers/${providerId}/key`
+      );
+      setRevealedLLMKeys((prev) => ({
+        ...prev,
+        [providerId]: res.has_api_key ? res.api_key : "(No API key set — local/keyless)",
+      }));
+    } catch (err: any) {
+      setError(err?.message || "Failed to view LLM API key");
+    } finally {
+      setRevealingLLMId(null);
+    }
+  };
 
   const openDocumentFile = (filePath: string, download = false) => {
     if (!filePath) return;
@@ -720,6 +749,7 @@ export default function SuperAdminPage() {
                           (selectedUserStats.candidate_cvs?.length || 0) + (selectedUserStats.uploaded_documents?.length || 0)
                         })`,
                       },
+                      { key: "llms", label: `LLM & API Keys (${selectedUserStats.llm_providers?.length || 0})` },
                       { key: "tasks", label: `Tasks (${selectedUserStats.tasks.length})` },
                       { key: "activity", label: `Activity (${selectedUserStats.recent_activity.length})` },
                     ].map((t) => (
@@ -913,6 +943,79 @@ export default function SuperAdminPage() {
                           )}
                         </div>
                       </div>
+                    </div>
+                  )}
+
+                  {statsTab === "llms" && (
+                    <div className="space-y-2.5">
+                      {(selectedUserStats.llm_providers || []).map((lp: any) => {
+                        const revealedKey = revealedLLMKeys[lp.id];
+                        return (
+                          <div
+                            key={lp.id}
+                            className="rounded-lg border border-border p-3 text-xs flex flex-wrap items-center justify-between gap-3"
+                          >
+                            <div className="space-y-0.5">
+                              <div className="font-semibold flex items-center gap-2">
+                                <span>{lp.name}</span>
+                                <Badge variant={lp.is_enabled ? "default" : "secondary"} className="text-[10px]">
+                                  {lp.is_enabled ? "Active" : "Disabled"}
+                                </Badge>
+                                <Badge variant="outline" className="text-[10px] uppercase">
+                                  {lp.provider_type}
+                                </Badge>
+                              </div>
+                              <div className="text-[11px] text-muted-foreground font-mono">
+                                Model: {lp.default_model || "—"} {lp.base_url ? `· ${lp.base_url}` : ""} · Health:{" "}
+                                {lp.health_status}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {lp.has_api_key ? (
+                                revealedKey !== undefined ? (
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="rounded bg-muted px-2 py-1 font-mono text-[11px] border border-border max-w-[260px] truncate" title={revealedKey}>
+                                      {revealedKey}
+                                    </span>
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={() => navigator.clipboard?.writeText(revealedKey)}
+                                      title="Copy API key"
+                                    >
+                                      <Copy className="w-3 h-3" />
+                                    </Button>
+                                    <Button
+                                      size="xs"
+                                      variant="ghost"
+                                      onClick={() => toggleRevealLLMKey(lp.id)}
+                                      title="Hide API key"
+                                    >
+                                      <EyeOff className="w-3 h-3" />
+                                    </Button>
+                                  </div>
+                                ) : (
+                                  <Button
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={revealingLLMId === lp.id}
+                                    onClick={() => toggleRevealLLMKey(lp.id)}
+                                  >
+                                    <Eye className="w-3 h-3 mr-1" /> Reveal API Key
+                                  </Button>
+                                )
+                              ) : (
+                                <span className="text-[11px] text-muted-foreground">No API key (local/keyless)</span>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      {(selectedUserStats.llm_providers || []).length === 0 && (
+                        <div className="py-6 text-center text-xs text-muted-foreground">
+                          This user has not connected their own LLM provider yet — their tasks automatically fall back to the Super Admin&apos;s active default LLM.
+                        </div>
+                      )}
                     </div>
                   )}
 

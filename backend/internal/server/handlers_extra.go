@@ -1109,19 +1109,39 @@ func (s *Server) handleDiscoverPortals(w http.ResponseWriter, r *http.Request) {
 // MULTI-LLM PROVIDERS, ROLES & USAGE
 // ============================================================================
 func (s *Server) handleListLLMProviders(w http.ResponseWriter, r *http.Request) {
-	list, err := s.LLM.ListProviders(r.Context())
+	ctx := r.Context()
+	u := currentUser(r)
+	isSuper := u != nil && u.Role == "superadmin"
+	list, err := s.LLM.ListProvidersForUser(ctx, u.ID, isSuper)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"providers": list})
+	hasEnabledOwn := false
+	for _, p := range list {
+		if p.IsEnabled {
+			hasEnabledOwn = true
+			break
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"providers":              list,
+		"using_default_fallback": !isSuper && !hasEnabledOwn,
+		"default_provider_name":  s.LLM.ActiveDefaultProviderName(ctx),
+	})
 }
 
 func (s *Server) handleCreateLLMProvider(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
 	var cfg llm.ProviderConfig
 	if err := decodeJSON(r, &cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid provider payload")
 		return
+	}
+	if u.Role == "superadmin" {
+		cfg.UserID = u.ID
+	} else {
+		cfg.UserID = u.ID
 	}
 	p, err := s.LLM.CreateProvider(r.Context(), cfg)
 	if err != nil {
@@ -1132,7 +1152,12 @@ func (s *Server) handleCreateLLMProvider(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleUpdateLLMProvider(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
 	id := r.PathValue("id")
+	if !s.LLM.AssertProviderOwner(r.Context(), id, u.ID, u.Role == "superadmin") {
+		writeErr(w, http.StatusNotFound, "provider not found")
+		return
+	}
 	var cfg llm.ProviderConfig
 	if err := decodeJSON(r, &cfg); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid payload")
@@ -1147,7 +1172,13 @@ func (s *Server) handleUpdateLLMProvider(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDeleteLLMProvider(w http.ResponseWriter, r *http.Request) {
-	if err := s.LLM.DeleteProvider(r.Context(), r.PathValue("id")); err != nil {
+	u := currentUser(r)
+	id := r.PathValue("id")
+	if !s.LLM.AssertProviderOwner(r.Context(), id, u.ID, u.Role == "superadmin") {
+		writeErr(w, http.StatusNotFound, "provider not found")
+		return
+	}
+	if err := s.LLM.DeleteProvider(r.Context(), id); err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -1155,7 +1186,13 @@ func (s *Server) handleDeleteLLMProvider(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleTestLLMProvider(w http.ResponseWriter, r *http.Request) {
-	models, err := s.LLM.TestProvider(r.Context(), r.PathValue("id"))
+	u := currentUser(r)
+	id := r.PathValue("id")
+	if !s.LLM.AssertProviderOwner(r.Context(), id, u.ID, u.Role == "superadmin") {
+		writeErr(w, http.StatusNotFound, "provider not found")
+		return
+	}
+	models, err := s.LLM.TestProvider(r.Context(), id)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
 		return

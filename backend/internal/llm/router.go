@@ -52,14 +52,14 @@ func (r *Router) SeedDefaultOllama(ctx context.Context, ollamaURL string) {
 	_, _ = r.store.Pool.Exec(ctx, `
 		INSERT INTO llm_providers (name, provider_type, base_url, default_model, is_enabled, is_local, priority, context_window, temperature, timeout_seconds, data_sharing_policy, health_status)
 		VALUES ('Local Ollama', 'ollama', $1, 'llama3.1:8b', FALSE, TRUE, 50, 32768, 0.2, 120, 'local_only', 'unknown')
-		ON CONFLICT (name) DO NOTHING
+		ON CONFLICT DO NOTHING
 	`, ollamaURL)
 }
 
 // ListProviders returns all configured providers without leaking raw API keys.
 func (r *Router) ListProviders(ctx context.Context) ([]ProviderConfig, error) {
 	rows, err := r.store.Pool.Query(ctx, `
-		SELECT id, name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
+		SELECT id, COALESCE(user_id::text,''), name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
 		       priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
 		       rate_limit_rpm, data_sharing_policy, health_status, last_checked_at, last_error,
 		       extra_config, created_at, updated_at
@@ -75,7 +75,7 @@ func (r *Router) ListProviders(ctx context.Context) ([]ProviderConfig, error) {
 		var p ProviderConfig
 		var encKey string
 		if err := rows.Scan(
-			&p.ID, &p.Name, &p.ProviderType, &p.BaseURL, &encKey, &p.DefaultModel,
+			&p.ID, &p.UserID, &p.Name, &p.ProviderType, &p.BaseURL, &encKey, &p.DefaultModel,
 			&p.IsEnabled, &p.IsLocal, &p.Priority, &p.ContextWindow, &p.Temperature,
 			&p.TimeoutSeconds, &p.MonthlyBudgetUSD, &p.RateLimitRPM, &p.DataSharingPolicy,
 			&p.HealthStatus, &p.LastCheckedAt, &p.LastError, &p.ExtraConfig, &p.CreatedAt, &p.UpdatedAt,
@@ -88,17 +88,63 @@ func (r *Router) ListProviders(ctx context.Context) ([]ProviderConfig, error) {
 	return out, rows.Err()
 }
 
+// ListProvidersForUser returns only the providers belonging to the user (or global/default providers for superadmin).
+func (r *Router) ListProvidersForUser(ctx context.Context, userID string, isSuperAdmin bool) ([]ProviderConfig, error) {
+	all, err := r.ListProviders(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []ProviderConfig{}
+	for _, p := range all {
+		if isSuperAdmin {
+			if p.UserID == "" || p.UserID == userID {
+				out = append(out, p)
+			}
+		} else if p.UserID == userID {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+// AssertProviderOwner verifies that the user owns the provider (or is superadmin managing a global/default provider).
+func (r *Router) AssertProviderOwner(ctx context.Context, providerID, userID string, isSuperAdmin bool) bool {
+	var ownerID string
+	err := r.store.Pool.QueryRow(ctx, `SELECT COALESCE(user_id::text,'') FROM llm_providers WHERE id=$1`, providerID).Scan(&ownerID)
+	if err != nil {
+		return false
+	}
+	if isSuperAdmin {
+		return true
+	}
+	return ownerID != "" && ownerID == userID
+}
+
+// ActiveDefaultProviderName returns the highest-priority enabled Super Admin / global default provider name (if any).
+func (r *Router) ActiveDefaultProviderName(ctx context.Context) string {
+	var name string
+	_ = r.store.Pool.QueryRow(ctx, `
+		SELECT lp.name
+		FROM llm_providers lp
+		LEFT JOIN users u ON u.id = lp.user_id
+		WHERE lp.is_enabled = TRUE AND (lp.user_id IS NULL OR u.role = 'superadmin')
+		ORDER BY lp.priority ASC, lp.created_at ASC
+		LIMIT 1
+	`).Scan(&name)
+	return name
+}
+
 func (r *Router) getProviderWithSecret(ctx context.Context, id string) (*ProviderConfig, error) {
 	var p ProviderConfig
 	var encKey string
 	err := r.store.Pool.QueryRow(ctx, `
-		SELECT id, name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
+		SELECT id, COALESCE(user_id::text,''), name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
 		       priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
 		       rate_limit_rpm, data_sharing_policy, health_status, last_checked_at, last_error,
 		       extra_config, created_at, updated_at
 		FROM llm_providers WHERE id=$1
 	`, id).Scan(
-		&p.ID, &p.Name, &p.ProviderType, &p.BaseURL, &encKey, &p.DefaultModel,
+		&p.ID, &p.UserID, &p.Name, &p.ProviderType, &p.BaseURL, &encKey, &p.DefaultModel,
 		&p.IsEnabled, &p.IsLocal, &p.Priority, &p.ContextWindow, &p.Temperature,
 		&p.TimeoutSeconds, &p.MonthlyBudgetUSD, &p.RateLimitRPM, &p.DataSharingPolicy,
 		&p.HealthStatus, &p.LastCheckedAt, &p.LastError, &p.ExtraConfig, &p.CreatedAt, &p.UpdatedAt,
@@ -152,22 +198,27 @@ func (r *Router) CreateProvider(ctx context.Context, cfg ProviderConfig) (*Provi
 	if err != nil {
 		return nil, err
 	}
+	var uidPtr *string
+	if strings.TrimSpace(cfg.UserID) != "" {
+		u := strings.TrimSpace(cfg.UserID)
+		uidPtr = &u
+	}
 	var out ProviderConfig
 	err = r.store.Pool.QueryRow(ctx, `
 		INSERT INTO llm_providers (
-			name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
+			user_id, name, provider_type, base_url, api_key_enc, default_model, is_enabled, is_local,
 			priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
 			rate_limit_rpm, data_sharing_policy, extra_config
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
-		RETURNING id, name, provider_type, base_url, default_model, is_enabled, is_local,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+		RETURNING id, COALESCE(user_id::text,''), name, provider_type, base_url, default_model, is_enabled, is_local,
 		          priority, context_window, temperature, timeout_seconds, monthly_budget_usd,
 		          rate_limit_rpm, data_sharing_policy, health_status, last_checked_at, last_error,
 		          extra_config, created_at, updated_at
-	`, cfg.Name, cfg.ProviderType, cfg.BaseURL, encKey, cfg.DefaultModel, cfg.IsEnabled, cfg.IsLocal,
+	`, uidPtr, cfg.Name, cfg.ProviderType, cfg.BaseURL, encKey, cfg.DefaultModel, cfg.IsEnabled, cfg.IsLocal,
 		cfg.Priority, cfg.ContextWindow, cfg.Temperature, cfg.TimeoutSeconds, cfg.MonthlyBudgetUSD,
 		cfg.RateLimitRPM, cfg.DataSharingPolicy, cfg.ExtraConfig,
 	).Scan(
-		&out.ID, &out.Name, &out.ProviderType, &out.BaseURL, &out.DefaultModel, &out.IsEnabled, &out.IsLocal,
+		&out.ID, &out.UserID, &out.Name, &out.ProviderType, &out.BaseURL, &out.DefaultModel, &out.IsEnabled, &out.IsLocal,
 		&out.Priority, &out.ContextWindow, &out.Temperature, &out.TimeoutSeconds, &out.MonthlyBudgetUSD,
 		&out.RateLimitRPM, &out.DataSharingPolicy, &out.HealthStatus, &out.LastCheckedAt, &out.LastError,
 		&out.ExtraConfig, &out.CreatedAt, &out.UpdatedAt,
@@ -326,6 +377,21 @@ func (r *Router) ListRoleAssignments(ctx context.Context) ([]RoleAssignment, err
 	return out, rows.Err()
 }
 
+type userIDCtxKey struct{}
+
+// WithUserID attaches the active user_id to ctx so LLM calls prefer that user's own LLM providers
+// and fall back to the Super Admin's active default LLM only when the user has not configured one.
+func WithUserID(ctx context.Context, userID string) context.Context {
+	return context.WithValue(ctx, userIDCtxKey{}, strings.TrimSpace(userID))
+}
+
+func userIDFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(userIDCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 type taskMetaCtxKey struct{}
 
 type taskMeta struct {
@@ -462,12 +528,51 @@ func (r *Router) resolveCandidateProviders(ctx context.Context, req ChatRequest)
 	if err != nil {
 		return nil, "", err
 	}
-	enabledByID := map[string]ProviderConfig{}
-	var enabledOrder []ProviderConfig
+
+	// Determine effective user_id from context or task ownership
+	uid := userIDFromContext(ctx)
+	if uid == "" && req.TaskID != "" {
+		_ = r.store.Pool.QueryRow(ctx, `SELECT user_id::text FROM tasks WHERE id=$1`, req.TaskID).Scan(&uid)
+	}
+
+	// Identify Super Admin user IDs so Super Admin's active providers serve as the default fallback
+	superAdminIDs := map[string]bool{}
+	if saRows, err := r.store.Pool.Query(ctx, `SELECT id::text FROM users WHERE role='superadmin'`); err == nil {
+		defer saRows.Close()
+		for saRows.Next() {
+			var sid string
+			if saRows.Scan(&sid) == nil && sid != "" {
+				superAdminIDs[sid] = true
+			}
+		}
+	}
+
+	// Partition enabled providers: user's own providers vs Super Admin / global default providers
+	var userOwned []ProviderConfig
+	var defaultPool []ProviderConfig
 	for _, p := range all {
 		if !p.IsEnabled {
 			continue
 		}
+		if uid != "" && p.UserID == uid {
+			userOwned = append(userOwned, p)
+		}
+		if p.UserID == "" || superAdminIDs[p.UserID] {
+			defaultPool = append(defaultPool, p)
+		}
+	}
+
+	// Strict per-user routing rule:
+	// - If the user has configured at least one enabled LLM of their own, use ONLY their own LLMs.
+	// - Otherwise (if and only if the user has not set any enabled LLM), fall back to the Super Admin / global active default.
+	selectedPool := defaultPool
+	if len(userOwned) > 0 {
+		selectedPool = userOwned
+	}
+
+	enabledByID := map[string]ProviderConfig{}
+	var enabledOrder []ProviderConfig
+	for _, p := range selectedPool {
 		full, err := r.getProviderWithSecret(ctx, p.ID)
 		if err != nil {
 			continue
