@@ -41,6 +41,30 @@ type SMTPConfig struct {
 	From     string
 }
 
+// loginAuth implements SMTP AUTH LOGIN for servers (such as cPanel/Exim or Office365) that prefer LOGIN over PLAIN.
+type loginAuth struct {
+	username, password string
+}
+
+func (a *loginAuth) Start(server *smtp.ServerInfo) (string, []byte, error) {
+	return "LOGIN", nil, nil
+}
+
+func (a *loginAuth) Next(fromServer []byte, more bool) ([]byte, error) {
+	if !more {
+		return nil, nil
+	}
+	prompt := strings.ToLower(strings.TrimSpace(string(fromServer)))
+	switch {
+	case strings.Contains(prompt, "username"):
+		return []byte(a.username), nil
+	case strings.Contains(prompt, "password"):
+		return []byte(a.password), nil
+	default:
+		return nil, fmt.Errorf("unexpected SMTP LOGIN challenge: %s", string(fromServer))
+	}
+}
+
 // SendRegistrationOTPEmail sends a 6-digit verification OTP code using explicit Super Admin SMTP settings
 // (or JOBTEX_SMTP_* environment overrides). It never falls back to a personal user's Gmail IMAP inbox.
 func SendRegistrationOTPEmail(ctx context.Context, cfg SMTPConfig, recipientEmail, recipientName, code string) error {
@@ -82,8 +106,9 @@ func SendRegistrationOTPEmail(ctx context.Context, cfg SMTPConfig, recipientEmai
 		recipientName = "there"
 	}
 
+	// Generous timeouts to accommodate cPanel/Exim anti-spam greetpause banners (often 8-15s).
 	addr := net.JoinHostPort(smtpHost, smtpPort)
-	dialer := &net.Dialer{Timeout: 12 * time.Second}
+	dialer := &net.Dialer{Timeout: 20 * time.Second}
 	var conn net.Conn
 	var err error
 	if smtpPort == "465" {
@@ -101,7 +126,7 @@ func SendRegistrationOTPEmail(ctx context.Context, cfg SMTPConfig, recipientEmai
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
 	} else {
-		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		_ = conn.SetDeadline(time.Now().Add(45 * time.Second))
 	}
 
 	cl, err := smtp.NewClient(conn, smtpHost)
@@ -119,7 +144,9 @@ func SendRegistrationOTPEmail(ctx context.Context, cfg SMTPConfig, recipientEmai
 		}
 	}
 	if err := cl.Auth(smtp.PlainAuth("", smtpUser, smtpPass, smtpHost)); err != nil {
-		return fmt.Errorf("SMTP authentication failed: %w", err)
+		if loginErr := cl.Auth(&loginAuth{username: smtpUser, password: smtpPass}); loginErr != nil {
+			return fmt.Errorf("SMTP authentication failed: %w", err)
+		}
 	}
 	if err := cl.Mail(fromAddr); err != nil {
 		return fmt.Errorf("SMTP MAIL FROM failed: %w", err)
@@ -132,9 +159,12 @@ func SendRegistrationOTPEmail(ctx context.Context, cfg SMTPConfig, recipientEmai
 		return fmt.Errorf("SMTP DATA failed: %w", err)
 	}
 	subject := "Your Jobtex-Finder Registration Verification Code: " + code
+	msgID := fmt.Sprintf("<%d.%s@%s>", time.Now().UnixNano(), code, smtpHost)
 	body := fmt.Sprintf("From: Jobtex-Finder <%s>\r\n"+
 		"To: %s\r\n"+
 		"Subject: %s\r\n"+
+		"Date: %s\r\n"+
+		"Message-ID: %s\r\n"+
 		"MIME-Version: 1.0\r\n"+
 		"Content-Type: text/plain; charset=UTF-8\r\n"+
 		"\r\n"+
@@ -143,7 +173,7 @@ func SendRegistrationOTPEmail(ctx context.Context, cfg SMTPConfig, recipientEmai
 		"    %s\r\n\r\n"+
 		"This code expires in 10 minutes. Enter it on the registration screen to activate your isolated Jobtex-Finder workspace.\r\n\r\n"+
 		"If you did not request this account, you can safely ignore this email.\r\n",
-		fromAddr, recipientEmail, subject, recipientName, code)
+		fromAddr, recipientEmail, subject, time.Now().UTC().Format(time.RFC1123Z), msgID, recipientName, code)
 	if _, err := wc.Write([]byte(body)); err != nil {
 		_ = wc.Close()
 		return fmt.Errorf("write SMTP message failed: %w", err)

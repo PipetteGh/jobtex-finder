@@ -1805,10 +1805,10 @@ func (s *Server) handleSendRegistrationOTP(w http.ResponseWriter, r *http.Reques
 	}
 	smtpCfg := s.getRegistrationSMTPConfig(ctx)
 
-	sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	sendCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if err := gmailotp.SendRegistrationOTPEmail(sendCtx, smtpCfg, body.Email, body.FullName, code); err != nil {
-		writeErr(w, http.StatusBadGateway, "Could not send verification email: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "Could not send verification email: "+err.Error())
 		return
 	}
 

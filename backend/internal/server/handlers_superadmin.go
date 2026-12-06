@@ -1052,10 +1052,10 @@ func (s *Server) handleSuperAdminTestSMTP(w http.ResponseWriter, r *http.Request
 	if recipient == "" {
 		recipient = cfg.Username
 	}
-	testCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	testCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if err := gmailotp.SendRegistrationOTPEmail(testCtx, cfg, recipient, "Super Admin", "123456"); err != nil {
-		writeErr(w, http.StatusBadGateway, "SMTP test failed: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "SMTP test failed: "+err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
