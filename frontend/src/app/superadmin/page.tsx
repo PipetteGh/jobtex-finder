@@ -9,7 +9,9 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   Eye,
+  FileText,
   Globe,
   KeyRound,
   Mail,
@@ -25,7 +27,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, getStoredToken } from "@/lib/api";
 
 interface SuperAdminSummary {
   total_users: number;
@@ -110,6 +112,8 @@ interface UserStatsResponse {
   submitted_applications: any[];
   unsubmitted_applications: any[];
   error_applications: any[];
+  candidate_cvs: any[];
+  uploaded_documents: any[];
   tasks: any[];
   recent_activity: any[];
 }
@@ -128,7 +132,16 @@ export default function SuperAdminPage() {
   const [statsModalOpen, setStatsModalOpen] = useState(false);
   const [statsLoading, setStatsLoading] = useState(false);
   const [selectedUserStats, setSelectedUserStats] = useState<UserStatsResponse | null>(null);
-  const [statsTab, setStatsTab] = useState<"submitted" | "unsubmitted" | "errors" | "tasks" | "activity">("submitted");
+  const [statsTab, setStatsTab] = useState<"submitted" | "unsubmitted" | "errors" | "cvs" | "tasks" | "activity">("submitted");
+  const [previewDoc, setPreviewDoc] = useState<{ title: string; text: string } | null>(null);
+
+  const openDocumentFile = (filePath: string, download = false) => {
+    if (!filePath) return;
+    const tok = getStoredToken();
+    const qs = new URLSearchParams({ path: filePath, download: download ? "1" : "0" });
+    if (tok) qs.set("token", tok);
+    window.open(`/api/superadmin/documents/view?${qs.toString()}`, "_blank", "noopener,noreferrer");
+  };
 
   // Password Reset Modal State
   const [resetTarget, setResetTarget] = useState<SuperAdminUser | null>(null);
@@ -360,7 +373,6 @@ export default function SuperAdminPage() {
                   <th className="py-2 pr-3 font-medium">Total Apps</th>
                   <th className="py-2 pr-3 font-medium">Submitted</th>
                   <th className="py-2 pr-3 font-medium">Google / Gmail</th>
-                  <th className="py-2 pr-3 font-medium">Password</th>
                   <th className="py-2 font-medium text-right">Actions</th>
                 </tr>
               </thead>
@@ -394,15 +406,10 @@ export default function SuperAdminPage() {
                         </span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3">
-                      <span className="font-mono text-[11px] text-muted-foreground" title="Protected with irreversible Argon2id hash">
-                        •••••••• (Argon2id)
-                      </span>
-                    </td>
-                    <td className="py-2.5 text-right">
+                    <td className="py-2.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <Button size="xs" variant="outline" onClick={() => openUserStats(u.id)}>
-                          <BarChart3 className="w-3 h-3 mr-1" /> View Statistics
+                          <BarChart3 className="w-3 h-3 mr-1" /> Stats &amp; CVs
                         </Button>
                         <Button
                           size="xs"
@@ -412,7 +419,7 @@ export default function SuperAdminPage() {
                             setNewPasswordInput("");
                             setResetResult(null);
                           }}
-                          title="Reset user password"
+                          title="Passwords are Argon2id-hashed (irreversible); click to set or generate a new password"
                         >
                           <KeyRound className="w-3 h-3 mr-1" /> Reset Password
                         </Button>
@@ -422,7 +429,7 @@ export default function SuperAdminPage() {
                 ))}
                 {users.length === 0 && !loading && (
                   <tr>
-                    <td colSpan={8} className="py-6 text-center text-muted-foreground">
+                    <td colSpan={7} className="py-6 text-center text-muted-foreground">
                       No registered users found.
                     </td>
                   </tr>
@@ -628,6 +635,12 @@ export default function SuperAdminPage() {
                       { key: "submitted", label: `Submitted (${selectedUserStats.submitted_applications.length})` },
                       { key: "unsubmitted", label: `Unsubmitted (${selectedUserStats.unsubmitted_applications.length})` },
                       { key: "errors", label: `Errors / Uncertain (${selectedUserStats.error_applications.length})` },
+                      {
+                        key: "cvs",
+                        label: `Candidate CVs (${
+                          (selectedUserStats.candidate_cvs?.length || 0) + (selectedUserStats.uploaded_documents?.length || 0)
+                        })`,
+                      },
                       { key: "tasks", label: `Tasks (${selectedUserStats.tasks.length})` },
                       { key: "activity", label: `Activity (${selectedUserStats.recent_activity.length})` },
                     ].map((t) => (
@@ -652,6 +665,7 @@ export default function SuperAdminPage() {
                             <th className="py-2 pr-3 font-medium">Portal</th>
                             <th className="py-2 pr-3 font-medium">Status</th>
                             <th className="py-2 pr-3 font-medium">Score</th>
+                            <th className="py-2 pr-3 font-medium">CV &amp; Cover Letter Used</th>
                             <th className="py-2 pr-3 font-medium">Details / Notes</th>
                             <th className="py-2 font-medium">Updated</th>
                           </tr>
@@ -677,6 +691,54 @@ export default function SuperAdminPage() {
                                 </Badge>
                               </td>
                               <td className="py-2 pr-3 font-mono">{Math.round(Number(a.match_score || 0))}%</td>
+                              <td className="py-2 pr-3 whitespace-nowrap">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {a.cv_pdf_path ? (
+                                    <Button
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={() => openDocumentFile(a.cv_pdf_path, false)}
+                                      title={a.cv_name || "View CV PDF"}
+                                    >
+                                      <FileText className="w-3 h-3 mr-1 text-teal-500" /> CV
+                                    </Button>
+                                  ) : a.cv_docx_path ? (
+                                    <Button
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={() => openDocumentFile(a.cv_docx_path, true)}
+                                    >
+                                      <Download className="w-3 h-3 mr-1" /> CV
+                                    </Button>
+                                  ) : null}
+                                  {a.cover_letter_pdf_path ? (
+                                    <Button
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={() => openDocumentFile(a.cover_letter_pdf_path, false)}
+                                      title={a.cover_letter_title || "View Cover Letter PDF"}
+                                    >
+                                      <FileText className="w-3 h-3 mr-1 text-blue-500" /> Cover Letter
+                                    </Button>
+                                  ) : a.cover_letter_text ? (
+                                    <Button
+                                      size="xs"
+                                      variant="outline"
+                                      onClick={() =>
+                                        setPreviewDoc({
+                                          title: a.cover_letter_title || `Cover Letter — ${a.employer_name}`,
+                                          text: a.cover_letter_text,
+                                        })
+                                      }
+                                    >
+                                      <Eye className="w-3 h-3 mr-1 text-blue-500" /> Read Letter
+                                    </Button>
+                                  ) : null}
+                                  {!a.cv_pdf_path && !a.cv_docx_path && !a.cover_letter_pdf_path && !a.cover_letter_text && (
+                                    <span className="text-muted-foreground">—</span>
+                                  )}
+                                </div>
+                              </td>
                               <td className="py-2 pr-3 max-w-xs truncate text-muted-foreground" title={a.auditor_notes || a.notes || a.application_reference}>
                                 {a.application_reference || a.auditor_notes || a.notes || "—"}
                               </td>
@@ -692,13 +754,86 @@ export default function SuperAdminPage() {
                             : selectedUserStats.error_applications
                           ).length === 0 && (
                             <tr>
-                              <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                              <td colSpan={7} className="py-6 text-center text-muted-foreground">
                                 No applications in this category.
                               </td>
                             </tr>
                           )}
                         </tbody>
                       </table>
+                    </div>
+                  )}
+
+                  {statsTab === "cvs" && (
+                    <div className="space-y-4">
+                      <div>
+                        <div className="text-xs font-semibold mb-2">Generated Master &amp; Tailored CVs</div>
+                        <div className="space-y-2">
+                          {(selectedUserStats.candidate_cvs || []).map((cv: any) => (
+                            <div
+                              key={cv.id}
+                              className="rounded-lg border border-border p-3 text-xs flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div>
+                                <div className="font-semibold flex items-center gap-1.5">
+                                  {cv.version_name}
+                                  {cv.is_master && (
+                                    <Badge variant="default" className="text-[10px]">
+                                      Master CV
+                                    </Badge>
+                                  )}
+                                </div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  Focus: {cv.role_focus} · Lang: {cv.language} · {new Date(cv.created_at).toLocaleString()}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {cv.pdf_path && (
+                                  <Button size="xs" variant="outline" onClick={() => openDocumentFile(cv.pdf_path, false)}>
+                                    <Eye className="w-3 h-3 mr-1" /> View PDF
+                                  </Button>
+                                )}
+                                {cv.docx_path && (
+                                  <Button size="xs" variant="outline" onClick={() => openDocumentFile(cv.docx_path, true)}>
+                                    <Download className="w-3 h-3 mr-1" /> DOCX
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                          {(selectedUserStats.candidate_cvs || []).length === 0 && (
+                            <div className="text-xs text-muted-foreground py-3">No generated CV versions yet.</div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-xs font-semibold mb-2">Uploaded Candidate Documents</div>
+                        <div className="space-y-2">
+                          {(selectedUserStats.uploaded_documents || []).map((doc: any) => (
+                            <div
+                              key={doc.id}
+                              className="rounded-lg border border-border p-3 text-xs flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div>
+                                <div className="font-semibold">{doc.original_name}</div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  Type: {doc.doc_type} · {(Number(doc.size_bytes || 0) / 1024).toFixed(1)} KB ·{" "}
+                                  {new Date(doc.created_at).toLocaleString()}
+                                </div>
+                              </div>
+                              {doc.storage_path && (
+                                <Button size="xs" variant="outline" onClick={() => openDocumentFile(doc.storage_path, false)}>
+                                  <Eye className="w-3 h-3 mr-1" /> Open File
+                                </Button>
+                              )}
+                            </div>
+                          ))}
+                          {(selectedUserStats.uploaded_documents || []).length === 0 && (
+                            <div className="text-xs text-muted-foreground py-3">No uploaded source documents yet.</div>
+                          )}
+                        </div>
+                      </div>
                     </div>
                   )}
 
@@ -823,6 +958,28 @@ export default function SuperAdminPage() {
                   </div>
                 </div>
               )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* COVER LETTER TEXT PREVIEW MODAL */}
+      {previewDoc && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewDoc(null)}
+        >
+          <Card className="w-full max-w-2xl max-h-[80vh] flex flex-col shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <CardHeader className="border-b border-border flex flex-row items-center justify-between">
+              <CardTitle className="text-base">{previewDoc.title}</CardTitle>
+              <Button variant="ghost" size="icon-sm" onClick={() => setPreviewDoc(null)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </CardHeader>
+            <CardContent className="flex-1 overflow-y-auto py-4">
+              <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground">
+                {previewDoc.text}
+              </pre>
             </CardContent>
           </Card>
         </div>

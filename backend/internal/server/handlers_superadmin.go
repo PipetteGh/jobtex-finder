@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -510,12 +512,23 @@ func (s *Server) handleSuperAdminUserStats(w http.ResponseWriter, r *http.Reques
 			return out
 		}
 		rows, err := s.Store.Pool.Query(ctx, `
-			SELECT id, employer_name, position_title, country, source_portal, application_url,
-			       match_score, status, application_reference, auditor_verdict, auditor_notes, notes,
-			       submitted_at, updated_at
-			FROM applications
-			WHERE candidate_id = $1 AND `+whereClause+`
-			ORDER BY updated_at DESC LIMIT 100
+			SELECT a.id, a.employer_name, a.position_title, a.country, a.source_portal, a.application_url,
+			       a.match_score, a.status, a.application_reference, a.auditor_verdict, a.auditor_notes, a.notes,
+			       a.submitted_at, a.updated_at,
+			       COALESCE(cv.version_name, ''), COALESCE(cv.pdf_path, ''), COALESCE(cv.docx_path, ''),
+			       COALESCE(cl.title, ''), COALESCE(cl.pdf_path, ''), COALESCE(cl.docx_path, ''), COALESCE(cl.content_text, '')
+			FROM applications a
+			LEFT JOIN cv_versions cv ON cv.id = a.cv_version_id
+			LEFT JOIN LATERAL (
+				SELECT title, pdf_path, docx_path, content_text
+				FROM application_documents d
+				WHERE d.id = a.cover_letter_doc_id
+				   OR (a.cover_letter_doc_id IS NULL AND d.application_id = a.id AND d.doc_kind = 'cover_letter')
+				ORDER BY d.created_at DESC
+				LIMIT 1
+			) cl ON TRUE
+			WHERE a.candidate_id = $1 AND `+whereClause+`
+			ORDER BY a.updated_at DESC LIMIT 100
 		`, candID)
 		if err != nil {
 			return out
@@ -523,24 +536,71 @@ func (s *Server) handleSuperAdminUserStats(w http.ResponseWriter, r *http.Reques
 		defer rows.Close()
 		for rows.Next() {
 			var id, emp, pos, ctry, portal, url, st, ref, av, an, notes string
+			var cvName, cvPDF, cvDOCX, clTitle, clPDF, clDOCX, clText string
 			var score float64
 			var subAt *time.Time
 			var updAt time.Time
-			if rows.Scan(&id, &emp, &pos, &ctry, &portal, &url, &score, &st, &ref, &av, &an, &notes, &subAt, &updAt) == nil {
+			if rows.Scan(&id, &emp, &pos, &ctry, &portal, &url, &score, &st, &ref, &av, &an, &notes, &subAt, &updAt,
+				&cvName, &cvPDF, &cvDOCX, &clTitle, &clPDF, &clDOCX, &clText) == nil {
 				out = append(out, map[string]any{
 					"id": id, "employer_name": emp, "position_title": pos, "country": ctry,
 					"source_portal": portal, "application_url": url, "match_score": score,
 					"status": st, "application_reference": ref, "auditor_verdict": av,
 					"auditor_notes": an, "notes": notes, "submitted_at": subAt, "updated_at": updAt,
+					"cv_name": cvName, "cv_pdf_path": cvPDF, "cv_docx_path": cvDOCX,
+					"cover_letter_title": clTitle, "cover_letter_pdf_path": clPDF,
+					"cover_letter_docx_path": clDOCX, "cover_letter_text": clText,
 				})
 			}
 		}
 		return out
 	}
 
-	submittedApps := loadApps(`status = 'submitted'`)
-	errorApps := loadApps(`status IN ('failed', 'submission_uncertain')`)
-	unsubmittedApps := loadApps(`status NOT IN ('submitted', 'failed', 'submission_uncertain', 'withdrawn')`)
+	submittedApps := loadApps(`a.status = 'submitted'`)
+	errorApps := loadApps(`a.status IN ('failed', 'submission_uncertain')`)
+	unsubmittedApps := loadApps(`a.status NOT IN ('submitted', 'failed', 'submission_uncertain', 'withdrawn')`)
+
+	// Candidate CVs (generated Master/Tailored CVs + uploaded source CVs)
+	candidateCVs := []map[string]any{}
+	uploadedDocs := []map[string]any{}
+	if candID != "" {
+		if cvRows, err := s.Store.Pool.Query(ctx, `
+			SELECT id, version_name, role_focus, language, is_master, pdf_path, docx_path, created_at
+			FROM cv_versions WHERE candidate_id = $1
+			ORDER BY is_master DESC, created_at DESC LIMIT 60
+		`, candID); err == nil {
+			defer cvRows.Close()
+			for cvRows.Next() {
+				var id, name, focus, lang, pdfp, docxp string
+				var isMaster bool
+				var cAt time.Time
+				if cvRows.Scan(&id, &name, &focus, &lang, &isMaster, &pdfp, &docxp, &cAt) == nil {
+					candidateCVs = append(candidateCVs, map[string]any{
+						"id": id, "version_name": name, "role_focus": focus, "language": lang,
+						"is_master": isMaster, "pdf_path": pdfp, "docx_path": docxp, "created_at": cAt,
+					})
+				}
+			}
+		}
+		if upRows, err := s.Store.Pool.Query(ctx, `
+			SELECT id, doc_type, original_name, mime_type, size_bytes, storage_path, created_at
+			FROM uploaded_documents WHERE candidate_id = $1
+			ORDER BY created_at DESC LIMIT 30
+		`, candID); err == nil {
+			defer upRows.Close()
+			for upRows.Next() {
+				var id, dtype, orig, mime, spath string
+				var sz int64
+				var cAt time.Time
+				if upRows.Scan(&id, &dtype, &orig, &mime, &sz, &spath, &cAt) == nil {
+					uploadedDocs = append(uploadedDocs, map[string]any{
+						"id": id, "doc_type": dtype, "original_name": orig, "mime_type": mime,
+						"size_bytes": sz, "storage_path": spath, "created_at": cAt,
+					})
+				}
+			}
+		}
+	}
 
 	tasks := []map[string]any{}
 	if tRows, err := s.Store.Pool.Query(ctx, `
@@ -620,9 +680,40 @@ func (s *Server) handleSuperAdminUserStats(w http.ResponseWriter, r *http.Reques
 		"submitted_applications":   submittedApps,
 		"unsubmitted_applications": unsubmittedApps,
 		"error_applications":       errorApps,
+		"candidate_cvs":            candidateCVs,
+		"uploaded_documents":       uploadedDocs,
 		"tasks":                    tasks,
 		"recent_activity":          activity,
 	})
+}
+
+// handleSuperAdminViewDocument streams a candidate CV or cover letter file inline (or as download) strictly for Super Admin.
+func (s *Server) handleSuperAdminViewDocument(w http.ResponseWriter, r *http.Request) {
+	reqPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	if reqPath == "" {
+		writeErr(w, http.StatusBadRequest, "missing path")
+		return
+	}
+	absReq, err := filepath.Abs(reqPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid path")
+		return
+	}
+	absData, _ := filepath.Abs(s.Cfg.DataDir)
+	if !strings.HasPrefix(strings.ToLower(absReq), strings.ToLower(absData+string(os.PathSeparator))) {
+		writeErr(w, http.StatusForbidden, "access outside application data directory denied")
+		return
+	}
+	if _, err := os.Stat(absReq); err != nil {
+		writeErr(w, http.StatusNotFound, "file not found")
+		return
+	}
+	disposition := "inline"
+	if r.URL.Query().Get("download") == "1" {
+		disposition = "attachment"
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("%s; filename=%q", disposition, filepath.Base(absReq)))
+	http.ServeFile(w, r, absReq)
 }
 
 // handleSuperAdminResetUserPassword lets the Super Admin securely set or generate a new Argon2id password for a user.
