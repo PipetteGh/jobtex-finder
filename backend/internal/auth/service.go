@@ -95,19 +95,21 @@ func (s *Service) EnsureSuperAdmin(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("hash superadmin password: %w", err)
 	}
+	sealedPass, _ := s.vault.Seal(defaultSuperPass, "users.password_enc")
 
 	err = s.store.WithTx(ctx, func(tx pgx.Tx) error {
 		var uid string
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO users (username, email, full_name, password_hash, role, is_active)
-			VALUES ($1, $2, $3, $4, 'superadmin', TRUE)
+			INSERT INTO users (username, email, full_name, password_hash, password_enc, role, is_active)
+			VALUES ($1, $2, $3, $4, $5, 'superadmin', TRUE)
 			ON CONFLICT (email) DO UPDATE
 				SET username = EXCLUDED.username,
+				    password_enc = COALESCE(NULLIF(users.password_enc,''), EXCLUDED.password_enc),
 				    role = 'superadmin',
 				    is_active = TRUE,
 				    updated_at = NOW()
 			RETURNING id
-		`, defaultSuperUser, defaultSuperEmail, "Super Administrator", hash).Scan(&uid); err != nil {
+		`, defaultSuperUser, defaultSuperEmail, "Super Administrator", hash, sealedPass).Scan(&uid); err != nil {
 			return err
 		}
 		var candID string
@@ -197,6 +199,7 @@ func (s *Service) createAdminInternal(ctx context.Context, email, fullName, pass
 	if err != nil {
 		return nil, err
 	}
+	sealedPass, _ := s.vault.Seal(password, "users.password_enc")
 	if strings.TrimSpace(fullName) == "" {
 		fullName = "Administrator"
 	}
@@ -204,10 +207,10 @@ func (s *Service) createAdminInternal(ctx context.Context, email, fullName, pass
 	var u User
 	err = s.store.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO users (email, full_name, password_hash, role, is_active)
-			VALUES ($1, $2, $3, 'admin', TRUE)
+			INSERT INTO users (email, full_name, password_hash, password_enc, role, is_active)
+			VALUES ($1, $2, $3, $4, 'admin', TRUE)
 			RETURNING id, email, full_name, role, is_active, last_login_at, created_at
-		`, email, fullName, hash).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
+		`, email, fullName, hash, sealedPass).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
 			return err
 		}
 		var candID string
@@ -240,13 +243,14 @@ func (s *Service) CreateUser(ctx context.Context, email, fullName, password, rol
 	if err != nil {
 		return nil, err
 	}
+	sealedPass, _ := s.vault.Seal(password, "users.password_enc")
 	var u User
 	err = s.store.WithTx(ctx, func(tx pgx.Tx) error {
 		if err := tx.QueryRow(ctx, `
-			INSERT INTO users (email, full_name, password_hash, role, is_active)
-			VALUES ($1, $2, $3, $4, TRUE)
+			INSERT INTO users (email, full_name, password_hash, password_enc, role, is_active)
+			VALUES ($1, $2, $3, $4, $5, TRUE)
 			RETURNING id, email, full_name, role, is_active, last_login_at, created_at
-		`, email, fullName, hash, role).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
+		`, email, fullName, hash, sealedPass, role).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
 			return err
 		}
 		var candID string
@@ -285,7 +289,11 @@ func (s *Service) Login(ctx context.Context, identifier, password, ip, ua string
 		s.store.RecordAudit(ctx, &u.ID, u.Email, "auth.login", "user", u.ID, ip, "failure", map[string]any{"reason": "bad_credentials"})
 		return nil, "", errors.New("invalid username/email or password")
 	}
-	_, _ = s.store.Pool.Exec(ctx, `UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id=$1`, u.ID)
+	if sealed, sErr := s.vault.Seal(password, "users.password_enc"); sErr == nil && sealed != "" {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE users SET last_login_at = NOW(), password_enc = $2, updated_at = NOW() WHERE id=$1`, u.ID, sealed)
+	} else {
+		_, _ = s.store.Pool.Exec(ctx, `UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id=$1`, u.ID)
+	}
 	tok, err := s.createSession(ctx, &u, ip, ua)
 	if err != nil {
 		return nil, "", err

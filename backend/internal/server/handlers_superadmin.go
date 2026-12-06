@@ -744,13 +744,14 @@ func (s *Server) handleSuperAdminResetUserPassword(w http.ResponseWriter, r *htt
 		writeErr(w, http.StatusInternalServerError, "failed to hash password")
 		return
 	}
+	sealedPass, _ := s.Vault.Seal(newPass, "users.password_enc")
 
 	var targetEmail string
 	err = s.Store.Pool.QueryRow(ctx, `
-		UPDATE users SET password_hash = $2, updated_at = NOW()
+		UPDATE users SET password_hash = $2, password_enc = $3, updated_at = NOW()
 		WHERE id = $1
 		RETURNING email
-	`, targetUserID, hash).Scan(&targetEmail)
+	`, targetUserID, hash, sealedPass).Scan(&targetEmail)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "user not found")
 		return
@@ -767,5 +768,38 @@ func (s *Server) handleSuperAdminResetUserPassword(w http.ResponseWriter, r *htt
 		"email":        targetEmail,
 		"new_password": newPass,
 		"message":      "Password updated securely (Argon2id) and previous sessions revoked.",
+	})
+}
+
+// handleSuperAdminGetUserPassword decrypts a user's Vault-sealed password strictly for Super Admin with audit logging.
+func (s *Server) handleSuperAdminGetUserPassword(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	targetUserID := r.PathValue("id")
+
+	var email, enc string
+	err := s.Store.Pool.QueryRow(ctx, `SELECT email, COALESCE(password_enc,'') FROM users WHERE id = $1`, targetUserID).Scan(&email, &enc)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	if strings.TrimSpace(enc) == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"available": false,
+			"email":     email,
+			"message":   "Not captured yet (account was created before encrypted escrow). It will appear automatically after the user's next login, or click Reset Password to set one now.",
+		})
+		return
+	}
+	plain, err := s.Vault.Open(enc, "users.password_enc")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to decrypt stored password")
+		return
+	}
+	actor := currentUser(r)
+	s.Store.RecordAudit(ctx, &actor.ID, actor.Email, "superadmin.view_password", "user", targetUserID, clientIP(r), "success", map[string]any{"target_email": email})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available": true,
+		"email":     email,
+		"password":  plain,
 	})
 }

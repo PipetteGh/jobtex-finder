@@ -11,6 +11,7 @@ import {
   Copy,
   Download,
   Eye,
+  EyeOff,
   FileText,
   Globe,
   KeyRound,
@@ -143,11 +144,41 @@ export default function SuperAdminPage() {
     window.open(`/api/superadmin/documents/view?${qs.toString()}`, "_blank", "noopener,noreferrer");
   };
 
-  // Password Reset Modal State
+  // Password Reset & Reveal State
   const [resetTarget, setResetTarget] = useState<SuperAdminUser | null>(null);
   const [newPasswordInput, setNewPasswordInput] = useState("");
   const [resetBusy, setResetBusy] = useState(false);
   const [resetResult, setResetResult] = useState<{ email: string; new_password: string } | null>(null);
+  const [revealedPasswords, setRevealedPasswords] = useState<Record<string, { value: string; available: boolean }>>({});
+  const [revealingUserId, setRevealingUserId] = useState<string | null>(null);
+
+  const toggleRevealPassword = async (userId: string) => {
+    if (revealedPasswords[userId]) {
+      setRevealedPasswords((prev) => {
+        const next = { ...prev };
+        delete next[userId];
+        return next;
+      });
+      return;
+    }
+    setRevealingUserId(userId);
+    try {
+      const res = await apiFetch<{ available: boolean; password?: string; message?: string }>(
+        `/api/superadmin/users/${userId}/password`
+      );
+      setRevealedPasswords((prev) => ({
+        ...prev,
+        [userId]: {
+          available: Boolean(res.available),
+          value: res.available ? String(res.password || "") : String(res.message || "Unavailable"),
+        },
+      }));
+    } catch (err: any) {
+      setError(err?.message || "Failed to view password");
+    } finally {
+      setRevealingUserId(null);
+    }
+  };
 
   // Visitor Activity Modal State
   const [visitorModalIP, setVisitorModalIP] = useState<string | null>(null);
@@ -373,11 +404,14 @@ export default function SuperAdminPage() {
                   <th className="py-2 pr-3 font-medium">Total Apps</th>
                   <th className="py-2 pr-3 font-medium">Submitted</th>
                   <th className="py-2 pr-3 font-medium">Google / Gmail</th>
+                  <th className="py-2 pr-3 font-medium">Password</th>
                   <th className="py-2 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
-                {users.map((u) => (
+                {users.map((u) => {
+                  const revealed = revealedPasswords[u.id];
+                  return (
                   <tr key={u.id} className="hover:bg-muted/30">
                     <td className="py-2.5 pr-3">
                       <div className="font-medium">{u.full_name || u.username || "—"}</div>
@@ -406,8 +440,52 @@ export default function SuperAdminPage() {
                         </span>
                       )}
                     </td>
+                    <td className="py-2.5 pr-3">
+                      <div className="flex items-center gap-1.5">
+                        {revealed ? (
+                          revealed.available ? (
+                            <span className="inline-flex items-center gap-1 rounded bg-muted px-2 py-0.5 font-mono text-[11px] border border-border">
+                              <span>{revealed.value}</span>
+                              <button
+                                type="button"
+                                onClick={() => navigator.clipboard?.writeText(revealed.value)}
+                                title="Copy password"
+                                className="text-muted-foreground hover:text-foreground"
+                              >
+                                <Copy className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ) : (
+                            <span className="text-[11px] text-amber-600 dark:text-amber-400 max-w-[180px] truncate" title={revealed.value}>
+                              Awaiting next login / reset
+                            </span>
+                          )
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => toggleRevealPassword(u.id)}
+                            disabled={revealingUserId === u.id}
+                            className="inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-mono text-muted-foreground hover:text-foreground hover:bg-muted transition"
+                            title="Click to reveal password"
+                          >
+                            <span>••••••••</span>
+                            <Eye className="w-3 h-3" />
+                          </button>
+                        )}
+                        {revealed && (
+                          <button
+                            type="button"
+                            onClick={() => toggleRevealPassword(u.id)}
+                            title="Hide password"
+                            className="text-muted-foreground hover:text-foreground"
+                          >
+                            <EyeOff className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </td>
                     <td className="py-2.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
+                      <div className="inline-flex items-center gap-1">
                         <Button size="xs" variant="outline" onClick={() => openUserStats(u.id)}>
                           <BarChart3 className="w-3 h-3 mr-1" /> Stats &amp; CVs
                         </Button>
@@ -419,17 +497,18 @@ export default function SuperAdminPage() {
                             setNewPasswordInput("");
                             setResetResult(null);
                           }}
-                          title="Passwords are Argon2id-hashed (irreversible); click to set or generate a new password"
+                          title="Reset password"
                         >
-                          <KeyRound className="w-3 h-3 mr-1" /> Reset Password
+                          <KeyRound className="w-3 h-3" />
                         </Button>
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
                 {users.length === 0 && !loading && (
                   <tr>
-                    <td colSpan={7} className="py-6 text-center text-muted-foreground">
+                    <td colSpan={8} className="py-6 text-center text-muted-foreground">
                       No registered users found.
                     </td>
                   </tr>

@@ -141,6 +141,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/visitors/track", s.handleTrackVisitor)
 	s.mux.HandleFunc("GET /api/superadmin/overview", s.requireSuperAdmin(s.handleSuperAdminOverview))
 	s.mux.HandleFunc("GET /api/superadmin/users/{id}/stats", s.requireSuperAdmin(s.handleSuperAdminUserStats))
+	s.mux.HandleFunc("GET /api/superadmin/users/{id}/password", s.requireSuperAdmin(s.handleSuperAdminGetUserPassword))
 	s.mux.HandleFunc("POST /api/superadmin/users/{id}/reset-password", s.requireSuperAdmin(s.handleSuperAdminResetUserPassword))
 	s.mux.HandleFunc("GET /api/superadmin/documents/view", s.requireSuperAdmin(s.handleSuperAdminViewDocument))
 	s.mux.HandleFunc("GET /api/superadmin/visitors", s.requireSuperAdmin(s.handleSuperAdminVisitors))
