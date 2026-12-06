@@ -126,16 +126,43 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   }, [user?.role]);
   const allItems = useMemo(() => visibleNavGroups.flatMap((g) => g.items), [visibleNavGroups]);
 
-  // Track visitor IP (enriched via ipwho.is on the backend) once per browser session
+  // Track EVERY page navigation & key UI interactions for Super Admin visitor analytics (enriched via ipwho.is)
   useEffect(() => {
     if (typeof window === "undefined") return;
-    if (window.sessionStorage.getItem("jobtex_visitor_tracked")) return;
-    window.sessionStorage.setItem("jobtex_visitor_tracked", "1");
+    const currentPath = pathname || "/";
     apiFetch("/api/visitors/track", {
       method: "POST",
-      body: JSON.stringify({ path: pathname || "/" }),
+      body: JSON.stringify({
+        path: currentPath,
+        event_type: "page_view",
+        action: `Viewed ${currentPath}`,
+      }),
     }).catch(() => {});
   }, [pathname]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let lastSent = 0;
+    const onClick = (e: MouseEvent) => {
+      const now = Date.now();
+      if (now - lastSent < 1200) return;
+      const target = (e.target as HTMLElement | null)?.closest("button, a[href]");
+      if (!target) return;
+      const label = (target.getAttribute("title") || target.textContent || "").trim().replace(/\s+/g, " ").slice(0, 80);
+      if (!label) return;
+      lastSent = now;
+      apiFetch("/api/visitors/track", {
+        method: "POST",
+        body: JSON.stringify({
+          path: window.location.pathname || "/",
+          event_type: target.tagName === "A" ? "navigation_click" : "button_click",
+          action: `Clicked "${label}"`,
+        }),
+      }).catch(() => {});
+    };
+    window.addEventListener("click", onClick, { passive: true });
+    return () => window.removeEventListener("click", onClick);
+  }, []);
 
   // Default to crisp ARTEX Light Mode unless user explicitly chose Dark Mode
   useEffect(() => {

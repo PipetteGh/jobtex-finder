@@ -4,19 +4,27 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import {
   Activity,
+  AlertTriangle,
+  BarChart3,
   CheckCircle2,
+  Clock,
+  Copy,
+  Eye,
   Globe,
+  KeyRound,
   Mail,
   RefreshCw,
   Send,
   ShieldAlert,
   ShieldCheck,
   Users,
+  X,
   XCircle,
 } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { apiFetch } from "@/lib/api";
 
 interface SuperAdminSummary {
@@ -68,6 +76,44 @@ interface VisitorRecord {
   last_seen_at: string;
 }
 
+interface VisitorEvent {
+  id: string;
+  ip_address: string;
+  event_type: string;
+  path: string;
+  action: string;
+  user_email: string;
+  user_name: string;
+  created_at: string;
+}
+
+interface UserStatsResponse {
+  user: {
+    id: string;
+    username: string;
+    email: string;
+    full_name: string;
+    role: string;
+    gmail_connected: boolean;
+    gmail_email: string;
+    password_policy: string;
+  };
+  counts: {
+    total_applications: number;
+    submitted: number;
+    unsubmitted: number;
+    failed_or_error: number;
+    withdrawn: number;
+    tasks_count: number;
+    status_counts: Record<string, number>;
+  };
+  submitted_applications: any[];
+  unsubmitted_applications: any[];
+  error_applications: any[];
+  tasks: any[];
+  recent_activity: any[];
+}
+
 export default function SuperAdminPage() {
   const [loading, setLoading] = useState(true);
   const [forbidden, setForbidden] = useState(false);
@@ -75,7 +121,25 @@ export default function SuperAdminPage() {
   const [summary, setSummary] = useState<SuperAdminSummary | null>(null);
   const [users, setUsers] = useState<SuperAdminUser[]>([]);
   const [visitors, setVisitors] = useState<VisitorRecord[]>([]);
+  const [recentEvents, setRecentEvents] = useState<VisitorEvent[]>([]);
   const [countryCounts, setCountryCounts] = useState<Record<string, number>>({});
+
+  // User Statistics Modal State
+  const [statsModalOpen, setStatsModalOpen] = useState(false);
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [selectedUserStats, setSelectedUserStats] = useState<UserStatsResponse | null>(null);
+  const [statsTab, setStatsTab] = useState<"submitted" | "unsubmitted" | "errors" | "tasks" | "activity">("submitted");
+
+  // Password Reset Modal State
+  const [resetTarget, setResetTarget] = useState<SuperAdminUser | null>(null);
+  const [newPasswordInput, setNewPasswordInput] = useState("");
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetResult, setResetResult] = useState<{ email: string; new_password: string } | null>(null);
+
+  // Visitor Activity Modal State
+  const [visitorModalIP, setVisitorModalIP] = useState<string | null>(null);
+  const [visitorEvents, setVisitorEvents] = useState<VisitorEvent[]>([]);
+  const [visitorEventsLoading, setVisitorEventsLoading] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -84,12 +148,15 @@ export default function SuperAdminPage() {
     try {
       const [ov, vis] = await Promise.all([
         apiFetch<{ summary: SuperAdminSummary; users: SuperAdminUser[] }>("/api/superadmin/overview"),
-        apiFetch<{ visitors: VisitorRecord[]; country_counts: Record<string, number> }>("/api/superadmin/visitors"),
+        apiFetch<{ visitors: VisitorRecord[]; country_counts: Record<string, number>; recent_events: VisitorEvent[] }>(
+          "/api/superadmin/visitors"
+        ),
       ]);
       setSummary(ov.summary);
       setUsers(ov.users || []);
       setVisitors(vis.visitors || []);
       setCountryCounts(vis.country_counts || {});
+      setRecentEvents(vis.recent_events || []);
     } catch (err: any) {
       const msg = String(err?.message || "");
       if (msg.toLowerCase().includes("super admin") || msg.toLowerCase().includes("forbidden") || msg.includes("403")) {
@@ -105,6 +172,59 @@ export default function SuperAdminPage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  const openUserStats = async (userId: string) => {
+    setStatsModalOpen(true);
+    setStatsLoading(true);
+    setSelectedUserStats(null);
+    setStatsTab("submitted");
+    try {
+      const data = await apiFetch<UserStatsResponse>(`/api/superadmin/users/${userId}/stats`);
+      setSelectedUserStats(data);
+    } catch (err: any) {
+      setError(err?.message || "Failed to load user statistics");
+      setStatsModalOpen(false);
+    } finally {
+      setStatsLoading(false);
+    }
+  };
+
+  const handleResetPassword = async (autoGenerate: boolean) => {
+    if (!resetTarget) return;
+    setResetBusy(true);
+    setResetResult(null);
+    try {
+      const res = await apiFetch<{ ok: boolean; email: string; new_password: string }>(
+        `/api/superadmin/users/${resetTarget.id}/reset-password`,
+        {
+          method: "POST",
+          body: JSON.stringify({ new_password: autoGenerate ? "" : newPasswordInput }),
+        }
+      );
+      setResetResult({ email: res.email, new_password: res.new_password });
+      setNewPasswordInput("");
+    } catch (err: any) {
+      setError(err?.message || "Password reset failed");
+    } finally {
+      setResetBusy(false);
+    }
+  };
+
+  const openVisitorActivity = async (ip: string) => {
+    setVisitorModalIP(ip);
+    setVisitorEventsLoading(true);
+    setVisitorEvents([]);
+    try {
+      const res = await apiFetch<{ events: VisitorEvent[] }>(
+        `/api/superadmin/visitors/activity?ip=${encodeURIComponent(ip)}`
+      );
+      setVisitorEvents(res.events || []);
+    } catch (err: any) {
+      setError(err?.message || "Failed to load visitor activity");
+    } finally {
+      setVisitorEventsLoading(false);
+    }
+  };
 
   if (forbidden) {
     return (
@@ -142,7 +262,7 @@ export default function SuperAdminPage() {
           </div>
           <h1 className="text-2xl font-bold tracking-tight mt-1">Platform Overview &amp; Visitor Analytics</h1>
           <p className="text-sm text-muted-foreground">
-            Monitor registered accounts, per-user application totals, Google/Gmail connected integrations, and visitor IP intelligence powered by ipwho.is.
+            Inspect per-user submitted, unsubmitted &amp; failed applications, manage account credentials securely, and monitor all visitor pages &amp; actions via ipwho.is.
           </p>
         </div>
         <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
@@ -152,8 +272,9 @@ export default function SuperAdminPage() {
       </div>
 
       {error && (
-        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-500">
-          {error}
+        <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-500 flex items-center justify-between">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError("")} className="text-xs underline">Dismiss</button>
         </div>
       )}
 
@@ -215,7 +336,7 @@ export default function SuperAdminPage() {
             <CardTitle className="text-2xl">{summary?.unique_visitors ?? 0}</CardTitle>
           </CardHeader>
           <CardContent className="text-xs text-muted-foreground">
-            {summary?.total_visits ?? 0} total visits tracked
+            {summary?.total_visits ?? 0} total events tracked
           </CardContent>
         </Card>
       </div>
@@ -223,9 +344,9 @@ export default function SuperAdminPage() {
       {/* Users & Connected Apps Table */}
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Registered Users, Applications &amp; Google Connections</CardTitle>
+          <CardTitle className="text-base">Registered Users, Applications &amp; Account Controls</CardTitle>
           <CardDescription>
-            Every user&apos;s candidate profile, CVs, tasks, applications, and Gmail credentials are strictly tenant-isolated.
+            Click <strong>View Statistics</strong> to inspect each user&apos;s successful submitted jobs, unsubmitted jobs, errors, tasks, and activity. Passwords are protected by one-way Argon2id hashing — use <strong>Reset Password</strong> to issue a new password securely.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -236,11 +357,11 @@ export default function SuperAdminPage() {
                   <th className="py-2 pr-3 font-medium">User</th>
                   <th className="py-2 pr-3 font-medium">Role</th>
                   <th className="py-2 pr-3 font-medium">Tasks</th>
-                  <th className="py-2 pr-3 font-medium">Applications</th>
+                  <th className="py-2 pr-3 font-medium">Total Apps</th>
                   <th className="py-2 pr-3 font-medium">Submitted</th>
                   <th className="py-2 pr-3 font-medium">Google / Gmail</th>
-                  <th className="py-2 pr-3 font-medium">Onboarded</th>
-                  <th className="py-2 font-medium">Last Login</th>
+                  <th className="py-2 pr-3 font-medium">Password</th>
+                  <th className="py-2 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -274,18 +395,28 @@ export default function SuperAdminPage() {
                       )}
                     </td>
                     <td className="py-2.5 pr-3">
-                      {u.onboarding_completed ? (
-                        <Badge variant="secondary" className="text-[10px] bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-                          Done
-                        </Badge>
-                      ) : (
-                        <Badge variant="secondary" className="text-[10px] bg-amber-500/10 text-amber-600 dark:text-amber-400">
-                          Pending
-                        </Badge>
-                      )}
+                      <span className="font-mono text-[11px] text-muted-foreground" title="Protected with irreversible Argon2id hash">
+                        •••••••• (Argon2id)
+                      </span>
                     </td>
-                    <td className="py-2.5 text-muted-foreground">
-                      {u.last_login_at ? new Date(u.last_login_at).toLocaleString() : "Never"}
+                    <td className="py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <Button size="xs" variant="outline" onClick={() => openUserStats(u.id)}>
+                          <BarChart3 className="w-3 h-3 mr-1" /> View Statistics
+                        </Button>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => {
+                            setResetTarget(u);
+                            setNewPasswordInput("");
+                            setResetResult(null);
+                          }}
+                          title="Reset user password"
+                        >
+                          <KeyRound className="w-3 h-3 mr-1" /> Reset Password
+                        </Button>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -309,7 +440,7 @@ export default function SuperAdminPage() {
             <div>
               <CardTitle className="text-base">Visitor IP &amp; Geolocation Log (ipwho.is)</CardTitle>
               <CardDescription>
-                Unique visitor IP addresses enriched with country, city, ISP, organization, and visit counts.
+                Click <strong>View Activity</strong> on any visitor to inspect every page they visited and every action they performed.
               </CardDescription>
             </div>
             {topCountries.length > 0 && (
@@ -331,10 +462,11 @@ export default function SuperAdminPage() {
                   <th className="py-2 pr-3 font-medium">IP Address</th>
                   <th className="py-2 pr-3 font-medium">Location</th>
                   <th className="py-2 pr-3 font-medium">ISP / Org</th>
-                  <th className="py-2 pr-3 font-medium">Visits</th>
-                  <th className="py-2 pr-3 font-medium">Last Path</th>
+                  <th className="py-2 pr-3 font-medium">Events</th>
+                  <th className="py-2 pr-3 font-medium">Last Page</th>
                   <th className="py-2 pr-3 font-medium">Account</th>
-                  <th className="py-2 font-medium">Last Seen</th>
+                  <th className="py-2 pr-3 font-medium">Last Seen</th>
+                  <th className="py-2 font-medium text-right">Activity</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -343,29 +475,28 @@ export default function SuperAdminPage() {
                     <td className="py-2.5 pr-3 font-mono font-medium">{v.ip_address}</td>
                     <td className="py-2.5 pr-3">
                       {v.country ? (
-                        <span>
-                          {[v.city, v.region, v.country].filter(Boolean).join(", ")}
-                        </span>
+                        <span>{[v.city, v.region, v.country].filter(Boolean).join(", ")}</span>
                       ) : (
                         <span className="text-muted-foreground">Resolving…</span>
                       )}
                     </td>
-                    <td className="py-2.5 pr-3 text-muted-foreground">
-                      {v.isp || v.org || "—"}
-                    </td>
+                    <td className="py-2.5 pr-3 text-muted-foreground">{v.isp || v.org || "—"}</td>
                     <td className="py-2.5 pr-3 font-mono">{v.visits}</td>
                     <td className="py-2.5 pr-3 font-mono text-[11px] text-muted-foreground">{v.last_path}</td>
+                    <td className="py-2.5 pr-3 text-muted-foreground">{v.user_email || "Anonymous"}</td>
                     <td className="py-2.5 pr-3 text-muted-foreground">
-                      {v.user_email || "Anonymous"}
-                    </td>
-                    <td className="py-2.5 text-muted-foreground">
                       {new Date(v.last_seen_at).toLocaleString()}
+                    </td>
+                    <td className="py-2.5 text-right">
+                      <Button size="xs" variant="outline" onClick={() => openVisitorActivity(v.ip_address)}>
+                        <Eye className="w-3 h-3 mr-1" /> View Activity
+                      </Button>
                     </td>
                   </tr>
                 ))}
                 {visitors.length === 0 && !loading && (
                   <tr>
-                    <td colSpan={7} className="py-6 text-center text-muted-foreground">
+                    <td colSpan={8} className="py-6 text-center text-muted-foreground">
                       No visitor records captured yet.
                     </td>
                   </tr>
@@ -375,6 +506,389 @@ export default function SuperAdminPage() {
           </div>
         </CardContent>
       </Card>
+
+      {/* Live Visitor Pages & Actions Feed */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Recent Visitor Pages &amp; Actions Feed</CardTitle>
+          <CardDescription>
+            Real-time log of all pages visited and UI actions performed across all visitors and signed-in accounts.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="overflow-x-auto max-h-96 overflow-y-auto">
+            <table className="w-full text-xs">
+              <thead>
+                <tr className="border-b border-border text-left text-muted-foreground sticky top-0 bg-card">
+                  <th className="py-2 pr-3 font-medium">Time</th>
+                  <th className="py-2 pr-3 font-medium">IP</th>
+                  <th className="py-2 pr-3 font-medium">User</th>
+                  <th className="py-2 pr-3 font-medium">Type</th>
+                  <th className="py-2 pr-3 font-medium">Page</th>
+                  <th className="py-2 font-medium">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {recentEvents.map((ev) => (
+                  <tr key={ev.id} className="hover:bg-muted/30">
+                    <td className="py-2 pr-3 text-muted-foreground whitespace-nowrap">
+                      {new Date(ev.created_at).toLocaleString()}
+                    </td>
+                    <td className="py-2 pr-3 font-mono">{ev.ip_address}</td>
+                    <td className="py-2 pr-3 text-muted-foreground">{ev.user_email || "Anonymous"}</td>
+                    <td className="py-2 pr-3">
+                      <Badge variant="outline" className="text-[10px]">
+                        {ev.event_type}
+                      </Badge>
+                    </td>
+                    <td className="py-2 pr-3 font-mono text-[11px]">{ev.path}</td>
+                    <td className="py-2">{ev.action}</td>
+                  </tr>
+                ))}
+                {recentEvents.length === 0 && !loading && (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                      No page views or actions logged yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* USER STATISTICS DRILL-DOWN MODAL */}
+      {statsModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setStatsModalOpen(false)}
+        >
+          <Card
+            className="w-full max-w-5xl max-h-[88vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <CardHeader className="border-b border-border flex flex-row items-start justify-between gap-3">
+              <div>
+                <CardTitle className="text-lg">
+                  User Statistics — {selectedUserStats?.user.full_name || selectedUserStats?.user.email || "Loading…"}
+                </CardTitle>
+                <CardDescription>
+                  {selectedUserStats
+                    ? `${selectedUserStats.user.email} · Role: ${selectedUserStats.user.role} · Gmail: ${
+                        selectedUserStats.user.gmail_connected ? selectedUserStats.user.gmail_email : "Not connected"
+                      }`
+                    : "Loading detailed application & activity breakdown…"}
+                </CardDescription>
+              </div>
+              <Button variant="ghost" size="icon-sm" onClick={() => setStatsModalOpen(false)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </CardHeader>
+
+            <CardContent className="flex-1 overflow-y-auto py-4 space-y-4">
+              {statsLoading || !selectedUserStats ? (
+                <div className="py-12 text-center text-sm text-muted-foreground">Loading user statistics…</div>
+              ) : (
+                <>
+                  {/* Per-User KPI Strip */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3">
+                      <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Submitted (Successful)
+                      </div>
+                      <div className="text-2xl font-bold mt-1">{selectedUserStats.counts.submitted}</div>
+                    </div>
+                    <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
+                      <div className="text-[11px] text-amber-600 dark:text-amber-400 font-medium flex items-center gap-1">
+                        <Clock className="w-3.5 h-3.5" /> Unsubmitted / Pending
+                      </div>
+                      <div className="text-2xl font-bold mt-1">{selectedUserStats.counts.unsubmitted}</div>
+                    </div>
+                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3">
+                      <div className="text-[11px] text-rose-600 dark:text-rose-400 font-medium flex items-center gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5" /> Failed / Error
+                      </div>
+                      <div className="text-2xl font-bold mt-1">{selectedUserStats.counts.failed_or_error}</div>
+                    </div>
+                    <div className="rounded-lg border border-border bg-muted/40 p-3">
+                      <div className="text-[11px] text-muted-foreground font-medium">Total Applications / Tasks</div>
+                      <div className="text-2xl font-bold mt-1">
+                        {selectedUserStats.counts.total_applications}{" "}
+                        <span className="text-xs font-normal text-muted-foreground">
+                          ({selectedUserStats.counts.tasks_count} tasks)
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Tabs */}
+                  <div className="flex flex-wrap gap-1.5 border-b border-border pb-2">
+                    {[
+                      { key: "submitted", label: `Submitted (${selectedUserStats.submitted_applications.length})` },
+                      { key: "unsubmitted", label: `Unsubmitted (${selectedUserStats.unsubmitted_applications.length})` },
+                      { key: "errors", label: `Errors / Uncertain (${selectedUserStats.error_applications.length})` },
+                      { key: "tasks", label: `Tasks (${selectedUserStats.tasks.length})` },
+                      { key: "activity", label: `Activity (${selectedUserStats.recent_activity.length})` },
+                    ].map((t) => (
+                      <Button
+                        key={t.key}
+                        size="xs"
+                        variant={statsTab === t.key ? "default" : "outline"}
+                        onClick={() => setStatsTab(t.key as any)}
+                      >
+                        {t.label}
+                      </Button>
+                    ))}
+                  </div>
+
+                  {/* Tab Content */}
+                  {(statsTab === "submitted" || statsTab === "unsubmitted" || statsTab === "errors") && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="border-b border-border text-left text-muted-foreground">
+                            <th className="py-2 pr-3 font-medium">Position / Employer</th>
+                            <th className="py-2 pr-3 font-medium">Portal</th>
+                            <th className="py-2 pr-3 font-medium">Status</th>
+                            <th className="py-2 pr-3 font-medium">Score</th>
+                            <th className="py-2 pr-3 font-medium">Details / Notes</th>
+                            <th className="py-2 font-medium">Updated</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/60">
+                          {(statsTab === "submitted"
+                            ? selectedUserStats.submitted_applications
+                            : statsTab === "unsubmitted"
+                            ? selectedUserStats.unsubmitted_applications
+                            : selectedUserStats.error_applications
+                          ).map((a: any) => (
+                            <tr key={a.id} className="hover:bg-muted/30">
+                              <td className="py-2 pr-3">
+                                <div className="font-medium">{a.position_title || "Untitled Role"}</div>
+                                <div className="text-[11px] text-muted-foreground">
+                                  {a.employer_name} {a.country ? `· ${a.country}` : ""}
+                                </div>
+                              </td>
+                              <td className="py-2 pr-3 text-muted-foreground">{a.source_portal || "—"}</td>
+                              <td className="py-2 pr-3">
+                                <Badge variant="secondary" className="text-[10px]">
+                                  {a.status}
+                                </Badge>
+                              </td>
+                              <td className="py-2 pr-3 font-mono">{Math.round(Number(a.match_score || 0))}%</td>
+                              <td className="py-2 pr-3 max-w-xs truncate text-muted-foreground" title={a.auditor_notes || a.notes || a.application_reference}>
+                                {a.application_reference || a.auditor_notes || a.notes || "—"}
+                              </td>
+                              <td className="py-2 text-muted-foreground whitespace-nowrap">
+                                {new Date(a.submitted_at || a.updated_at).toLocaleString()}
+                              </td>
+                            </tr>
+                          ))}
+                          {(statsTab === "submitted"
+                            ? selectedUserStats.submitted_applications
+                            : statsTab === "unsubmitted"
+                            ? selectedUserStats.unsubmitted_applications
+                            : selectedUserStats.error_applications
+                          ).length === 0 && (
+                            <tr>
+                              <td colSpan={6} className="py-6 text-center text-muted-foreground">
+                                No applications in this category.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+
+                  {statsTab === "tasks" && (
+                    <div className="space-y-2">
+                      {selectedUserStats.tasks.map((t: any) => (
+                        <div key={t.id} className="rounded-lg border border-border p-3 text-xs flex items-start justify-between gap-3">
+                          <div>
+                            <div className="font-semibold">{t.name}</div>
+                            <div className="text-muted-foreground mt-0.5">{t.instruction}</div>
+                          </div>
+                          <Badge variant="secondary">{t.status}</Badge>
+                        </div>
+                      ))}
+                      {selectedUserStats.tasks.length === 0 && (
+                        <div className="py-6 text-center text-xs text-muted-foreground">No tasks created yet.</div>
+                      )}
+                    </div>
+                  )}
+
+                  {statsTab === "activity" && (
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="border-b border-border text-left text-muted-foreground">
+                            <th className="py-2 pr-3 font-medium">Time</th>
+                            <th className="py-2 pr-3 font-medium">Source</th>
+                            <th className="py-2 pr-3 font-medium">Page / Resource</th>
+                            <th className="py-2 pr-3 font-medium">Action</th>
+                            <th className="py-2 font-medium">IP</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border/60">
+                          {selectedUserStats.recent_activity.map((act: any, idx: number) => (
+                            <tr key={idx}>
+                              <td className="py-2 pr-3 text-muted-foreground whitespace-nowrap">
+                                {new Date(act.created_at).toLocaleString()}
+                              </td>
+                              <td className="py-2 pr-3">
+                                <Badge variant="outline" className="text-[10px]">{act.source}</Badge>
+                              </td>
+                              <td className="py-2 pr-3 font-mono text-[11px]">{act.path}</td>
+                              <td className="py-2 pr-3">{act.action}</td>
+                              <td className="py-2 font-mono text-muted-foreground">{act.ip_address}</td>
+                            </tr>
+                          ))}
+                          {selectedUserStats.recent_activity.length === 0 && (
+                            <tr>
+                              <td colSpan={5} className="py-6 text-center text-muted-foreground">
+                                No recent activity logged for this user.
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* RESET USER PASSWORD MODAL */}
+      {resetTarget && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setResetTarget(null)}
+        >
+          <Card className="w-full max-w-md shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <CardHeader className="border-b border-border flex flex-row items-start justify-between">
+              <div>
+                <CardTitle className="text-base">Reset User Password</CardTitle>
+                <CardDescription>
+                  {resetTarget.full_name} ({resetTarget.email})
+                </CardDescription>
+              </div>
+              <Button variant="ghost" size="icon-sm" onClick={() => setResetTarget(null)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </CardHeader>
+            <CardContent className="py-4 space-y-3 text-xs">
+              <p className="text-muted-foreground">
+                Existing passwords are protected using one-way <strong>Argon2id</strong> cryptographic hashes and cannot be decrypted. You can securely assign a new password or generate a temporary password below (existing sessions for this user will be revoked).
+              </p>
+              <div className="space-y-1.5">
+                <label className="font-medium">New Password (min 8 characters)</label>
+                <Input
+                  type="text"
+                  placeholder="Enter new password or click Generate Temporary"
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  disabled={resetBusy || newPasswordInput.trim().length < 8}
+                  onClick={() => handleResetPassword(false)}
+                >
+                  Set Custom Password
+                </Button>
+                <Button size="sm" variant="outline" disabled={resetBusy} onClick={() => handleResetPassword(true)}>
+                  Generate Temporary Password
+                </Button>
+              </div>
+              {resetResult && (
+                <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 space-y-1.5">
+                  <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    Password updated for {resetResult.email}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 bg-background/80 rounded px-2.5 py-1.5 font-mono text-xs border border-border">
+                    <span>{resetResult.new_password}</span>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => navigator.clipboard?.writeText(resetResult.new_password)}
+                    >
+                      <Copy className="w-3 h-3 mr-1" /> Copy
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* VISITOR ACTIVITY MODAL */}
+      {visitorModalIP && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setVisitorModalIP(null)}
+        >
+          <Card
+            className="w-full max-w-4xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <CardHeader className="border-b border-border flex flex-row items-start justify-between">
+              <div>
+                <CardTitle className="text-base">Visitor Activity — {visitorModalIP}</CardTitle>
+                <CardDescription>All pages visited and UI actions recorded for this IP address.</CardDescription>
+              </div>
+              <Button variant="ghost" size="icon-sm" onClick={() => setVisitorModalIP(null)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </CardHeader>
+            <CardContent className="flex-1 overflow-y-auto py-4">
+              {visitorEventsLoading ? (
+                <div className="py-10 text-center text-sm text-muted-foreground">Loading visitor activity…</div>
+              ) : (
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="border-b border-border text-left text-muted-foreground">
+                      <th className="py-2 pr-3 font-medium">Time</th>
+                      <th className="py-2 pr-3 font-medium">Account</th>
+                      <th className="py-2 pr-3 font-medium">Type</th>
+                      <th className="py-2 pr-3 font-medium">Page</th>
+                      <th className="py-2 font-medium">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border/60">
+                    {visitorEvents.map((ev) => (
+                      <tr key={ev.id}>
+                        <td className="py-2 pr-3 text-muted-foreground whitespace-nowrap">
+                          {new Date(ev.created_at).toLocaleString()}
+                        </td>
+                        <td className="py-2 pr-3 text-muted-foreground">{ev.user_email || "Anonymous"}</td>
+                        <td className="py-2 pr-3">
+                          <Badge variant="outline" className="text-[10px]">{ev.event_type}</Badge>
+                        </td>
+                        <td className="py-2 pr-3 font-mono text-[11px]">{ev.path}</td>
+                        <td className="py-2">{ev.action}</td>
+                      </tr>
+                    ))}
+                    {visitorEvents.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="py-6 text-center text-muted-foreground">
+                          No detailed events logged for this IP yet.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }

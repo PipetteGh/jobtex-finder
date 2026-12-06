@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/jobtex-finder/backend/internal/security"
 )
 
 func (s *Server) requireSuperAdmin(next http.HandlerFunc) http.HandlerFunc {
@@ -107,7 +109,7 @@ func (s *Server) enrichVisitorFromIPWho(ipKey string) {
 	`, resolvedIP, data.Country, data.CountryCode, data.Region, data.City, data.Connection.ISP, data.Connection.Org, data.Timezone.ID)
 }
 
-// handleTrackVisitor records a visitor IP address and enriches geolocation/ISP via ipwho.is.
+// handleTrackVisitor records a visitor IP address, logs the page/action event, and enriches geolocation/ISP via ipwho.is.
 func (s *Server) handleTrackVisitor(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	ip := extractVisitorIP(r)
@@ -115,7 +117,10 @@ func (s *Server) handleTrackVisitor(w http.ResponseWriter, r *http.Request) {
 		ip = "unknown"
 	}
 	var body struct {
-		Path string `json:"path"`
+		Path      string         `json:"path"`
+		EventType string         `json:"event_type"`
+		Action    string         `json:"action"`
+		Details   map[string]any `json:"details"`
 	}
 	_ = decodeJSON(r, &body)
 	path := strings.TrimSpace(body.Path)
@@ -124,6 +129,26 @@ func (s *Server) handleTrackVisitor(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(path) > 256 {
 		path = path[:256]
+	}
+	eventType := strings.TrimSpace(body.EventType)
+	if eventType == "" {
+		eventType = "page_view"
+	}
+	if len(eventType) > 64 {
+		eventType = eventType[:64]
+	}
+	action := strings.TrimSpace(body.Action)
+	if action == "" {
+		action = "Visited " + path
+	}
+	if len(action) > 256 {
+		action = action[:256]
+	}
+	detailsJSON := []byte("{}")
+	if body.Details != nil {
+		if b, err := json.Marshal(body.Details); err == nil && len(b) <= 4096 {
+			detailsJSON = b
+		}
 	}
 	ua := r.UserAgent()
 	if len(ua) > 512 {
@@ -154,6 +179,11 @@ func (s *Server) handleTrackVisitor(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "failed to record visitor")
 		return
 	}
+
+	_, _ = s.Store.Pool.Exec(ctx, `
+		INSERT INTO visitor_events (ip_address, user_id, event_type, path, action, details, user_agent)
+		VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)
+	`, ip, userID, eventType, path, action, string(detailsJSON), ua)
 
 	if existingCountry == "" && ip != "unknown" {
 		go s.enrichVisitorFromIPWho(ip)
@@ -352,5 +382,299 @@ func (s *Server) handleSuperAdminVisitors(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{
 		"visitors":       visitors,
 		"country_counts": countryCounts,
+		"recent_events":  s.loadVisitorEvents(ctx, "", 120),
+	})
+}
+
+func (s *Server) loadVisitorEvents(ctx context.Context, ipFilter string, limit int) []map[string]any {
+	if limit <= 0 || limit > 300 {
+		limit = 100
+	}
+	rows, err := s.Store.Pool.Query(ctx, `
+		SELECT e.id, e.ip_address, e.event_type, e.path, e.action, e.details, e.user_agent,
+		       COALESCE(u.email,''), COALESCE(u.full_name,''), e.created_at
+		FROM visitor_events e
+		LEFT JOIN users u ON u.id = e.user_id
+		WHERE ($1 = '' OR e.ip_address = $1)
+		ORDER BY e.created_at DESC
+		LIMIT $2
+	`, strings.TrimSpace(ipFilter), limit)
+	if err != nil {
+		return []map[string]any{}
+	}
+	defer rows.Close()
+	events := []map[string]any{}
+	for rows.Next() {
+		var id, ip, etype, path, action, ua, uEmail, uName string
+		var details map[string]any
+		var ts time.Time
+		if rows.Scan(&id, &ip, &etype, &path, &action, &details, &ua, &uEmail, &uName, &ts) == nil {
+			events = append(events, map[string]any{
+				"id":         id,
+				"ip_address": ip,
+				"event_type": etype,
+				"path":       path,
+				"action":     action,
+				"details":    details,
+				"user_agent": ua,
+				"user_email": uEmail,
+				"user_name":  uName,
+				"created_at": ts,
+			})
+		}
+	}
+	return events
+}
+
+// handleSuperAdminVisitorActivity returns detailed page views & actions for a specific IP or all visitors.
+func (s *Server) handleSuperAdminVisitorActivity(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
+	events := s.loadVisitorEvents(ctx, ip, 200)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ip_address": ip,
+		"events":     events,
+	})
+}
+
+// handleSuperAdminUserStats returns detailed per-user statistics: submitted, unsubmitted, failed/error applications, tasks, and activity.
+func (s *Server) handleSuperAdminUserStats(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	targetUserID := r.PathValue("id")
+
+	var uname, email, fullName, role string
+	var isActive bool
+	var lastLogin *time.Time
+	var createdAt time.Time
+	err := s.Store.Pool.QueryRow(ctx, `
+		SELECT COALESCE(username,''), email, full_name, role, is_active, last_login_at, created_at
+		FROM users WHERE id = $1
+	`, targetUserID).Scan(&uname, &email, &fullName, &role, &isActive, &lastLogin, &createdAt)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+
+	var candID string
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT id FROM candidate_profiles WHERE user_id = $1`, targetUserID).Scan(&candID)
+
+	// Gmail connection status for this user
+	gmailConnected := false
+	gmailEmail := ""
+	var rawGmail []byte
+	if err := s.Store.Pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key=$1`, "gmail_otp_user_"+targetUserID).Scan(&rawGmail); err == nil && len(rawGmail) > 0 {
+		var cfg struct {
+			Enabled        bool   `json:"enabled"`
+			Email          string `json:"email"`
+			AppPasswordEnc string `json:"app_password_enc"`
+		}
+		if json.Unmarshal(rawGmail, &cfg) == nil {
+			gmailConnected = cfg.Enabled && cfg.Email != "" && cfg.AppPasswordEnc != ""
+			gmailEmail = cfg.Email
+		}
+	} else if role == "admin" && strings.EqualFold(s.getSettingRaw(ctx, "gmail_otp_enabled"), "true") && s.getSettingRaw(ctx, "gmail_otp_app_password_enc") != "" {
+		gmailConnected = true
+		gmailEmail = s.getSettingRaw(ctx, "gmail_otp_email")
+	}
+
+	// Status breakdown
+	statusCounts := map[string]int{}
+	totalApps, submittedCnt, unsubmittedCnt, errorCnt, withdrawnCnt := 0, 0, 0, 0, 0
+	if candID != "" {
+		if rows, err := s.Store.Pool.Query(ctx, `SELECT status, COUNT(*) FROM applications WHERE candidate_id=$1 GROUP BY status`, candID); err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var st string
+				var cnt int
+				if rows.Scan(&st, &cnt) == nil {
+					statusCounts[st] = cnt
+					totalApps += cnt
+					switch st {
+					case "submitted":
+						submittedCnt += cnt
+					case "failed", "submission_uncertain":
+						errorCnt += cnt
+					case "withdrawn":
+						withdrawnCnt += cnt
+					default:
+						unsubmittedCnt += cnt
+					}
+				}
+			}
+		}
+	}
+
+	loadApps := func(whereClause string) []map[string]any {
+		out := []map[string]any{}
+		if candID == "" {
+			return out
+		}
+		rows, err := s.Store.Pool.Query(ctx, `
+			SELECT id, employer_name, position_title, country, source_portal, application_url,
+			       match_score, status, application_reference, auditor_verdict, auditor_notes, notes,
+			       submitted_at, updated_at
+			FROM applications
+			WHERE candidate_id = $1 AND `+whereClause+`
+			ORDER BY updated_at DESC LIMIT 100
+		`, candID)
+		if err != nil {
+			return out
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, emp, pos, ctry, portal, url, st, ref, av, an, notes string
+			var score float64
+			var subAt *time.Time
+			var updAt time.Time
+			if rows.Scan(&id, &emp, &pos, &ctry, &portal, &url, &score, &st, &ref, &av, &an, &notes, &subAt, &updAt) == nil {
+				out = append(out, map[string]any{
+					"id": id, "employer_name": emp, "position_title": pos, "country": ctry,
+					"source_portal": portal, "application_url": url, "match_score": score,
+					"status": st, "application_reference": ref, "auditor_verdict": av,
+					"auditor_notes": an, "notes": notes, "submitted_at": subAt, "updated_at": updAt,
+				})
+			}
+		}
+		return out
+	}
+
+	submittedApps := loadApps(`status = 'submitted'`)
+	errorApps := loadApps(`status IN ('failed', 'submission_uncertain')`)
+	unsubmittedApps := loadApps(`status NOT IN ('submitted', 'failed', 'submission_uncertain', 'withdrawn')`)
+
+	tasks := []map[string]any{}
+	if tRows, err := s.Store.Pool.Query(ctx, `
+		SELECT id, name, instruction, status, progress_summary, created_at, updated_at
+		FROM tasks WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50
+	`, targetUserID); err == nil {
+		defer tRows.Close()
+		for tRows.Next() {
+			var id, name, instr, st string
+			var prog map[string]any
+			var cAt, uAt time.Time
+			if tRows.Scan(&id, &name, &instr, &st, &prog, &cAt, &uAt) == nil {
+				tasks = append(tasks, map[string]any{
+					"id": id, "name": name, "instruction": instr, "status": st,
+					"progress_summary": prog, "created_at": cAt, "updated_at": uAt,
+				})
+			}
+		}
+	}
+
+	// Recent user activity (page views + audit events)
+	activity := []map[string]any{}
+	if eRows, err := s.Store.Pool.Query(ctx, `
+		SELECT event_type, path, action, ip_address, created_at
+		FROM visitor_events WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50
+	`, targetUserID); err == nil {
+		defer eRows.Close()
+		for eRows.Next() {
+			var et, p, act, ip string
+			var ts time.Time
+			if eRows.Scan(&et, &p, &act, &ip, &ts) == nil {
+				activity = append(activity, map[string]any{
+					"source": "navigation", "event_type": et, "path": p, "action": act, "ip_address": ip, "created_at": ts,
+				})
+			}
+		}
+	}
+	if aRows, err := s.Store.Pool.Query(ctx, `
+		SELECT action, resource_type, outcome, ip_address, created_at
+		FROM audit_logs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50
+	`, targetUserID); err == nil {
+		defer aRows.Close()
+		for aRows.Next() {
+			var act, rt, outc, ip string
+			var ts time.Time
+			if aRows.Scan(&act, &rt, &outc, &ip, &ts) == nil {
+				activity = append(activity, map[string]any{
+					"source": "audit", "event_type": rt, "path": outc, "action": act, "ip_address": ip, "created_at": ts,
+				})
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user": map[string]any{
+			"id":              targetUserID,
+			"username":        uname,
+			"email":           email,
+			"full_name":       fullName,
+			"role":            role,
+			"is_active":       isActive,
+			"last_login_at":   lastLogin,
+			"created_at":      createdAt,
+			"gmail_connected": gmailConnected,
+			"gmail_email":     gmailEmail,
+			"password_policy": "Argon2id one-way hash (cannot be decrypted; use Reset Password to issue a new password)",
+		},
+		"counts": map[string]any{
+			"total_applications": totalApps,
+			"submitted":          submittedCnt,
+			"unsubmitted":        unsubmittedCnt,
+			"failed_or_error":    errorCnt,
+			"withdrawn":          withdrawnCnt,
+			"tasks_count":        len(tasks),
+			"status_counts":      statusCounts,
+		},
+		"submitted_applications":   submittedApps,
+		"unsubmitted_applications": unsubmittedApps,
+		"error_applications":       errorApps,
+		"tasks":                    tasks,
+		"recent_activity":          activity,
+	})
+}
+
+// handleSuperAdminResetUserPassword lets the Super Admin securely set or generate a new Argon2id password for a user.
+func (s *Server) handleSuperAdminResetUserPassword(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	targetUserID := r.PathValue("id")
+	var body struct {
+		NewPassword string `json:"new_password"`
+	}
+	_ = decodeJSON(r, &body)
+
+	newPass := strings.TrimSpace(body.NewPassword)
+	if newPass == "" {
+		tok, err := security.RandomToken(8)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to generate password")
+			return
+		}
+		newPass = "Jt!" + tok[:10]
+	}
+	if len(newPass) < 8 {
+		writeErr(w, http.StatusBadRequest, "new_password must be at least 8 characters")
+		return
+	}
+
+	hash, err := security.HashPassword(newPass)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to hash password")
+		return
+	}
+
+	var targetEmail string
+	err = s.Store.Pool.QueryRow(ctx, `
+		UPDATE users SET password_hash = $2, updated_at = NOW()
+		WHERE id = $1
+		RETURNING email
+	`, targetUserID, hash).Scan(&targetEmail)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "user not found")
+		return
+	}
+	// Revoke existing sessions for security when password is reset
+	_, _ = s.Store.Pool.Exec(ctx, `UPDATE user_sessions SET revoked_at = NOW() WHERE user_id = $1 AND revoked_at IS NULL`, targetUserID)
+
+	actor := currentUser(r)
+	s.Store.RecordAudit(ctx, &actor.ID, actor.Email, "superadmin.reset_password", "user", targetUserID, clientIP(r), "success", map[string]any{"target_email": targetEmail})
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"user_id":      targetUserID,
+		"email":        targetEmail,
+		"new_password": newPass,
+		"message":      "Password updated securely (Argon2id) and previous sessions revoked.",
 	})
 }
