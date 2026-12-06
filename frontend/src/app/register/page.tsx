@@ -49,12 +49,12 @@ export default function RegisterPage() {
     if (e) e.preventDefault();
     setError("");
     setInfoMessage("");
-    if (!isStrongPassword(password)) {
-      setError("Password must be at least 8 characters and include a mixture of letters, numbers, and special characters (e.g. !@#$%).");
+    if (password !== confirmPassword) {
+      setError("Passwords do not match. Please re-enter matching passwords.");
       return;
     }
-    if (password !== confirmPassword) {
-      setError("Passwords do not match.");
+    if (!isStrongPassword(password)) {
+      setError("Password must be at least 8 characters and include a mixture of letters, numbers, and special characters (e.g. !@#$%).");
       return;
     }
     setLoading(true);
@@ -65,6 +65,7 @@ export default function RegisterPage() {
           full_name: fullName.trim(),
           email: email.trim(),
           password,
+          confirm_password: confirmPassword,
         }),
       });
       setInfoMessage(res.message || `We sent a 6-digit verification code to ${email.trim()}.`);
@@ -84,6 +85,14 @@ export default function RegisterPage() {
       setError("Please enter the 6-digit verification code sent to your email.");
       return;
     }
+    if (password !== confirmPassword) {
+      setError("Passwords do not match. Please go back and enter matching passwords.");
+      return;
+    }
+    if (!isStrongPassword(password)) {
+      setError("Password must be at least 8 characters and include letters, numbers, and special characters.");
+      return;
+    }
     setLoading(true);
     try {
       const res = await apiFetch<{ token: string }>("/api/auth/register/verify-otp", {
@@ -92,6 +101,7 @@ export default function RegisterPage() {
           full_name: fullName.trim(),
           email: email.trim(),
           password,
+          confirm_password: confirmPassword,
           otp_code: cleanedOtp,
         }),
       });
@@ -107,26 +117,28 @@ export default function RegisterPage() {
   return (
     <div className="min-h-screen flex items-center justify-center p-4">
       <Card className="w-full max-w-md shadow-xl border border-[var(--border)] bg-[var(--surface)]">
-        <CardHeader className="space-y-2 text-center items-center">
-          <Link href="/" title="Back to Home" className="mb-1">
-            <img src="/logo.svg" alt="Jobtex-Finder" className="w-12 h-12 rounded-xl shadow-sm" />
-          </Link>
-          <CardTitle className="text-xl flex items-center justify-center gap-2">
-            {step === "details" ? (
-              <>
-                <UserPlus className="w-5 h-5 text-teal-500" /> Create Your Jobtex-Finder Account
-              </>
-            ) : (
-              <>
-                <MailCheck className="w-5 h-5 text-teal-500" /> Verify Your Email Address
-              </>
-            )}
-          </CardTitle>
-          <CardDescription className="text-center max-w-sm">
-            {step === "details"
-              ? "Each registered account gets its own isolated candidate profile, private dashboard & tasks, and email OTP verification."
-              : `Enter the 6-digit OTP code sent to ${email} to activate your private workspace.`}
-          </CardDescription>
+        <CardHeader className="pb-2">
+          <div className="w-full flex flex-col items-center text-center space-y-2">
+            <Link href="/" title="Back to Home" className="inline-flex justify-center">
+              <img src="/logo.svg" alt="Jobtex-Finder" className="w-12 h-12 rounded-xl shadow-sm" />
+            </Link>
+            <CardTitle className="text-xl flex items-center justify-center gap-2 text-center">
+              {step === "details" ? (
+                <>
+                  <UserPlus className="w-5 h-5 text-teal-500 shrink-0" /> Create Your Jobtex-Finder Account
+                </>
+              ) : (
+                <>
+                  <MailCheck className="w-5 h-5 text-teal-500 shrink-0" /> Verify Your Email Address
+                </>
+              )}
+            </CardTitle>
+            <CardDescription className="text-center max-w-sm mx-auto">
+              {step === "details"
+                ? "Create your private workspace for autonomous AI job discovery, CV tailoring, and email OTP verification."
+                : `Enter the 6-digit OTP code sent to ${email} to activate your private workspace.`}
+            </CardDescription>
+          </div>
         </CardHeader>
 
         <CardContent className="space-y-4">

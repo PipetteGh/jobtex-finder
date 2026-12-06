@@ -5,6 +5,7 @@ import Link from "next/link";
 import {
   ArrowRight,
   Bot,
+  Bug,
   CheckCircle2,
   Cpu,
   ExternalLink,
@@ -191,6 +192,14 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
             <a href="#capabilities" className="hover:text-foreground transition">Capabilities</a>
             <a href="#global" className="hover:text-foreground transition">Global Coverage</a>
             <a href="#contact" className="hover:text-foreground transition">Contact</a>
+            <a
+              href="https://github.com/PipetteGh/jobtex-finder/issues/new"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 hover:text-foreground transition"
+            >
+              <Bug className="w-3.5 h-3.5" /> Report Issue
+            </a>
             <a
               href="https://github.com/PipetteGh/jobtex-finder"
               target="_blank"
@@ -448,6 +457,14 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
                 <Mail className="w-3.5 h-3.5" /> Contact Us: info@soluotech.com
               </a>
               <a
+                href="https://github.com/PipetteGh/jobtex-finder/issues/new"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 font-medium text-amber-600 dark:text-amber-400 hover:underline"
+              >
+                <Bug className="w-3.5 h-3.5" /> Report an Issue (Windows · macOS · Linux · Web) <ExternalLink className="w-3 h-3" />
+              </a>
+              <a
                 href="https://github.com/PipetteGh/jobtex-finder"
                 target="_blank"
                 rel="noopener noreferrer"
@@ -490,6 +507,14 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
             </span>
             <a href="mailto:info@soluotech.com" className="inline-flex items-center gap-1 hover:text-foreground">
               <Mail className="w-3.5 h-3.5" /> info@soluotech.com
+            </a>
+            <a
+              href="https://github.com/PipetteGh/jobtex-finder/issues/new"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 hover:text-foreground"
+            >
+              <Bug className="w-3.5 h-3.5" /> Report Issue
             </a>
             <a
               href="https://github.com/PipetteGh/jobtex-finder"

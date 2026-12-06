@@ -63,7 +63,7 @@ export default function LoginPage() {
           </Link>
           <h1 className="text-xl font-bold">Sign in to Jobtex-Finder</h1>
           <p className="text-sm text-[var(--fg-muted)] mt-1 max-w-sm">
-            Self-hosted autonomous AI job discovery and recruitment automation platform.
+            Autonomous AI job discovery and recruitment automation platform.
           </p>
         </div>
         {error && <div className="p-3 rounded-lg bg-rose-500/15 text-rose-400 text-sm border border-rose-500/30">{error}</div>}

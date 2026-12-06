@@ -1762,9 +1762,10 @@ func (s *Server) handleSendRegistrationOTP(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body struct {
-		FullName string `json:"full_name"`
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		FullName        string `json:"full_name"`
+		Email           string `json:"email"`
+		Password        string `json:"password"`
+		ConfirmPassword string `json:"confirm_password"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid registration payload")
@@ -1778,6 +1779,10 @@ func (s *Server) handleSendRegistrationOTP(w http.ResponseWriter, r *http.Reques
 	}
 	if body.Email == "" || !strings.Contains(body.Email, "@") {
 		writeErr(w, http.StatusBadRequest, "valid email address is required")
+		return
+	}
+	if body.ConfirmPassword != "" && body.Password != body.ConfirmPassword {
+		writeErr(w, http.StatusBadRequest, "passwords do not match")
 		return
 	}
 	if err := security.ValidatePasswordStrength(body.Password); err != nil {
@@ -1845,10 +1850,11 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		FullName string `json:"full_name"`
-		Email    string `json:"email"`
-		Password string `json:"password"`
-		OTPCode  string `json:"otp_code"`
+		FullName        string `json:"full_name"`
+		Email           string `json:"email"`
+		Password        string `json:"password"`
+		ConfirmPassword string `json:"confirm_password"`
+		OTPCode         string `json:"otp_code"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid registration payload")
@@ -1865,8 +1871,18 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "valid email address is required")
 		return
 	}
+	if body.ConfirmPassword != "" && body.Password != body.ConfirmPassword {
+		writeErr(w, http.StatusBadRequest, "passwords do not match")
+		return
+	}
 	if err := security.ValidatePasswordStrength(body.Password); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var alreadyExists bool
+	_ = s.Store.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM users WHERE LOWER(email)=LOWER($1))`, body.Email).Scan(&alreadyExists)
+	if alreadyExists {
+		writeErr(w, http.StatusConflict, "An account with this email already exists.")
 		return
 	}
 	if len(body.OTPCode) != 6 {
