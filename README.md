@@ -16,7 +16,7 @@ Developed by **Peter Borngreat-Mensah** ([@PipetteGh](https://github.com/Pipette
 [![shadcn/ui AI SDK](https://img.shields.io/badge/UI-shadcn%2Fui%20%2B%20AI%20SDK-14B8A6)](frontend/src/components/AgentCopilotConsole.tsx)
 [![License: MIT](https://img.shields.io/badge/License-MIT-10B981)](LICENSE)
 
-[Quick Start](#quick-start) · [Screenshots](#screenshots) · [How It Works](#how-it-works) · [Features](#features) · [Installation](#installation) · [Configuration](#configuration) · [Operations](#operations) · [Architecture](#architecture) · [Security](#security)
+[Quick Start](#quick-start-windows-macos--linux) · [Ultra-Low Token Engine](#ultra-low-ai-token-consumption-deterministic-first-engine) · [Agent Skills & Capabilities](#autonomous-agent-skills--capabilities) · [Screenshots](#screenshots) · [How It Works](#how-it-works) · [Features](#features) · [Installation](#installation--automatic-reboot-startup) · [Configuration](#configuration) · [Security](#security)
 
 </div>
 
@@ -24,6 +24,7 @@ Developed by **Peter Borngreat-Mensah** ([@PipetteGh](https://github.com/Pipette
 
 Jobtex-Finder is a **self-hosted, multi-tenant autonomous multi-agent recruitment automation platform** designed for job seekers across **all professions, industries, and countries worldwide** (Ghana, Canada, USA, Germany, UK, Netherlands, Italy, Luxembourg, Denmark, Greece, Jordan, Türkiye, Europe, North America, MENA, and global remote hubs). Rather than a single-prompt chat wrapper, Jobtex-Finder runs a genuine PostgreSQL-backed closed-loop engine—coordinating a **Main Brain**, **Goal Agent**, **Prompt-Goal-Refiner**, **Planner**, **8 concurrent Worker goroutines**, an isolated **Playwright + Camoufox Stealth Browser microservice**, **Gmail TLS IMAP Auto-OTP & Follow-Up Completion**, and an **independent Verification Auditor** that requires concrete proof before marking any application submitted.
 
+- **Ultra-Low AI Token Consumption (Deterministic-First Engine)** — Unlike browser-agent frameworks that burn millions of vision/LLM tokens clicking every button, Jobtex-Finder runs discovery, 8-factor scoring, learned ATS form filling, PDF/DOCX rendering, email OTP matching, and follow-up completion in **deterministic Go + Playwright/Camoufox** — often completing hundreds of verified job applications with **0 to minimal AI tokens**, plus full support for free local Ollama models.
 - **True Multi-Tenant User Isolation + Super Admin Console (`/superadmin`)** — Every registered account owns strictly isolated candidate profiles, CVs, tasks, applications, approvals, vacancies, notifications, chat threads, browser sessions, audit logs, and LLM API keys. A dedicated **Super Admin** role (`admin` / `Pa$$@w0rd`, strictly restricted with `403 Forbidden` for ordinary users) provides platform-wide KPIs, per-user **Stats & CVs** drill-downs (Submitted, Unsubmitted, Errors/Uncertain, Candidate CVs, per-application CV & Cover Letter PDF viewers, connected LLMs & API keys, password management), and **`ipwho.is` Visitor IP & Page/Action Analytics**.
 - **Per-User Multi-LLM Providers with Super Admin Default Fallback** — Each user connects their own LLM provider(s) & AES-256-GCM encrypted API keys in `/providers`. If a user has not configured an active LLM of their own, Jobtex automatically falls back to the Super Admin's active default LLM.
 - **New-User & New-Device Onboarding Wizard** — Automatically welcomes newly registered users and returning users signing in on a new device with a 5-step `shadcn/ui` setup flow covering identity, Master CV upload, approval mode, and connecting Google/Gmail (with a clear explanation of why Gmail Auto-OTP & follow-up completion matter).
@@ -59,6 +60,38 @@ curl -fsSL https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/script
 
 > Pre-built multi-arch images are published automatically to GitHub Container Registry on every push to `main`:
 > `ghcr.io/pipettegh/jobtex-finder:latest`, `ghcr.io/pipettegh/jobtex-finder-frontend:latest`, `ghcr.io/pipettegh/jobtex-finder-browser:latest`.
+
+---
+
+## Ultra-Low AI Token Consumption (Deterministic-First Engine)
+
+Most AI browser agents send full page screenshots or giant DOM trees to an LLM on every single click—burning through \$10–\$50+ in API credits just to submit a handful of jobs. **Jobtex-Finder is engineered to be the opposite:**
+
+| Stage | How Jobtex-Finder Saves Tokens | Typical Token Cost |
+| --- | --- | --- |
+| **Job Discovery (651+ Portals + Open Web)** | Native Go ATS adapters (`greenhouse`, `ashby`, `lever`, `workable`, `arbeitnow`, `remotive`, `remoteok`, `smartrecruiters`, country direct feeds) & deterministic web search | **0 tokens** |
+| **8-Factor Vacancy Scoring** | Fast deterministic weighted scoring (Skills, Experience, Responsibilities, Education, Certs, Languages, Location, Seniority) with optional LLM enrichment | **0 tokens** |
+| **Form Filling & ATS Submission** | Candidate-grounded field mapper + persisted `learned-ats-form-mappings` playbook cache + Playwright/Camoufox automation | **0 tokens** on known/learned ATS layouts |
+| **CV & Cover Letter Rendering** | Native Go PDF & OOXML DOCX generator with dynamic filenames (`CV_<Name>.pdf`, `Cover_Letter_<Name>.pdf`) | **0 tokens** (or compact phrasing call when LLM tailoring is enabled) |
+| **Gmail Auto-OTP & Follow-Up Completion** | Direct TLS IMAP subject/employer matching & automated continuation link completion | **0 tokens** |
+| **Prompt Refinement & Unseen Edge Cases** | Compact, targeted LLM calls only when refining ambiguous goals (`prompt-goal-refiner`) or adapting to brand-new/unseen layouts (`screen-intelligence`), with prompt caching & strict per-task USD/token caps | **Minimal** (or **\$0** with local Ollama) |
+
+---
+
+## Autonomous Agent Skills & Capabilities
+
+Jobtex-Finder ships with **30+ built-in `SKILL.md` operational playbooks** (plus dynamically forged `learned-*` playbooks under [`skills/`](skills/)) that give its multi-agent workers specialized, self-improving capabilities:
+
+| Capability Domain | Key Skills (`skills/`) | What the Agents Do Automatically |
+| --- | --- | --- |
+| **Prompt & Goal Intelligence** | `prompt-goal-refiner`, `goal-refinement-decomposer` | Transforms short or casual chat/task instructions into precise, structured multi-country, salary, recency (`<=72h`), and role-search goals. |
+| **Open-Web & Portal Discovery** | `web-job-portal-discovery`, `web-search-intelligence`, `ats-job-discovery` | Searches both 651+ seeded portals **and** the open web for new employer career sites and live ATS boards matching any country or profession. |
+| **Stealth & Form Automation** | `camoufox-stealth-browser`, `playwright-form-automation`, `playwright-browser-ops`, `voltagent-browser-application-suite` | Combines Playwright Chromium with a **Camoufox** anti-detect Firefox bridge, multi-step wizard navigation, React-Select dropdowns, file uploads, and persistent session cookies—while safely pausing on CAPTCHAs/MFA without bypassing anti-bot gates. |
+| **Self-Healing & Screen Intelligence** | `self-healing-error-recovery`, `screen-intelligence`, `uncertain-submission-recovery`, `loopy` | Diagnoses blocked fields, validation errors, redirects, and incomplete submissions from live DOM/visual state, adapts selectors automatically, and loops until submission is concretely verified. |
+| **AI Self-Improvement & Memory** | `ai-self-improving-skills`, `self-learning-skill-forge`, `universal-form-learner`, `universal-job-application-learner`, `learned-ats-form-mappings` | Automatically saves newly discovered ATS form mappings and market insights into reusable on-disk `SKILL.md` playbooks so every future application runs faster with **zero repeated trial-and-error or LLM calls**. |
+| **CV, LinkedIn & Cover Letters** | `ats-resume-optimizer`, `cv-linkedin-reconciliation`, `cv-layout-alignment-qa`, `dach-cover-letter`, `pdf-docx-document-engineering`, `linkedin-cv-deep-extraction` | Extracts verified career facts, reconciles CV vs. LinkedIn conflicts without silent overwrites, and generates truthful ATS-ready PDF/DOCX CVs & localized EN/DE cover letters. |
+| **Email OTP, Follow-Ups & Auditing** | `greenhouse-otp-coordinator`, `gmail-application-followup`, `submission-verification-audit`, `recruiter-email-triage`, `interview-preparation` | Automatically retrieves employer verification codes over TLS IMAP, completes `"Complete your application"` follow-up emails (e.g. JOIN.com), verifies concrete confirmation receipts before marking `submitted`, and generates tailored interview prep briefs. |
+| **Security & Multilingual Support** | `third-party-skill-audit`, `multilingual-page-translator`, `vacancy-match-scoring`, `artex-adaptive-application-loop` | Sandboxes & statically audits external `skills.sh`/GitHub packages, translates non-English career pages cleanly, and spawns specialist adaptive workers whenever goals need broader coverage. |
 
 ---
 
