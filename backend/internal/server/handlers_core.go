@@ -739,6 +739,8 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "vacancy not found")
 		return
 	}
+	u := currentUser(r)
+	cid, _ := s.Candidate.EnsureProfileForUser(ctx, u.ID)
 	var matchObj map[string]any
 	var score float64
 	var comp map[string]float64
@@ -747,8 +749,8 @@ func (s *Server) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	if s.Store.Pool.QueryRow(ctx, `
 		SELECT overall_score, component_scores, strong_matches, missing_mandatory, missing_preferred,
 		       transferable_skills, concerns, recommendation, suitability_tier, salary_fit_note, visa_fit_note
-		FROM job_matches WHERE vacancy_id=$1 ORDER BY updated_at DESC LIMIT 1
-	`, id).Scan(&score, &comp, &strong, &missM, &missP, &trans, &conc, &rec, &tier, &sfit, &vfit) == nil {
+		FROM job_matches WHERE vacancy_id=$1 AND candidate_id=$2 ORDER BY updated_at DESC LIMIT 1
+	`, id, cid).Scan(&score, &comp, &strong, &missM, &missP, &trans, &conc, &rec, &tier, &sfit, &vfit) == nil {
 		matchObj = map[string]any{
 			"overall_score": score, "component_scores": comp, "strong_matches": strong,
 			"missing_mandatory": missM, "missing_preferred": missP, "transferable_skills": trans,

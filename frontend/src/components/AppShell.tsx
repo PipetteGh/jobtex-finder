@@ -27,6 +27,7 @@ import {
   Send,
   Settings2,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Sun,
   Target,
@@ -111,7 +112,30 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [onboardingOpen, setOnboardingOpen] = useState(false);
 
   const isAuthPage = pathname === "/login" || pathname === "/setup" || pathname === "/register";
-  const allItems = useMemo(() => NAV_GROUPS.flatMap((g) => g.items), []);
+  const visibleNavGroups = useMemo<NavGroup[]>(() => {
+    if (user?.role === "superadmin") {
+      return [
+        {
+          label: "Administration",
+          items: [{ href: "/superadmin", label: "Super Admin", icon: ShieldCheck }],
+        },
+        ...NAV_GROUPS,
+      ];
+    }
+    return NAV_GROUPS;
+  }, [user?.role]);
+  const allItems = useMemo(() => visibleNavGroups.flatMap((g) => g.items), [visibleNavGroups]);
+
+  // Track visitor IP (enriched via ipwho.is on the backend) once per browser session
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    if (window.sessionStorage.getItem("jobtex_visitor_tracked")) return;
+    window.sessionStorage.setItem("jobtex_visitor_tracked", "1");
+    apiFetch("/api/visitors/track", {
+      method: "POST",
+      body: JSON.stringify({ path: pathname || "/" }),
+    }).catch(() => {});
+  }, [pathname]);
 
   // Default to crisp ARTEX Light Mode unless user explicitly chose Dark Mode
   useEffect(() => {
@@ -161,7 +185,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
           .then((ob) => {
             if (!mounted) return;
             const forceParam = typeof window !== "undefined" && window.location.search.includes("onboarding=1");
-            if (forceParam || ob.onboarding_completed === false) {
+            const deviceKey = `jobtex_device_onboarded_${me.user.email}`;
+            const isNewDevice = typeof window !== "undefined" && !window.localStorage.getItem(deviceKey);
+            const isSuperAdmin = me.user.role === "superadmin";
+            if (forceParam || (!isSuperAdmin && (ob.onboarding_completed === false || isNewDevice))) {
               setOnboardingOpen(true);
             }
           })
@@ -244,7 +271,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </div>
 
         <nav className="flex-1 p-2 space-y-4 overflow-y-auto">
-          {NAV_GROUPS.map((group) => (
+          {visibleNavGroups.map((group) => (
             <div key={group.label} className="space-y-0.5">
               {!collapsed && (
                 <div className="px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
@@ -416,8 +443,18 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       )}
       <OnboardingWizard
         open={onboardingOpen}
-        onClose={() => setOnboardingOpen(false)}
-        onCompleted={() => setOnboardingOpen(false)}
+        onClose={() => {
+          if (typeof window !== "undefined" && user?.email) {
+            window.localStorage.setItem(`jobtex_device_onboarded_${user.email}`, "1");
+          }
+          setOnboardingOpen(false);
+        }}
+        onCompleted={() => {
+          if (typeof window !== "undefined" && user?.email) {
+            window.localStorage.setItem(`jobtex_device_onboarded_${user.email}`, "1");
+          }
+          setOnboardingOpen(false);
+        }}
       />
       <ToastCenter />
     </div>

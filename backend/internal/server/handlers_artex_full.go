@@ -139,6 +139,10 @@ func (s *Server) handleDeleteAgentDefinition(w http.ResponseWriter, r *http.Requ
 // ============================================================================
 func (s *Server) handleListTaskApproaches(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
+	if !s.assertTaskOwner(r, taskID) {
+		writeErr(w, http.StatusNotFound, "task not found")
+		return
+	}
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, approach_num, strategy_key, title, rationale, spawned_worker_key, status, intents_dispatched, started_at, completed_at
 		FROM task_approaches WHERE task_id=$1 ORDER BY approach_num ASC
@@ -168,6 +172,10 @@ func (s *Server) handleListTaskApproaches(w http.ResponseWriter, r *http.Request
 func (s *Server) handleSpawnTaskWorker(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	taskID := r.PathValue("id")
+	if !s.assertTaskOwner(r, taskID) {
+		writeErr(w, http.StatusNotFound, "task not found")
+		return
+	}
 	var body struct {
 		Name        string `json:"name"`
 		Strategy    string `json:"strategy"`
@@ -202,13 +210,18 @@ func (s *Server) handleSpawnTaskWorker(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleArchiveTask(w http.ResponseWriter, r *http.Request) {
 	taskID := r.PathValue("id")
+	u := currentUser(r)
 	var body struct {
 		Archived bool `json:"archived"`
 	}
 	_ = decodeJSON(r, &body)
-	_, err := s.Store.Pool.Exec(r.Context(), `UPDATE tasks SET archived=$2, updated_at=NOW() WHERE id=$1`, taskID, body.Archived)
+	tag, err := s.Store.Pool.Exec(r.Context(), `UPDATE tasks SET archived=$2, updated_at=NOW() WHERE id=$1 AND user_id=$3`, taskID, body.Archived, u.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeErr(w, http.StatusNotFound, "task not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "archived": body.Archived})
@@ -277,12 +290,28 @@ func (s *Server) handleCreateChatConversation(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleDeleteChatConversation(w http.ResponseWriter, r *http.Request) {
-	_, _ = s.Store.Pool.Exec(r.Context(), `DELETE FROM chat_conversations WHERE id=$1`, r.PathValue("id"))
+	u := currentUser(r)
+	tag, err := s.Store.Pool.Exec(r.Context(), `DELETE FROM chat_conversations WHERE id=$1 AND user_id=$2`, r.PathValue("id"), u.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		writeErr(w, http.StatusNotFound, "conversation not found")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
 func (s *Server) handleListChatMessages(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
 	convID := r.PathValue("id")
+	var owned bool
+	_ = s.Store.Pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM chat_conversations WHERE id=$1 AND user_id=$2)`, convID, u.ID).Scan(&owned)
+	if !owned {
+		writeErr(w, http.StatusNotFound, "conversation not found")
+		return
+	}
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, role, agent_key, content, model_used, tool_events, created_at
 		FROM chat_messages WHERE conversation_id=$1 ORDER BY created_at ASC LIMIT 200
@@ -321,7 +350,7 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 	userText := strings.TrimSpace(body.Content)
 
 	var agentKey, taskID string
-	if err := s.Store.Pool.QueryRow(ctx, `SELECT agent_key, COALESCE(task_id::text,'') FROM chat_conversations WHERE id=$1`, convID).Scan(&agentKey, &taskID); err != nil {
+	if err := s.Store.Pool.QueryRow(ctx, `SELECT agent_key, COALESCE(task_id::text,'') FROM chat_conversations WHERE id=$1 AND user_id=$2`, convID, u.ID).Scan(&agentKey, &taskID); err != nil {
 		writeErr(w, http.StatusNotFound, "conversation not found")
 		return
 	}
@@ -497,13 +526,17 @@ func (s *Server) handleSendChatMessage(w http.ResponseWriter, r *http.Request) {
 // ============================================================================
 func (s *Server) handleListExecutions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	u := currentUser(r)
+	cid, _ := s.Candidate.EnsureProfileForUser(ctx, u.ID)
 	items := []map[string]any{}
 
-	// 1. Worker Runs
+	// 1. Worker Runs (strictly scoped to current user's tasks)
 	if rows, err := s.Store.Pool.Query(ctx, `
 		SELECT id, worker_id, worker_role, status, COALESCE(result_summary,''), COALESCE(error_message,''), started_at
-		FROM worker_runs ORDER BY started_at DESC LIMIT 40
-	`); err == nil {
+		FROM worker_runs
+		WHERE task_id IN (SELECT id FROM tasks WHERE user_id=$1)
+		ORDER BY started_at DESC LIMIT 40
+	`, u.ID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var id, wid, role, st, sum, errm string
@@ -516,11 +549,14 @@ func (s *Server) handleListExecutions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// 2. Browser Actions
+	// 2. Browser Actions (strictly scoped to current user's tasks/applications)
 	if rows, err := s.Store.Pool.Query(ctx, `
-		SELECT id, worker_id, action_type, status, target_url, COALESCE(error_message,''), created_at
-		FROM browser_actions ORDER BY created_at DESC LIMIT 40
-	`); err == nil {
+		SELECT id, worker_id, action, result, url, COALESCE(error_details,''), created_at
+		FROM browser_actions
+		WHERE task_id IN (SELECT id FROM tasks WHERE user_id=$1)
+		   OR application_id IN (SELECT id FROM applications WHERE candidate_id=$2)
+		ORDER BY created_at DESC LIMIT 40
+	`, u.ID, cid); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var id, wid, atype, st, url, errm string
@@ -533,11 +569,13 @@ func (s *Server) handleListExecutions(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	// 3. Skill Invocations
+	// 3. Skill Invocations (strictly scoped to current user's tasks)
 	if rows, err := s.Store.Pool.Query(ctx, `
 		SELECT id, agent_role, skill_slug, found, args_len, created_at
-		FROM skill_usage ORDER BY created_at DESC LIMIT 40
-	`); err == nil {
+		FROM skill_usage
+		WHERE task_id IN (SELECT id FROM tasks WHERE user_id=$1)
+		ORDER BY created_at DESC LIMIT 40
+	`, u.ID); err == nil {
 		defer rows.Close()
 		for rows.Next() {
 			var id, role, slug string

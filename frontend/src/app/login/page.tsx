@@ -15,6 +15,10 @@ export default function LoginPage() {
   const [allowRegistration, setAllowRegistration] = useState(false);
 
   useEffect(() => {
+    apiFetch("/api/visitors/track", {
+      method: "POST",
+      body: JSON.stringify({ path: "/login" }),
+    }).catch(() => {});
     apiFetch<{ allow_registration: boolean; needs_setup: boolean }>("/api/auth/registration-status")
       .then((res) => {
         if (res.needs_setup) {
@@ -63,8 +67,15 @@ export default function LoginPage() {
         {error && <div className="p-3 rounded-lg bg-rose-500/15 text-rose-400 text-sm border border-rose-500/30">{error}</div>}
         <form onSubmit={submit} className="space-y-3">
           <div>
-            <label className="text-xs font-medium block mb-1">Email</label>
-            <input className="input-field" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <label className="text-xs font-medium block mb-1">Email or Username</label>
+            <input
+              className="input-field"
+              type="text"
+              placeholder="you@example.com or admin"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
           </div>
           <div>
             <label className="text-xs font-medium block mb-1">Password</label>

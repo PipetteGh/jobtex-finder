@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/jobtex-finder/backend/internal/agents"
 	"github.com/jobtex-finder/backend/internal/candidate"
 	"github.com/jobtex-finder/backend/internal/gmailotp"
@@ -741,11 +743,18 @@ func (s *Server) handleDecideApproval(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u := currentUser(r)
+	cid, _ := s.Candidate.EnsureProfileForUser(r.Context(), u.ID)
 	var appID, skillID, rtype string
 	err := s.Store.Pool.QueryRow(r.Context(), `
 		UPDATE approval_requests SET status=$2, decided_by=$3, decision_source='human', decision_note=$4, decided_at=NOW()
-		WHERE id=$1 RETURNING COALESCE(application_id::text,''), COALESCE(skill_id::text,''), request_type
-	`, id, body.Decision, u.ID, body.Note).Scan(&appID, &skillID, &rtype)
+		WHERE id=$1
+		  AND (
+			application_id IN (SELECT id FROM applications WHERE candidate_id=$5)
+			OR task_id IN (SELECT id FROM tasks WHERE user_id=$3)
+			OR (request_type='skill_install' AND $6 IN ('admin','superadmin'))
+		  )
+		RETURNING COALESCE(application_id::text,''), COALESCE(skill_id::text,''), request_type
+	`, id, body.Decision, u.ID, body.Note, cid, u.Role).Scan(&appID, &skillID, &rtype)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "approval request not found")
 		return
@@ -948,6 +957,11 @@ func (s *Server) handleGenerateCoverLetter(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleUpdateDocument(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	cid, err := s.Candidate.EnsureProfileForUser(r.Context(), currentUser(r).ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
 	var body struct {
 		Title       string `json:"title"`
 		ContentText string `json:"content_text"`
@@ -958,15 +972,15 @@ func (s *Server) handleUpdateDocument(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var title, pdfPath, docxPath string
-	err := s.Store.Pool.QueryRow(r.Context(), `
+	err = s.Store.Pool.QueryRow(r.Context(), `
 		UPDATE application_documents SET
 			title = COALESCE(NULLIF($2,''), title),
 			content_text = COALESCE(NULLIF($3,''), content_text),
 			is_template = COALESCE($4, is_template),
 			version_num = version_num + 1,
 			updated_at = NOW()
-		WHERE id=$1 RETURNING title, pdf_path, docx_path
-	`, id, body.Title, body.ContentText, body.IsTemplate).Scan(&title, &pdfPath, &docxPath)
+		WHERE id=$1 AND candidate_id=$5 RETURNING title, pdf_path, docx_path
+	`, id, body.Title, body.ContentText, body.IsTemplate, cid).Scan(&title, &pdfPath, &docxPath)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "document not found")
 		return
@@ -1333,10 +1347,11 @@ func (s *Server) handleMemoryOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListBrowserSessions(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, portal_name, domain, auth_status, last_url, last_screenshot, last_used_at, created_at
-		FROM browser_sessions ORDER BY updated_at DESC
-	`)
+		FROM browser_sessions WHERE user_id = $1 ORDER BY updated_at DESC
+	`, u.ID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1394,6 +1409,13 @@ func (s *Server) handleStartBrowserSession(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) handleCaptureBrowserSession(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("id")
+	u := currentUser(r)
+	var owned bool
+	_ = s.Store.Pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM browser_sessions WHERE id=$1 AND user_id=$2)`, sid, u.ID).Scan(&owned)
+	if !owned {
+		writeErr(w, http.StatusNotFound, "browser session not found")
+		return
+	}
 	res, err := s.Browser.CaptureSessionState(r.Context(), sid)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err.Error())
@@ -1404,17 +1426,22 @@ func (s *Server) handleCaptureBrowserSession(w http.ResponseWriter, r *http.Requ
 		shot, _ := res["screenshot_path"].(string)
 		_, _ = s.Store.Pool.Exec(r.Context(), `
 			UPDATE browser_sessions SET storage_state_enc=$2, last_screenshot=COALESCE(NULLIF($3,''), last_screenshot), auth_status='authenticated', last_used_at=NOW(), updated_at=NOW()
-			WHERE id=$1
-		`, sid, enc, shot)
+			WHERE id=$1 AND user_id=$4
+		`, sid, enc, shot, u.ID)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "screenshot_path": res["screenshot_path"]})
 }
 
 func (s *Server) handleListBrowserActions(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	cid, _ := s.Candidate.EnsureProfileForUser(r.Context(), u.ID)
 	rows, err := s.Store.Pool.Query(r.Context(), `
 		SELECT id, worker_id, website, url, action, result, screenshot_path, error_details, metadata, created_at
-		FROM browser_actions ORDER BY created_at DESC LIMIT 100
-	`)
+		FROM browser_actions
+		WHERE task_id IN (SELECT id FROM tasks WHERE user_id=$1)
+		   OR application_id IN (SELECT id FROM applications WHERE candidate_id=$2)
+		ORDER BY created_at DESC LIMIT 100
+	`, u.ID, cid)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1469,7 +1496,8 @@ func (s *Server) handleListNotifications(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleReadNotification(w http.ResponseWriter, r *http.Request) {
-	_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE notifications SET is_read=TRUE WHERE id=$1`, r.PathValue("id"))
+	u := currentUser(r)
+	_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE notifications SET is_read=TRUE WHERE id=$1 AND user_id=$2`, r.PathValue("id"), u.ID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -1572,10 +1600,20 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.Store.Pool.Query(r.Context(), `
-		SELECT id, actor, action, resource_type, resource_id, ip_address, outcome, details, created_at
-		FROM audit_logs ORDER BY created_at DESC LIMIT 150
-	`)
+	u := currentUser(r)
+	var rows pgx.Rows
+	var err error
+	if u != nil && u.Role == "superadmin" {
+		rows, err = s.Store.Pool.Query(r.Context(), `
+			SELECT id, actor, action, resource_type, resource_id, ip_address, outcome, details, created_at
+			FROM audit_logs ORDER BY created_at DESC LIMIT 150
+		`)
+	} else {
+		rows, err = s.Store.Pool.Query(r.Context(), `
+			SELECT id, actor, action, resource_type, resource_id, ip_address, outcome, details, created_at
+			FROM audit_logs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 150
+		`, u.ID)
+	}
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
@@ -1874,12 +1912,16 @@ func (s *Server) handleGetSettingsPreferences(w http.ResponseWriter, r *http.Req
 	gmailEmail := s.getSettingRaw(ctx, "gmail_otp_email")
 	gmailPassConfigured := s.getSettingRaw(ctx, "gmail_otp_app_password_enc") != ""
 
-	if u != nil && u.Role != "admin" {
+	isAdmin := u != nil && (u.Role == "admin" || u.Role == "superadmin")
+	if u != nil && !isAdmin {
 		gmailEnabled = false
 		gmailEmail = ""
 		gmailPassConfigured = false
 	}
 	if u != nil {
+		if perUserMode := s.getSettingRaw(ctx, "approval_mode_user_"+u.ID); perUserMode == "auto_consent_all" || perUserMode == "manual_review" {
+			approvalMode = perUserMode
+		}
 		var raw []byte
 		if err := s.Store.Pool.QueryRow(ctx, `SELECT value_json FROM system_settings WHERE setting_key=$1`, "gmail_otp_user_"+u.ID).Scan(&raw); err == nil && len(raw) > 0 {
 			var cfg struct {
@@ -1896,12 +1938,13 @@ func (s *Server) handleGetSettingsPreferences(w http.ResponseWriter, r *http.Req
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"allow_registration":          allowReg,
-		"approval_mode":               approvalMode,
-		"gmail_otp_enabled":           gmailEnabled,
-		"gmail_otp_email":             gmailEmail,
+		"allow_registration":            allowReg,
+		"approval_mode":                 approvalMode,
+		"gmail_otp_enabled":             gmailEnabled,
+		"gmail_otp_email":               gmailEmail,
 		"gmail_otp_password_configured": gmailPassConfigured,
-		"is_admin":                    u != nil && u.Role == "admin",
+		"is_admin":                      isAdmin,
+		"is_superadmin":                 u != nil && u.Role == "superadmin",
 	})
 }
 
@@ -1921,7 +1964,7 @@ func (s *Server) handleUpdateSettingsPreferences(w http.ResponseWriter, r *http.
 		return
 	}
 
-	isAdmin := u != nil && u.Role == "admin"
+	isAdmin := u != nil && (u.Role == "admin" || u.Role == "superadmin")
 
 	if body.AllowRegistration != nil {
 		if !isAdmin {
@@ -1940,27 +1983,32 @@ func (s *Server) handleUpdateSettingsPreferences(w http.ResponseWriter, r *http.
 			writeErr(w, http.StatusBadRequest, "approval_mode must be 'manual_review' or 'auto_consent_all'")
 			return
 		}
-		if err := s.setSettingJSON(ctx, "approval_mode", mode, "Application submission consent policy (manual_review or auto_consent_all)"); err != nil {
+		if err := s.setSettingJSON(ctx, "approval_mode_user_"+u.ID, mode, "Per-user application submission consent policy"); err != nil {
 			writeErr(w, http.StatusInternalServerError, err.Error())
 			return
 		}
+		if isAdmin {
+			_ = s.setSettingJSON(ctx, "approval_mode", mode, "Application submission consent policy (manual_review or auto_consent_all)")
+		}
 		// Keep candidate_preferences.default_submission_policy in sync for the current user's profile
-		if cid, err := s.Candidate.EnsureProfileForUser(ctx, u.ID); err == nil {
+		cid, cidErr := s.Candidate.EnsureProfileForUser(ctx, u.ID)
+		if cidErr == nil {
 			pol := "fill_and_approve"
 			if mode == "auto_consent_all" {
 				pol = "auto_low_risk"
 			}
 			_, _ = s.Store.Pool.Exec(ctx, `UPDATE candidate_preferences SET default_submission_policy=$2, updated_at=NOW() WHERE candidate_id=$1`, cid, pol)
 		}
-		// When switching to Auto-Approve All, automatically clear stale pending approvals and dispatch non-CAPTCHA applications!
-		if mode == "auto_consent_all" {
+		// When switching to Auto-Approve All, automatically clear ONLY THIS USER'S stale pending approvals!
+		if mode == "auto_consent_all" && cidErr == nil {
 			var autoAppIDs []string
 			if rows, qErr := s.Store.Pool.Query(ctx, `
 				UPDATE approval_requests
 				SET status='approved', decided_by=$1, decision_source='auto_policy', decision_note='Auto-approved by user Auto-Approve All setting', decided_at=NOW()
 				WHERE status='pending' AND request_type IN ('application_submission','sensitive_declaration')
+				  AND (application_id IN (SELECT id FROM applications WHERE candidate_id=$2) OR task_id IN (SELECT id FROM tasks WHERE user_id=$1))
 				RETURNING COALESCE(application_id::text,'')
-			`, u.ID); qErr == nil {
+			`, u.ID, cid); qErr == nil {
 				for rows.Next() {
 					var aid string
 					if rows.Scan(&aid) == nil && aid != "" {
@@ -1969,12 +2017,13 @@ func (s *Server) handleUpdateSettingsPreferences(w http.ResponseWriter, r *http.
 				}
 				rows.Close()
 			}
-			// Clear pending CAPTCHA queue entries cleanly without bypassing any CAPTCHA
+			// Clear pending CAPTCHA queue entries cleanly for THIS user only without bypassing any CAPTCHA
 			_, _ = s.Store.Pool.Exec(ctx, `
 				UPDATE approval_requests
 				SET status='rejected', decided_by=$1, decision_source='auto_policy', decision_note='Cleared automatically under Auto-Approve All (interactive CAPTCHA skipped safely without bypass)', decided_at=NOW()
 				WHERE status='pending' AND request_type='browser_challenge'
-			`, u.ID)
+				  AND (application_id IN (SELECT id FROM applications WHERE candidate_id=$2) OR task_id IN (SELECT id FROM tasks WHERE user_id=$1))
+			`, u.ID, cid)
 			if len(autoAppIDs) > 0 {
 				uidCopy := u.ID
 				go func(ids []string) {

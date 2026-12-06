@@ -20,6 +20,21 @@ Or run the automated initialization helper:
 ./scripts/init.sh
 ```
 
+### Automated One-Command Self-Hosting Install (Installs Missing Prerequisites)
+```bash
+bash ./scripts/install.sh
+```
+`scripts/install.sh` automatically checks for and installs missing host packages (`curl`, `git`, `python3`, `docker`, and `docker-compose-plugin`) via your system's package manager (`apt`, `dnf`, `yum`, `apk`, `pacman`, or `brew`), creates `.env` if absent, and launches the Docker stack.
+
+### Default Super Admin Credentials
+On first startup, Jobtex-Finder automatically seeds a **Super Admin** account with access to the restricted `/superadmin` console (user overview, application counts, Google/Gmail connected status, and `ipwho.is` visitor IP analytics):
+- **Web Interface:** `http://localhost:9387`
+- **Super Admin Console:** `http://localhost:9387/superadmin`
+- **Username:** `admin` (or `admin@jobtex.local`)
+- **Password:** `Pa$$@w0rd`
+
+> Ordinary registered users only see their own isolated workspace and receive `403 Forbidden` on `/api/superadmin/*`.
+
 ### First-Run Setup
 1. Retrieve the one-time setup token printed by the backend container:
    ```bash

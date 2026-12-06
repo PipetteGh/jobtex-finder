@@ -465,16 +465,29 @@ export default function OnboardingWizard({ open, onClose, onCompleted }: Onboard
               <Separator />
 
               <div className="space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-semibold flex items-center gap-1.5">
-                      <Mail className="w-4 h-4 text-teal-500" /> Connect Gmail for Automatic Email OTP Verification (Optional)
+                <div className="rounded-xl border border-teal-500/30 bg-teal-500/5 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold flex items-center gap-1.5 text-teal-600 dark:text-teal-300">
+                        <Mail className="w-4 h-4 text-teal-500" /> Connect Your Google / Gmail Account (Highly Recommended)
+                      </div>
+                      <p className="text-[11px] text-[var(--fg-muted)] mt-0.5">
+                        Why you should connect your email before launching autonomous job applications:
+                      </p>
                     </div>
-                    <p className="text-[11px] text-[var(--fg-muted)]">
-                      Reads employer verification codes (e.g. Greenhouse 8-char security codes) from your Gmail via TLS IMAP using a Vault-encrypted Google App Password.
-                    </p>
+                    <Switch checked={gmailEnabled} onCheckedChange={setGmailEnabled} />
                   </div>
-                  <Switch checked={gmailEnabled} onCheckedChange={setGmailEnabled} />
+                  <ul className="text-[11px] text-[var(--fg-muted)] space-y-1 pl-4 list-disc">
+                    <li>
+                      <strong className="text-[var(--fg)]">Automatic Email OTP Verification:</strong> Many employers (Greenhouse, Datadog, Cloudflare, Ashby) send a 6–8 character security code to your inbox before accepting your application. Jobtex reads it automatically so submissions never stall.
+                    </li>
+                    <li>
+                      <strong className="text-[var(--fg)]">Auto-Complete Follow-Up Emails:</strong> Portals like JOIN.com email a &ldquo;Complete your application&rdquo; link after initial submit. Jobtex detects those emails and finishes the remaining steps automatically.
+                    </li>
+                    <li>
+                      <strong className="text-[var(--fg)]">Strictly Private &amp; Encrypted:</strong> Uses read-only TLS IMAP with a Google 16-char App Password, sealed with AES-256-GCM encryption and isolated exclusively to your account.
+                    </li>
+                  </ul>
                 </div>
 
                 {gmailEnabled && (

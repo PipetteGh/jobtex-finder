@@ -22,6 +22,7 @@ import (
 // User represents an authenticated Jobtex-Finder user.
 type User struct {
 	ID          string     `json:"id"`
+	Username    string     `json:"username,omitempty"`
 	Email       string     `json:"email"`
 	FullName    string     `json:"full_name"`
 	Role        string     `json:"role"`
@@ -67,6 +68,73 @@ func NewService(ctx context.Context, store *db.Store, vault *security.Vault, ini
 		}
 	}
 	return s, nil
+}
+
+// EnsureSuperAdmin idempotently guarantees the default Super Admin account exists (username: admin).
+func (s *Service) EnsureSuperAdmin(ctx context.Context) error {
+	var existingID string
+	err := s.store.Pool.QueryRow(ctx, `
+		SELECT id FROM users
+		WHERE LOWER(COALESCE(username,'')) = 'admin' OR role = 'superadmin'
+		LIMIT 1
+	`).Scan(&existingID)
+	if err == nil && existingID != "" {
+		// Ensure existing superadmin has username='admin' and role='superadmin'
+		_, _ = s.store.Pool.Exec(ctx, `
+			UPDATE users SET role='superadmin', username=COALESCE(NULLIF(username,''), 'admin'), is_active=TRUE, updated_at=NOW()
+			WHERE id=$1
+		`, existingID)
+		return nil
+	}
+
+	const defaultSuperUser = "admin"
+	const defaultSuperEmail = "admin@jobtex.local"
+	const defaultSuperPass = "Pa$$@w0rd"
+
+	hash, err := security.HashPassword(defaultSuperPass)
+	if err != nil {
+		return fmt.Errorf("hash superadmin password: %w", err)
+	}
+
+	err = s.store.WithTx(ctx, func(tx pgx.Tx) error {
+		var uid string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO users (username, email, full_name, password_hash, role, is_active)
+			VALUES ($1, $2, $3, $4, 'superadmin', TRUE)
+			ON CONFLICT (email) DO UPDATE
+				SET username = EXCLUDED.username,
+				    role = 'superadmin',
+				    is_active = TRUE,
+				    updated_at = NOW()
+			RETURNING id
+		`, defaultSuperUser, defaultSuperEmail, "Super Administrator", hash).Scan(&uid); err != nil {
+			return err
+		}
+		var candID string
+		if err := tx.QueryRow(ctx, `
+			INSERT INTO candidate_profiles (user_id, full_name, email)
+			VALUES ($1, $2, $3)
+			ON CONFLICT (user_id) DO UPDATE SET updated_at = NOW()
+			RETURNING id
+		`, uid, "Super Administrator", defaultSuperEmail).Scan(&candID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO candidate_preferences (candidate_id) VALUES ($1)
+			ON CONFLICT (candidate_id) DO NOTHING
+		`, candID)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("seed superadmin: %w", err)
+	}
+	log.Printf("==================================================================")
+	log.Printf("[auth] SUPER ADMIN ACCOUNT INITIALIZED")
+	log.Printf("[auth]   Username : %s (or %s)", defaultSuperUser, defaultSuperEmail)
+	log.Printf("[auth]   Password : %s", defaultSuperPass)
+	log.Printf("[auth]   Dashboard: /superadmin (restricted to Super Admin only)")
+	log.Printf("==================================================================")
+	return nil
 }
 
 // SetupToken returns the active one-time setup token (empty once setup completes).
@@ -198,22 +266,24 @@ func (s *Service) CreateUser(ctx context.Context, email, fullName, password, rol
 	return &u, nil
 }
 
-// Login authenticates email + password and issues a tracked JWT session.
-func (s *Service) Login(ctx context.Context, email, password, ip, ua string) (*User, string, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
+// Login authenticates email or username + password and issues a tracked JWT session.
+func (s *Service) Login(ctx context.Context, identifier, password, ip, ua string) (*User, string, error) {
+	identifier = strings.ToLower(strings.TrimSpace(identifier))
 	var u User
 	var hash string
 	err := s.store.Pool.QueryRow(ctx, `
-		SELECT id, email, full_name, password_hash, role, is_active, last_login_at, created_at
-		FROM users WHERE email=$1
-	`, email).Scan(&u.ID, &u.Email, &u.FullName, &hash, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt)
+		SELECT id, COALESCE(username,''), email, full_name, password_hash, role, is_active, last_login_at, created_at
+		FROM users
+		WHERE LOWER(email) = $1 OR LOWER(COALESCE(username,'')) = $1
+		LIMIT 1
+	`, identifier).Scan(&u.ID, &u.Username, &u.Email, &u.FullName, &hash, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt)
 	if err != nil {
-		s.store.RecordAudit(ctx, nil, email, "auth.login", "user", "", ip, "failure", map[string]any{"reason": "not_found"})
-		return nil, "", errors.New("invalid email or password")
+		s.store.RecordAudit(ctx, nil, identifier, "auth.login", "user", "", ip, "failure", map[string]any{"reason": "not_found"})
+		return nil, "", errors.New("invalid username/email or password")
 	}
 	if !u.IsActive || !security.VerifyPassword(password, hash) {
 		s.store.RecordAudit(ctx, &u.ID, u.Email, "auth.login", "user", u.ID, ip, "failure", map[string]any{"reason": "bad_credentials"})
-		return nil, "", errors.New("invalid email or password")
+		return nil, "", errors.New("invalid username/email or password")
 	}
 	_, _ = s.store.Pool.Exec(ctx, `UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id=$1`, u.ID)
 	tok, err := s.createSession(ctx, &u, ip, ua)
@@ -251,11 +321,11 @@ func (s *Service) Authenticate(ctx context.Context, tokenStr string) (*User, *se
 	th := sha256Hex(tokenStr)
 	var u User
 	err = s.store.Pool.QueryRow(ctx, `
-		SELECT u.id, u.email, u.full_name, u.role, u.is_active, u.last_login_at, u.created_at
+		SELECT u.id, COALESCE(u.username,''), u.email, u.full_name, u.role, u.is_active, u.last_login_at, u.created_at
 		FROM user_sessions s
 		JOIN users u ON u.id = s.user_id
 		WHERE s.id = $1 AND s.token_hash = $2 AND s.revoked_at IS NULL AND s.expires_at > NOW() AND u.is_active = TRUE
-	`, claims.SID, th).Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt)
+	`, claims.SID, th).Scan(&u.ID, &u.Username, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt)
 	if err != nil {
 		return nil, nil, errors.New("session expired or revoked")
 	}
@@ -272,7 +342,7 @@ func (s *Service) Logout(ctx context.Context, sessionID string, userID, email, i
 // ListUsers returns all users (admin-only endpoint).
 func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
 	rows, err := s.store.Pool.Query(ctx, `
-		SELECT id, email, full_name, role, is_active, last_login_at, created_at
+		SELECT id, COALESCE(username,''), email, full_name, role, is_active, last_login_at, created_at
 		FROM users ORDER BY created_at ASC
 	`)
 	if err != nil {
@@ -282,7 +352,7 @@ func (s *Service) ListUsers(ctx context.Context) ([]User, error) {
 	var out []User
 	for rows.Next() {
 		var u User
-		if err := rows.Scan(&u.ID, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
+		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.FullName, &u.Role, &u.IsActive, &u.LastLoginAt, &u.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, u)

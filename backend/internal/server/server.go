@@ -66,6 +66,9 @@ func New(cfg *config.Config, store *db.Store, vault *security.Vault, egressGuard
 	if err != nil {
 		return nil, err
 	}
+	if err := authSvc.EnsureSuperAdmin(ctx); err != nil {
+		fmt.Printf("[auth] Warning: EnsureSuperAdmin failed: %v\n", err)
+	}
 	llmRouter := llm.NewRouter(store, vault, egressGuard)
 	llmRouter.SeedDefaultOllama(ctx, cfg.OllamaDefaultURL)
 
@@ -135,6 +138,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
 	s.mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
+	s.mux.HandleFunc("POST /api/visitors/track", s.handleTrackVisitor)
+	s.mux.HandleFunc("GET /api/superadmin/overview", s.requireSuperAdmin(s.handleSuperAdminOverview))
+	s.mux.HandleFunc("GET /api/superadmin/visitors", s.requireSuperAdmin(s.handleSuperAdminVisitors))
 	s.mux.HandleFunc("GET /api/users", s.requireRole("admin", s.handleListUsers))
 	s.mux.HandleFunc("POST /api/users", s.requireRole("admin", s.handleCreateUser))
 
@@ -378,7 +384,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 func (s *Server) requireRole(role string, next http.HandlerFunc) http.HandlerFunc {
 	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		u := currentUser(r)
-		if u == nil || (u.Role != role && u.Role != "admin") {
+		if u == nil || (u.Role != role && u.Role != "admin" && u.Role != "superadmin") {
 			writeErr(w, http.StatusForbidden, "insufficient permissions")
 			return
 		}
@@ -547,13 +553,18 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	var body struct {
 		Email    string `json:"email"`
+		Username string `json:"username"`
 		Password string `json:"password"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	u, tok, err := s.Auth.Login(r.Context(), body.Email, body.Password, ip, r.UserAgent())
+	identifier := strings.TrimSpace(body.Email)
+	if identifier == "" {
+		identifier = strings.TrimSpace(body.Username)
+	}
+	u, tok, err := s.Auth.Login(r.Context(), identifier, body.Password, ip, r.UserAgent())
 	if err != nil {
 		writeErr(w, http.StatusUnauthorized, err.Error())
 		return

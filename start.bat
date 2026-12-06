@@ -28,4 +28,10 @@ start "Jobtex Frontend UI" /D "%ROOT%frontend" cmd /k "npm.cmd run dev"
 echo.
 echo All 3 Jobtex-Finder services launched in separate console windows.
 echo Open http://localhost:3000 once startup logs report Ready.
+echo.
+echo ============================================================
+echo   SUPER ADMIN CREDENTIALS (Restricted to /superadmin)
+echo     Username : admin  (or admin@jobtex.local)
+echo     Password : Pa$$@w0rd
+echo ============================================================
 endlocal
