@@ -6,7 +6,11 @@
 
 **Self-hosted autonomous multi-agent AI job discovery, CV/LinkedIn intelligence, and verifiable application automation platform.**
 
-Developed by **Peter Borngreat-Mensah** ([@PipetteGh](https://github.com/PipetteGh))
+**Live Demo:** [https://jobs.soluotech.com](https://jobs.soluotech.com) · Developed by **Peter Borngreat-Mensah** ([@PipetteGh](https://github.com/PipetteGh))
+
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-jobs.soluotech.com-0D9488?style=for-the-badge&logo=googlechrome&logoColor=white)](https://jobs.soluotech.com)
+
+> **Personal Use & Responsibility Disclaimer:** Jobtex-Finder is provided strictly for **personal use**—please use it responsibly and in compliance with applicable laws and portal terms of service. The author (**Peter Borngreat-Mensah**) is not responsible or liable for any misuse, harm, account restrictions, or damages caused by using this software.
 
 [![Go 1.24+](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](backend/go.mod)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-000000?logo=next.js&logoColor=white)](frontend/package.json)
@@ -115,32 +119,34 @@ Jobtex-Finder lets you mix local open-weights models and frontier cloud APIs acr
 
 All screenshots below were freshly captured directly from the live full-stack Jobtex-Finder deployment (PostgreSQL 16 + Go Orchestration Engine + Playwright/Camoufox Microservice + Next.js 15 `shadcn/ui` Dashboard).
 
-| Overview Dashboard (Multi-Tenant KPIs & Live Activity) | New-User & New-Device Onboarding Wizard (Gmail Auto-OTP Rationale) |
+| Overview Dashboard (964+ Verified Submitted Applications & Live KPIs) | Applications Tracker (Verified Receipts & Bulk Actions) |
 | --- | --- |
-| ![Overview Dashboard](screenshots/overview.png) | ![Onboarding Wizard](screenshots/onboarding.png) |
-| **Streamlined Task Creation (Prompt-Refined Goal & Open-Web Search)** | **Action-Capable Multi-Agent Chat** |
-| ![Streamlined Tasks](screenshots/tasks.png) | ![Multi-Agent Chat](screenshots/chat.png) |
+| ![Overview Dashboard](screenshots/overview.png) | ![Applications & Bulk Actions](screenshots/applications.png) |
+| **Candidate Profile, Master CV & LinkedIn Intelligence** | **Autonomous Tasks (Prompt-Refined Goal & Open-Web Search)** |
+| ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) | ![Autonomous Tasks](screenshots/tasks.png) |
 
 <details>
-<summary><strong>View 14 More Live Screenshots (Applications, Multi-LLM Providers, 20+ Self-Learning Skills, 651+ Portals, Settings, Graph Explorer, Registration OTP, Candidate & LinkedIn, Jobs, AI Agents Studio, LLM Records, Tools, Guardrails, Executions, Live Activity)</strong></summary>
+<summary><strong>View 15 More Live Screenshots (Onboarding Wizard, Action-Capable Chat, Multi-LLM Providers, 30+ Autonomous Skills, 651+ Portals, Settings, Graph Explorer, Job Opportunities, AI Agents Studio, LLM Records, Tools, Guardrails, Executions, Live Activity, Email OTP Registration)</strong></summary>
 
 <br />
 
-| Applications (Bulk Retry/Delete & Verified Receipts) | Per-User Multi-LLM Providers & Super Admin Fallback |
+| New-User & New-Device Onboarding Wizard (Gmail Auto-OTP Rationale) | Action-Capable Multi-Agent Chat |
 | --- | --- |
-| ![Applications & Bulk Actions](screenshots/applications.png) | ![Multi-LLM Providers](screenshots/providers.png) |
-| **20+ Built-In Skills (Camoufox, Self-Healing, Screen Intelligence, Loopy)** | **651+ Default-Seeded Global Portals & Open Web Discovery** |
-| ![Skills Library](screenshots/skills-mcp.png) | ![Global Portal Directory](screenshots/portals.png) |
-| **Settings (Gmail Auto-OTP, Follow-Ups, Auto-Approve All & Registration)** | **Task-Scoped ARTEX Exploration Graph Explorer** |
-| ![Settings & Gmail Auto-OTP](screenshots/settings.png) | ![Task Graph Explorer](screenshots/graph-explorer.png) |
-| **Public Self-Registration with 6-Digit Email OTP** | **Candidate Profile, CV & Work Experience Tailoring** |
-| ![Registration Email OTP](screenshots/register-otp.png) | ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) |
-| **AI Agents Studio (`@shadcn/helpers/ai-sdk`)** | **Job Opportunities & 8-Factor Weighted Match Breakdown** |
-| ![AI Agents Studio](screenshots/agents-studio.png) | ![Job Opportunities](screenshots/jobs.png) |
-| **Token Usage, Cache-Hit Rate & LLM Wire Records** | **Tools Governance & Live Invocation Counts** |
-| ![Token Usage & LLM Records](screenshots/llm-records.png) | ![Tools Governance](screenshots/tools.png) |
-| **Guardrails & Interception Policy Rules** | **Unified Tool Execution Ledger & Live Activity** |
-| ![Guardrails Rules](screenshots/guardrails.png) | ![Tool Execution Ledger](screenshots/executions.png) |
+| ![Onboarding Wizard](screenshots/onboarding.png) | ![Multi-Agent Chat](screenshots/chat.png) |
+| **Per-User Multi-LLM Providers & Super Admin Fallback** | **30+ Built-In Skills (Camoufox, Self-Healing, Screen Intelligence, Loopy)** |
+| ![Multi-LLM Providers](screenshots/providers.png) | ![Skills Library](screenshots/skills-mcp.png) |
+| **651+ Default-Seeded Global Portals & Open Web Discovery** | **Settings (Gmail Auto-OTP, Follow-Ups, Auto-Approve All & Registration)** |
+| ![Global Portal Directory](screenshots/portals.png) | ![Settings & Gmail Auto-OTP](screenshots/settings.png) |
+| **Task-Scoped ARTEX Exploration Graph Explorer** | **Job Opportunities & 8-Factor Weighted Match Breakdown** |
+| ![Task Graph Explorer](screenshots/graph-explorer.png) | ![Job Opportunities](screenshots/jobs.png) |
+| **AI Agents Studio (`@shadcn/helpers/ai-sdk`)** | **Token Usage, Cache-Hit Rate & LLM Wire Records** |
+| ![AI Agents Studio](screenshots/agents-studio.png) | ![Token Usage & LLM Records](screenshots/llm-records.png) |
+| **Tools Governance & Live Invocation Counts** | **Guardrails & Interception Policy Rules** |
+| ![Tools Governance](screenshots/tools.png) | ![Guardrails Rules](screenshots/guardrails.png) |
+| **Unified Tool Execution Ledger** | **Live SSE Activity Stream & Shared Traces** |
+| ![Tool Execution Ledger](screenshots/executions.png) | ![Live Activity Stream](screenshots/live-activity.png) |
+| **Public Self-Registration with 6-Digit Email OTP** | |
+| ![Registration Email OTP](screenshots/register-otp.png) | |
 
 </details>
 
@@ -416,8 +422,9 @@ Jobtex-Finder is designed with defense-in-depth defaults (detailed in [SECURITY.
 
 ---
 
-## Ethical Use, Compliance & Attribution
+## Ethical Use, Personal Use Disclaimer & Attribution
 
+- **Personal Use Only — Use Responsibly**: Jobtex-Finder is intended strictly for **personal use**. Users are solely responsible for how they configure and run the software, including complying with local laws and third-party website/portal terms of service. **The author (Peter Borngreat-Mensah) and contributors assume no responsibility or liability for any misuse, harm, account bans, or damages arising from the use of this application.**
 - **Legitimate Employment Automation Only**: Jobtex-Finder is built strictly to help candidates discover relevant roles, tailor truthful CVs/cover letters, and manage job applications transparently.
 - **No Fabricated Qualifications & No Anti-Bot Bypass**: The platform **never** invents candidate credentials and **never** attempts to bypass CAPTCHAs, Cloudflare Turnstile, MFA, or authentication walls—it pauses cleanly and requests human assistance.
 - **Respect Portal Terms**: Configure the Egress Politeness Governor (`quiet` or `balanced`) and prefer official APIs, LinkedIn official data exports, and manual-assisted review where portals prohibit automated scraping.
