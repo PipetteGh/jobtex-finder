@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Download, ScrollText, Search } from "lucide-react";
+import { Download, ScrollText, Search, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiFetch, logStreamURL, statusColor } from "@/lib/api";
@@ -9,25 +9,47 @@ import { apiFetch, logStreamURL, statusColor } from "@/lib/api";
 export default function LogsPage() {
   const [logs, setLogs] = useState<any[]>([]);
   const [connected, setConnected] = useState(false);
+  const [forbidden, setForbidden] = useState(false);
   const [level, setLevel] = useState("all");
   const [query, setQuery] = useState("");
 
   useEffect(() => {
+    let es: EventSource | null = null;
+    let cancelled = false;
     apiFetch<{ logs: any[] }>("/api/logs")
-      .then((res) => setLogs(res.logs || []))
-      .catch(() => {});
-
-    const es = new EventSource(logStreamURL());
-    es.onopen = () => setConnected(true);
-    es.onerror = () => setConnected(false);
-    es.addEventListener("log", (ev: MessageEvent) => {
-      try {
-        const entry = JSON.parse(ev.data);
-        setLogs((prev) => (prev.some((x) => x.seq === entry.seq) ? prev : [...prev.slice(-499), entry]));
-      } catch {}
-    });
-    return () => es.close();
+      .then((res) => {
+        if (cancelled) return;
+        setLogs(res.logs || []);
+        es = new EventSource(logStreamURL());
+        es.onopen = () => setConnected(true);
+        es.onerror = () => setConnected(false);
+        es.addEventListener("log", (ev: MessageEvent) => {
+          try {
+            const entry = JSON.parse(ev.data);
+            setLogs((prev) => (prev.some((x) => x.seq === entry.seq) ? prev : [...prev.slice(-499), entry]));
+          } catch {}
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setForbidden(true);
+      });
+    return () => {
+      cancelled = true;
+      if (es) es.close();
+    };
   }, []);
+
+  if (forbidden) {
+    return (
+      <div className="max-w-lg mx-auto mt-16 card p-8 text-center space-y-3">
+        <ShieldAlert className="w-10 h-10 text-rose-500 mx-auto" />
+        <h1 className="text-lg font-semibold">Super Admin Access Required</h1>
+        <p className="text-sm text-muted-foreground">
+          System logs contain internal server diagnostics and are strictly restricted to the Super Admin account.
+        </p>
+      </div>
+    );
+  }
 
   const filtered = logs.filter((entry) => {
     if (level !== "all" && entry.level !== level) return false;

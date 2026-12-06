@@ -323,8 +323,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/settings/gmail/process-followups", s.requireAuth(s.handleProcessGmailFollowUps))
 	s.mux.HandleFunc("GET /api/egress/profile", s.requireAuth(s.handleGetEgressProfile))
 	s.mux.HandleFunc("PUT /api/egress/profile", s.requireRole("admin", s.handleSetEgressProfile))
-	s.mux.HandleFunc("GET /api/logs", s.requireRole("admin", s.handleListLogs))
-	s.mux.HandleFunc("GET /api/logs/stream", s.requireRole("admin", s.handleLogStream))
+	s.mux.HandleFunc("GET /api/logs", s.requireSuperAdmin(s.handleListLogs))
+	s.mux.HandleFunc("GET /api/logs/stream", s.requireSuperAdmin(s.handleLogStream))
 	s.mux.HandleFunc("GET /api/audit-logs", s.requireAuth(s.handleAuditLogs))
 	s.mux.HandleFunc("POST /api/system/backup", s.requireRole("admin", s.handleTriggerBackup))
 

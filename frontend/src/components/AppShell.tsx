@@ -87,7 +87,6 @@ const NAV_GROUPS: NavGroup[] = [
       { href: "/notifications", label: "Notifications", icon: BellRing, badgeKey: "notifications" },
       { href: "/guardrails", label: "Guardrail Rules", icon: ShieldAlert },
       { href: "/approvals", label: "Approval Records", icon: ClipboardList, badgeKey: "approvals" },
-      { href: "/logs", label: "Logs", icon: ScrollText },
       { href: "/settings", label: "System Settings", icon: Settings2 },
     ],
   },
@@ -120,7 +119,10 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       return [
         {
           label: "Administration",
-          items: [{ href: "/superadmin", label: "Super Admin", icon: ShieldCheck }],
+          items: [
+            { href: "/superadmin", label: "Super Admin", icon: ShieldCheck },
+            { href: "/logs", label: "System Logs", icon: ScrollText },
+          ],
         },
         ...NAV_GROUPS,
       ];
