@@ -4,7 +4,7 @@
 
 # Jobtex-Finder
 
-**Self-hosted autonomous multi-agent AI job discovery, CV/LinkedIn intelligence, and verifiable application automation platform.**
+**Self-hosted autonomous multi-agent AI job discovery, CV/LinkedIn intelligence, and verifiable application automation platform written in Go (with Next.js 15 / TypeScript & PostgreSQL 16).**
 
 **Live Demo:** [https://jobs.soluotech.com](https://jobs.soluotech.com) · Developed by **Peter Borngreat-Mensah** ([@PipetteGh](https://github.com/PipetteGh))
 
