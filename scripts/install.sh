@@ -120,7 +120,7 @@ if [ ! -f ".env" ] && [ -f ".env.example" ]; then
   echo "  -> Created .env from .env.example"
 fi
 
-echo "[5/5] Building & starting Jobtex-Finder Docker stack..."
+echo "[5/6] Building & starting Jobtex-Finder Docker stack..."
 COMPOSE_FILE="docker-compose.yml"
 if [ "${USE_GHCR:-0}" = "1" ] && [ -f "docker-compose.ghcr.yml" ]; then
   COMPOSE_FILE="docker-compose.ghcr.yml"
@@ -128,6 +128,62 @@ if [ "${USE_GHCR:-0}" = "1" ] && [ -f "docker-compose.ghcr.yml" ]; then
   ${SUDO} docker compose -f "${COMPOSE_FILE}" up -d
 else
   ${SUDO} docker compose -f "${COMPOSE_FILE}" up -d --build
+fi
+
+echo "[6/6] Enabling automatic background startup on system reboot..."
+INSTALL_DIR="$(pwd)"
+if [ "$(uname -s)" = "Darwin" ]; then
+  PLIST_DIR="${HOME}/Library/LaunchAgents"
+  PLIST_PATH="${PLIST_DIR}/com.jobtex.finder.plist"
+  mkdir -p "${PLIST_DIR}" "${INSTALL_DIR}/data/logs"
+  cat > "${PLIST_PATH}" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.jobtex.finder</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-lc</string>
+    <string>open -a Docker || true; for i in \$(seq 1 45); do docker info >/dev/null 2>&1 &amp;&amp; break; sleep 2; done; cd "${INSTALL_DIR}" &amp;&amp; docker compose -f "${COMPOSE_FILE}" up -d</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${INSTALL_DIR}/data/logs/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>${INSTALL_DIR}/data/logs/launchd.err.log</string>
+</dict>
+</plist>
+EOF
+  launchctl unload "${PLIST_PATH}" >/dev/null 2>&1 || true
+  launchctl load "${PLIST_PATH}" >/dev/null 2>&1 || true
+  echo "  -> Installed macOS LaunchAgent (${PLIST_PATH}) for automatic reboot startup."
+elif command -v systemctl >/dev/null 2>&1; then
+  SERVICE_PATH="/etc/systemd/system/jobtex-finder.service"
+  ${SUDO} tee "${SERVICE_PATH}" >/dev/null <<EOF
+[Unit]
+Description=Jobtex-Finder Autonomous Job Discovery Platform
+Requires=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=${INSTALL_DIR}
+ExecStart=/usr/bin/docker compose -f ${COMPOSE_FILE} up -d
+ExecStop=/usr/bin/docker compose -f ${COMPOSE_FILE} down
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  ${SUDO} systemctl daemon-reload || true
+  ${SUDO} systemctl enable jobtex-finder.service || true
+  echo "  -> Installed and enabled Linux systemd service (${SERVICE_PATH}) for automatic reboot startup."
 fi
 
 echo ""

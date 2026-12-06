@@ -93,12 +93,26 @@ if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
     Write-Host "  -> Created .env from .env.example" -ForegroundColor Green
 }
 
-Write-Host "`n[5/5] Starting Jobtex-Finder Docker stack..." -ForegroundColor White
+Write-Host "`n[5/6] Starting Jobtex-Finder Docker stack..." -ForegroundColor White
 if ($UseGHCR -and (Test-Path "docker-compose.ghcr.yml")) {
     docker compose -f docker-compose.ghcr.yml pull
     docker compose -f docker-compose.ghcr.yml up -d
 } else {
     docker compose up -d --build
+}
+
+Write-Host "`n[6/6] Enabling automatic background startup on Windows reboot..." -ForegroundColor White
+$autostartScript = Join-Path $PSScriptRoot "enable-autostart.ps1"
+if (Test-Path $autostartScript) {
+    try {
+        if ($UseGHCR) {
+            & $autostartScript -Mode Docker -UseGHCR
+        } else {
+            & $autostartScript -Mode Docker
+        }
+    } catch {
+        Write-Host "  [WARN] Could not auto-register startup task: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
 }
 
 Write-Host ""

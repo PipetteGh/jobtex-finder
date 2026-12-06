@@ -90,6 +90,36 @@ Double-click **`start.bat`** (or run `.\start.bat` from PowerShell). It launches
 
 ---
 
+## Automatic Background Startup on Reboot (System Service)
+
+All Docker containers are configured with `restart: unless-stopped`, AND the installers automatically register an OS-native background service so Jobtex-Finder restarts silently on every reboot:
+
+- **Windows (Task Scheduler background service):**
+  - Enabled automatically by `scripts/install.ps1` (Docker mode).
+  - To enable for a **local non-Docker** install:
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Mode Local
+    ```
+  - To enable for **Docker** manually:
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Mode Docker
+    ```
+  - To remove auto-start:
+    ```powershell
+    powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Disable
+    ```
+  - Logs are written silently to `data\logs\`.
+
+- **Linux (`systemd` service):**
+  - `scripts/install.sh` automatically installs and enables `/etc/systemd/system/jobtex-finder.service` (`After=docker.service`).
+  - Manage with: `sudo systemctl status jobtex-finder` / `sudo systemctl disable jobtex-finder`.
+
+- **macOS (`launchd` LaunchAgent):**
+  - `scripts/install.sh` automatically installs and loads `~/Library/LaunchAgents/com.jobtex.finder.plist` (`RunAtLoad=true`).
+  - Disable with: `launchctl unload ~/Library/LaunchAgents/com.jobtex.finder.plist`.
+
+---
+
 ## HTTPS / Reverse Proxy Guidance (Production)
 Keep `JOBTEX_BIND_ADDR=127.0.0.1` and place **Caddy**, **Nginx**, or **Traefik** in front with TLS certificates, setting:
 ```env
