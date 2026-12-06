@@ -20,54 +20,55 @@
 
 ---
 
-Jobtex-Finder is a **self-hosted, multi-tenant autonomous multi-agent recruitment automation platform** designed for job seekers across **all professions, industries, and countries worldwide** (Canada, Germany, UK, Netherlands, Italy, Luxembourg, Denmark, Greece, Jordan, Türkiye, Europe, North America, MENA, and global remote hubs). Rather than a single-prompt chat wrapper, Jobtex-Finder runs a genuine PostgreSQL-backed closed-loop engine—coordinating a **Main Brain**, **Goal Agent**, **Planner**, **N concurrent Worker goroutines**, an isolated **4-slot Playwright Chromium browser microservice**, **Gmail TLS IMAP Auto-OTP & Follow-Up Completion**, and an **independent Verification Auditor** that requires concrete proof before marking any application submitted.
+Jobtex-Finder is a **self-hosted, multi-tenant autonomous multi-agent recruitment automation platform** designed for job seekers across **all professions, industries, and countries worldwide** (Ghana, Canada, USA, Germany, UK, Netherlands, Italy, Luxembourg, Denmark, Greece, Jordan, Türkiye, Europe, North America, MENA, and global remote hubs). Rather than a single-prompt chat wrapper, Jobtex-Finder runs a genuine PostgreSQL-backed closed-loop engine—coordinating a **Main Brain**, **Goal Agent**, **Prompt-Goal-Refiner**, **Planner**, **8 concurrent Worker goroutines**, an isolated **Playwright + Camoufox Stealth Browser microservice**, **Gmail TLS IMAP Auto-OTP & Follow-Up Completion**, and an **independent Verification Auditor** that requires concrete proof before marking any application submitted.
 
-- **True Multi-Tenant User Isolation + Public Registration with 6-Digit Email OTP** — Each account owns strictly isolated tasks, dashboard KPIs, applications, approvals, vacancies, notifications, chat conversations, SSE live activity streams, and candidate profiles. When an admin enables **Allow Registration** in Settings, new users verify their email with a 6-digit TLS SMTP OTP code and step through an interactive **5-step `shadcn/ui` Onboarding Wizard**.
-- **Connected Gmail Auto-OTP & Post-Application Follow-Up Completion** — Connect a Gmail App Password (AES-256-GCM encrypted) so Greenhouse/ATS verification security codes are automatically matched strictly to the target employer over TLS IMAP (`BODY.PEEK`, zero cross-employer theft) and submitted into the kept-alive browser session, while a background watcher automatically opens and completes employer follow-up continuation links using the exact position's tailored CV & Cover Letter.
-- **Hands-Free `Auto-Approve & Consent All` or Manual Review Mode** — Switch seamlessly between human-in-the-loop review and hands-free auto-consent mode (with zero pending approval clutter, ironclad zero-payment checkout guardrails, and clean CAPTCHA logging without ever bypassing anti-bot gates).
-- **Grounded Per-Vacancy CV, Work Experience & Cover Letter Tailoring** — Dynamically tailors the headline/tag, professional summary, verified skill order, **work-experience role framing & vacancy-aligned task bullets**, and EN/DE cover letters per job while keeping Education, LinkedIn, Email, Phone, Country, Company Names, and Employment Dates 100% immutable and factual—always uploaded with professional dynamic filenames (`CV_<FirstName>_<LastName>.pdf` & `Cover_Letter_<FirstName>_<LastName>.pdf`).
-- **650+ Default-Seeded Global Portals & Live Direct ATS Feeds** — Ships out of the box with **651+ curated portals** seeded automatically into PostgreSQL on every fresh startup (including Canada, Italy, Luxembourg, Jordan, Germany, UK, Netherlands, Denmark, Greece, Türkiye, Europe, and Global remote boards) plus live direct ATS adapters (`ca_direct`, `it_direct`, `lu_direct`, `jo_direct`, `de_direct`, `nl_direct`, `dk_direct`, `gr_direct`, `tr_direct`, `uk_ashby`, `uk_greenhouse`, `ashby`, `greenhouse`, `lever`, `workable`, `arbeitnow`, `remotive`, `remoteok`, `smartrecruiters`).
-- **Persistent Execution Checkpointing & Auto-Resume Watchdog** — Records durable checkpoints (`execution_checkpoints`) across tasks, workers, and applications; if the system restarts, network drops, or an LLM disconnects, the Resilience Watchdog automatically resumes from the exact saved checkpoint until the goal is achieved.
-- **Verifiable Receipts, Bulk Actions & Task-Scoped ARTEX Graph Explorer** — Applications transition to `submitted` (immutable in PostgreSQL) **only** with concrete employer confirmation proof; manage applications with multi-select bulk **Retry / Withdraw / Delete**; and inspect per-task ARTEX Exploration Graphs + universal profession-agnostic self-learning `SKILL.md` playbooks (`universal-job-application-learner`, `universal-form-learner`, `greenhouse-otp-coordinator`, `gmail-application-followup`).
+- **True Multi-Tenant User Isolation + Super Admin Console (`/superadmin`)** — Every registered account owns strictly isolated candidate profiles, CVs, tasks, applications, approvals, vacancies, notifications, chat threads, browser sessions, audit logs, and LLM API keys. A dedicated **Super Admin** role (`admin` / `Pa$$@w0rd`, strictly restricted with `403 Forbidden` for ordinary users) provides platform-wide KPIs, per-user **Stats & CVs** drill-downs (Submitted, Unsubmitted, Errors/Uncertain, Candidate CVs, per-application CV & Cover Letter PDF viewers, connected LLMs & API keys, password management), and **`ipwho.is` Visitor IP & Page/Action Analytics**.
+- **Per-User Multi-LLM Providers with Super Admin Default Fallback** — Each user connects their own LLM provider(s) & AES-256-GCM encrypted API keys in `/providers`. If a user has not configured an active LLM of their own, Jobtex automatically falls back to the Super Admin's active default LLM.
+- **New-User & New-Device Onboarding Wizard** — Automatically welcomes newly registered users and returning users signing in on a new device with a 5-step `shadcn/ui` setup flow covering identity, Master CV upload, approval mode, and connecting Google/Gmail (with a clear explanation of why Gmail Auto-OTP & follow-up completion matter).
+- **Streamlined Task Creation, Unlimited Applications & Action-Capable Chat** — Create campaigns with just **Task Name**, **Description**, and a **Prompt-Refined Job Search Goal** (powered by `prompt-goal-refiner`), apply to **unlimited** matching roles by default (no 30-job cap), search **all 651+ seeded portals + Open Web Search** (`discover_web_search`), or issue direct job-application directives right inside `/chat`.
+- **Camoufox Stealth Browser, Self-Healing, Screen Intelligence & AI Self-Improvement** — Pairs Playwright Chromium with a **Camoufox** anti-detect Firefox bridge (`camoufox-stealth-browser`), plus autonomous skills for **Self-Healing Error Recovery**, **Screen Intelligence**, **AI Self-Improvement**, **Open-Web Job Portal Discovery**, and **Loopy** continuous verification (`LOOPS.md` + 20+ built-in `SKILL.md` playbooks).
+- **Connected Gmail Auto-OTP & Post-Application Follow-Up Completion** — Server-side IMAP subject search (`"Complete your application"`, employer security codes) automatically retrieves OTPs and completes follow-up continuation emails (e.g., JOIN.com) using the exact tailored CV & Cover Letter.
+- **Cross-Platform Automated Installers & Reboot Background Services (Windows, macOS & Linux)** — One-command installers (`scripts/install.ps1` for Windows, `scripts/install.sh` for macOS & Linux) automatically install missing host prerequisites (`curl`, `git`, `python3`, `docker`, `docker compose`) and register OS-native background auto-start services (Windows Task Scheduler, Linux `systemd`, macOS `launchd`) so Jobtex-Finder restarts silently on every reboot.
 
 ---
 
-## Quick Start
+## Quick Start (Windows, macOS & Linux)
 
-### Option A — Pre-Built GitHub Container Registry (GHCR) Packages (Fastest)
+All installers automatically install missing prerequisites (`curl`, `git`, `python3`, `docker`, `docker compose`), start the stack on port **`9387`**, and enable **automatic background startup on reboot**.
 
-Jobtex-Finder automatically publishes multi-arch container images to GitHub Packages on every push to `main` and release tag (`v*`):
-- `ghcr.io/pipettegh/jobtex-finder:latest` (Go Core Orchestrator + built-in 12-skill playbook library)
-- `ghcr.io/pipettegh/jobtex-finder-frontend:latest` (Next.js 15 Light-Mode Dashboard)
-- `ghcr.io/pipettegh/jobtex-finder-browser:latest` (Isolated Playwright Chromium Microservice)
+### Windows (PowerShell)
+```powershell
+git clone https://github.com/PipetteGh/jobtex-finder.git
+cd jobtex-finder
 
+# Automated Docker install + Windows reboot background service:
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
+
+# Or pull pre-built images directly from GHCR (fastest):
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR
+```
+> **No Docker on Windows?** Double-click **`start.bat`** to run locally with Embedded PostgreSQL 16 (`http://localhost:3000`), or run `powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Mode Local` to run silently in the background on every reboot.
+
+### macOS & Linux
 ```bash
 git clone https://github.com/PipetteGh/jobtex-finder.git
 cd jobtex-finder
-./scripts/init.sh
-docker compose -f docker-compose.ghcr.yml pull
-docker compose -f docker-compose.ghcr.yml up -d
+
+# Auto-installs missing prerequisites, builds/starts Docker stack, and enables launchd (macOS) / systemd (Linux) reboot service:
+bash ./scripts/install.sh
+
+# Or pull pre-built GHCR images (fastest):
+USE_GHCR=1 bash ./scripts/install.sh
 ```
 
-### Option B — Build Locally with Docker Compose
+### Default Access & Super Admin Login
+- **Web Interface:** `http://localhost:9387` *(or `http://localhost:3000` in local dev mode)*
+- **Super Admin Console:** `http://localhost:9387/superadmin`
+- **Username:** `admin` *(or `admin@jobtex.local`)*
+- **Password:** `Pa$$@w0rd`
 
-```bash
-git clone https://github.com/PipetteGh/jobtex-finder.git
-cd jobtex-finder
-./scripts/init.sh          # Generates .env with strong random Postgres/Redis/Browser secrets
-./scripts/start.sh         # Builds & starts PostgreSQL 16 (pgvector), Redis 7, Playwright, Go Engine & Next.js UI
-```
-
-Open **`http://localhost:9387/setup`** and paste the one-time setup token printed in backend logs:
-
-```bash
-docker compose logs backend | grep "Setup token"
-```
-
-### Option C — Local Source Run (Zero External DB Required — Uses Embedded PostgreSQL 16)
-
-- **Windows**: Double-click **`start.bat`** (launches Playwright Browser Service on `:9388`, Go Core Engine with Embedded PostgreSQL 16 on `:9387`, and Next.js 15 Dashboard on `:3000`).
-- **Linux / macOS**: Run **`./scripts/dev.sh`**.
+> Pre-built multi-arch images are published automatically to GitHub Container Registry on every push to `main`:
+> `ghcr.io/pipettegh/jobtex-finder:latest`, `ghcr.io/pipettegh/jobtex-finder-frontend:latest`, `ghcr.io/pipettegh/jobtex-finder-browser:latest`.
 
 ---
 
@@ -89,30 +90,32 @@ Jobtex-Finder lets you mix local open-weights models and frontier cloud APIs acr
 
 ## Screenshots
 
-All screenshots below were captured directly from a running full-stack Jobtex-Finder deployment (real PostgreSQL 16 + Go Orchestration Engine + Playwright Chromium Microservice + Next.js 15 `shadcn/ui` AI SDK Dashboard) executing a live autonomous campaign.
+All screenshots below were freshly captured directly from the live full-stack Jobtex-Finder deployment (PostgreSQL 16 + Go Orchestration Engine + Playwright/Camoufox Microservice + Next.js 15 `shadcn/ui` Dashboard).
 
-| Overview Dashboard (Multi-Tenant KPIs, Recharts & Live Traces) | Applications (Multi-Select Bulk Retry/Delete & Verified Receipts) |
+| Super Admin Console (Users, CVs, LLM Keys & `ipwho.is` Visitors) | New-User & New-Device Onboarding Wizard (Gmail Auto-OTP Rationale) |
 | --- | --- |
-| ![Overview Dashboard](screenshots/overview.png) | ![Applications & Bulk Actions](screenshots/applications.png) |
-| **Task-Scoped ARTEX Exploration Graph Explorer** | **Settings (Gmail Auto-OTP, Follow-Ups, Auto-Approve All & Registration)** |
-| ![Task Graph Explorer](screenshots/graph-explorer.png) | ![Settings & Gmail Auto-OTP](screenshots/settings.png) |
+| ![Super Admin Console](screenshots/superadmin.png) | ![Onboarding Wizard](screenshots/onboarding.png) |
+| **Streamlined Task Creation (Prompt-Refined Goal & Open-Web Search)** | **Action-Capable Multi-Agent Chat** |
+| ![Streamlined Tasks](screenshots/tasks.png) | ![Multi-Agent Chat](screenshots/chat.png) |
 
 <details>
-<summary><strong>View 13 More Live Screenshots (2-Step Registration OTP, Tasks & Checkpoints, 651+ Global Portals, Universal Self-Learning Skills, Candidate & LinkedIn, Jobs, AI Agents Studio, Chat, Providers, LLM Records, Tools, Guardrails, Executions, Live Activity)</strong></summary>
+<summary><strong>View 15 More Live Screenshots (Overview, Applications, Multi-LLM Providers, 20+ Self-Learning Skills, 651+ Portals, Settings, Graph Explorer, Registration OTP, Candidate & LinkedIn, Jobs, AI Agents Studio, LLM Records, Tools, Guardrails, Executions, Live Activity)</strong></summary>
 
 <br />
 
-| Public Self-Registration with 6-Digit Email OTP | Autonomous Tasks (Templates, Checkpoints & `/btw`) |
+| Overview Dashboard (Multi-Tenant KPIs & Live Activity) | Applications (Bulk Retry/Delete & Verified Receipts) |
 | --- | --- |
-| ![Registration Email OTP](screenshots/register-otp.png) | ![Tasks & Steering](screenshots/tasks.png) |
-| **651+ Default-Seeded Global Portals (CA, IT, LU, JO, DE, UK, NL, DK, GR, TR)** | **Universal Self-Learning Skills (`universal-form-learner`, `gmail-followup`)** |
-| ![Global Portal Directory](screenshots/portals.png) | ![Skills Library](screenshots/skills-mcp.png) |
+| ![Overview Dashboard](screenshots/overview.png) | ![Applications & Bulk Actions](screenshots/applications.png) |
+| **Per-User Multi-LLM Providers & Super Admin Fallback** | **20+ Built-In Skills (Camoufox, Self-Healing, Screen Intelligence, Loopy)** |
+| ![Multi-LLM Providers](screenshots/providers.png) | ![Skills Library](screenshots/skills-mcp.png) |
+| **651+ Default-Seeded Global Portals & Open Web Discovery** | **Settings (Gmail Auto-OTP, Follow-Ups, Auto-Approve All & Registration)** |
+| ![Global Portal Directory](screenshots/portals.png) | ![Settings & Gmail Auto-OTP](screenshots/settings.png) |
+| **Task-Scoped ARTEX Exploration Graph Explorer** | **Public Self-Registration with 6-Digit Email OTP** |
+| ![Task Graph Explorer](screenshots/graph-explorer.png) | ![Registration Email OTP](screenshots/register-otp.png) |
 | **Candidate Profile, CV & Work Experience Tailoring** | **AI Agents Studio (`@shadcn/helpers/ai-sdk`)** |
 | ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) | ![AI Agents Studio](screenshots/agents-studio.png) |
-| **Multi-Agent Chat (Per-User Isolated)** | **Job Opportunities & 8-Factor Weighted Match Breakdown** |
-| ![Multi-Agent Chat](screenshots/chat.png) | ![Job Opportunities](screenshots/jobs.png) |
-| **Multi-LLM Provider Router & Role Routing** | **Token Usage, Cache-Hit Rate & LLM Wire Records** |
-| ![Multi-LLM Providers](screenshots/providers.png) | ![Token Usage & LLM Records](screenshots/llm-records.png) |
+| **Job Opportunities & 8-Factor Weighted Match Breakdown** | **Token Usage, Cache-Hit Rate & LLM Wire Records** |
+| ![Job Opportunities](screenshots/jobs.png) | ![Token Usage & LLM Records](screenshots/llm-records.png) |
 | **Tools Governance & Live Invocation Counts** | **Guardrails & Interception Policy Rules** |
 | ![Tools Governance](screenshots/tools.png) | ![Guardrails Rules](screenshots/guardrails.png) |
 | **Unified Tool Execution Ledger** | **Live SSE Activity Stream & Shared Traces** |
@@ -217,60 +220,31 @@ sequenceDiagram
 - **Live Direct ATS & Open-Menu Playwright Automation**: Built-in live adapters (`ca_direct`, `it_direct`, `lu_direct`, `jo_direct`, `de_direct`, `nl_direct`, `dk_direct`, `gr_direct`, `tr_direct`, `uk_ashby`, `uk_greenhouse`, `arbeitnow`, `remotive`, `remoteok`, `greenhouse`, `lever`, `workable`, `ashby`, `smartrecruiters`) paired with Open-Menu-First React-Select dropdown handling, custom-domain Tellent Recruitee `/c/new` detection, Cookiebot dismissal, a 4-slot concurrency gate, and immutable `submitted` receipts.
 - **8-Factor Weighted Matching (All Professions)**: Configurable scoring (Tech/Skills 25%, Experience 20%, Responsibilities 15%, Education 10%, Certifications 10%, Languages 10%, Location 5%, Seniority 5%) that adapts dynamically to any profession or industry.
 
-### Multi-Tenant Isolation, Email OTP Registration & Resilient Checkpointing
-- **Strict Per-User Isolation**: Every registered account gets its own private candidate profile, dashboard KPIs, tasks, applications, approvals, notifications, chat threads, SSE live activity stream, and task-scoped Exploration Graph.
-- **Public Self-Registration with 6-Digit Email OTP + `shadcn/ui` Onboarding**: Admin toggle (`Allow Registration`, default OFF) gates `/register`, which sends a 6-digit SHA-256-hashed 10-minute OTP via TLS SMTP before activating the account and launching the 5-step onboarding wizard.
-- **Gmail Auto-OTP & Post-Application Follow-Up Skill**: Strict employer-matched TLS IMAP OTP polling (`excludeCodes` skipping, zero cross-employer theft, zero pending approvals under `auto_consent_all`) plus a 3-minute background watcher that opens employer continuation emails and completes remaining forms using that position's tailored CV & Cover Letter.
+### Multi-Tenant Isolation, Super Admin Console, Per-User LLMs & Resilient Checkpointing
+- **Strict Per-User Isolation**: Every registered account gets its own private candidate profile, dashboard KPIs, tasks, applications, approvals, notifications, chat threads, browser sessions, audit logs, LLM providers, SSE live activity stream, and task-scoped Exploration Graph.
+- **Super Admin Console (`/superadmin`)**: Strictly gated to `role === "superadmin"` (`403 Forbidden` for all ordinary users). View platform totals, per-user **Stats & CVs** (successful submitted, unsubmitted, failed/uncertain applications, candidate CVs, inline CV & Cover Letter PDF viewers per job, connected LLM providers & revealable API keys, password management), and live **`ipwho.is` Visitor IP, Geolocation, Pages & Actions** analytics.
+- **Per-User LLM Isolation + Super Admin Default Fallback**: Each user connects their own LLM API key(s) in `/providers`; if and only if a user has no enabled LLM of their own, their tasks and chats automatically fall back to the Super Admin's active default LLM.
+- **New-User & New-Device Onboarding + 6-Digit Email OTP Registration**: Admin toggle (`Allow Registration`, default OFF) gates `/register` with 6-digit TLS SMTP OTP verification; new users and returning users on new devices are automatically guided through the 5-step onboarding wizard including Google/Gmail setup.
+- **Gmail Auto-OTP & Post-Application Follow-Up Skill**: Server-side IMAP subject search (`"Complete your application"`, employer verification codes) automatically enters OTPs and completes follow-up continuation emails using that position's tailored CV & Cover Letter.
 - **Persistent Execution Checkpoints & Auto-Resume Watchdog**: Stores durable `execution_checkpoints` in PostgreSQL; automatically detects transient network, browser, or LLM outages and resumes interrupted steps from their exact saved checkpoint every 30s until the goal is achieved.
 
-### Platform, `skills.sh` Sandbox & MCP
-- **`shadcn/ui` AI SDK Studio**: Built with `@shadcn/helpers/ai-sdk`, `@ai-sdk/react`, and official shadcn AI Elements (`Message`, `MessageScroller`, `Trace`, `Card`, `Tabs`, `Badge`) supporting streaming reasoning traces and interactive tool approvals.
-- **12 Built-In On-Disk Skill Playbooks, Runtime Metering & `skills.sh` Sandbox**: Ships 12 clean-room `SKILL.md` playbooks (+ multi-file `references/`) under [`skills/`](skills/) (including Playwright browser/session ops, third-party skill security audit, CV/LinkedIn reconciliation, ATS resume optimization, DACH cover letters, vacancy matching, verification auditing, interview prep, and recruiter email triage). Supports authoring/editing files inline, uploading `.md` or `.zip` skill bundles, per-agent role visibility toggles, live `skill_usage` metering & evidence-backed **Skill Gaps**, plus `skills.sh` & GitHub sandboxed discovery/install.
+### Platform, Camoufox Stealth, 20+ Autonomous Skills & MCP
+- **Camoufox Stealth Browser & Playwright Hybrid**: Combines fast Playwright Chromium with a `camoufox_bridge.py` stealth Firefox worker (`camoufox-stealth-browser`), media/tracker blocking for speed, and strict non-bypass CAPTCHA/Security-Check pausing.
+- **20+ Built-In On-Disk Skill Playbooks & `skills.sh` Sandbox**: Ships 20+ clean-room `SKILL.md` playbooks under [`skills/`](skills/) including `prompt-goal-refiner`, `web-job-portal-discovery`, `camoufox-stealth-browser`, `ai-self-improving-skills`, `self-healing-error-recovery`, `screen-intelligence`, `voltagent-browser-application-suite`, `loopy`, `universal-form-learner`, `gmail-application-followup`, and `greenhouse-otp-coordinator`.
 - **MCP Integration**: Supports Streamable HTTP, SSE, and Stdio MCP servers with per-tool allow/disable policies and cryptographic nonce untrusted-output framing.
 
 ---
 
-## Installation
+## Installation & Automatic Reboot Startup
 
-### Option 1 — One-Click Docker Bootstrap
+Jobtex-Finder runs on **Windows**, **macOS**, and **Linux** and automatically configures background startup on reboot:
 
-```bash
-./scripts/init.sh
-./scripts/start.sh
-```
+- **Windows (Docker + Task Scheduler):** `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1` *(add `-UseGHCR` for pre-built images)*
+- **Windows (Local No-Docker + Background Reboot Service):** `powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Mode Local` *(or double-click `start.bat`)*
+- **macOS (Docker + `launchd` LaunchAgent):** `bash ./scripts/install.sh` *(or `USE_GHCR=1 bash ./scripts/install.sh`)*
+- **Linux (Docker + `systemd` Service):** `bash ./scripts/install.sh` *(or `USE_GHCR=1 bash ./scripts/install.sh`)*
 
-### Option 2 — Manual Docker Compose
-
-```bash
-cp .env.example .env
-# Edit .env and set strong POSTGRES_PASSWORD, REDIS_PASSWORD, and JOBTEX_BROWSER_SERVICE_TOKEN
-docker compose up -d --build
-```
-
-Services bound safely to loopback (`127.0.0.1:9387`) by default:
-- `postgres` (`pgvector/pgvector:pg16`)
-- `redis` (`redis:7-alpine`)
-- `browser-service` (isolated Playwright Chromium microservice)
-- `backend` (Go orchestration engine + reverse proxy to frontend)
-- `frontend` (Next.js 15 production server)
-
-### Option 3 — Local Build From Source (Go 1.24+, Node 22+, Embedded PG16)
-
-```bash
-# 1. Build Playwright Browser Service
-cd browser-service && npm install && npm run build
-
-# 2. Build Next.js Frontend
-cd ../frontend && npm install && npm run build
-
-# 3. Build Go Orchestration Engine
-cd ../backend && go build -o jobtex ./cmd/jobtex
-
-# 4. Run full local stack (Embedded PostgreSQL 16 — no external DB needed!)
-cd .. && ./scripts/dev.sh    # or start.bat on Windows
-```
-
-See [INSTALLATION.md](INSTALLATION.md) for full prerequisite details.
+See [INSTALLATION.md](INSTALLATION.md) for full Windows, macOS, and Linux instructions, prerequisite auto-installation details, and service management commands.
 
 ---
 
