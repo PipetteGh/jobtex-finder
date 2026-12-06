@@ -89,7 +89,21 @@ if (-not $Docker) {
         Write-Host "  [OK] Environment configuration ready." -ForegroundColor Green
     }
 
-    Write-Host "`n[3/6] Building Go backend (with Embedded PostgreSQL 16)..." -ForegroundColor White
+    Write-Host "`n[3/6] Stopping any running Jobtex services & building Go backend (Embedded PostgreSQL 16)..." -ForegroundColor White
+    # Stop previously running local backend/frontend/browser-service so upgrades overwrite binaries & restart cleanly
+    Get-Process -Name "jobtex" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    foreach ($p in @(3000, 9387, 9388)) {
+        try {
+            $conns = Get-NetTCPConnection -LocalPort $p -State Listen -ErrorAction SilentlyContinue
+            foreach ($c in $conns) {
+                if ($c.OwningProcess -and $c.OwningProcess -gt 4) {
+                    Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue
+                }
+            }
+        } catch {}
+    }
+    Start-Sleep -Seconds 1
+
     Push-Location (Join-Path $RootDir "backend")
     try {
         go build -o jobtex.exe ./cmd/jobtex
