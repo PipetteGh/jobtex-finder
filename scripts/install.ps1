@@ -165,7 +165,17 @@ if (-not $Docker) {
     if ($ready) {
         Write-Host "  [OK] Backend API & Embedded PostgreSQL 16 are online!" -ForegroundColor Green
     } else {
-        Write-Host "  [INFO] Services are still warming up in the background. Check data\logs\ if needed." -ForegroundColor Yellow
+        Write-Host "  [WARN] Backend did not respond on http://127.0.0.1:9387/api/health within 60s." -ForegroundColor Yellow
+        $errLog = Join-Path $RootDir "data\logs\backend.err.log"
+        $outLog = Join-Path $RootDir "data\logs\backend.out.log"
+        if ((Test-Path $errLog) -and ((Get-Item $errLog).Length -gt 0)) {
+            Write-Host "  --- backend.err.log ---" -ForegroundColor Red
+            Get-Content $errLog -Tail 25 | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+        }
+        if ((Test-Path $outLog) -and ((Get-Item $outLog).Length -gt 0)) {
+            Write-Host "  --- backend.out.log ---" -ForegroundColor Yellow
+            Get-Content $outLog -Tail 15 | ForEach-Object { Write-Host "  $_" -ForegroundColor Yellow }
+        }
     }
 
     Write-Host ""
