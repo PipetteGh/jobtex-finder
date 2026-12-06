@@ -101,6 +101,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [showLanding, setShowLanding] = useState(false);
   const [dark, setDark] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState(0);
   const [navCounts, setNavCounts] = useState<{
     tasksToday: number;
@@ -352,12 +353,22 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="h-screen overflow-hidden flex bg-background text-foreground">
-      {/* Grouped Collapsible Sticky Sidebar */}
+    <div className="h-screen overflow-hidden flex bg-background text-foreground relative">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/50 backdrop-blur-[1px] md:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+
+      {/* Grouped Collapsible Sticky Sidebar (Slide-over Drawer on Mobile, Sticky on md+) */}
       <aside
         className={`${
-          collapsed ? "w-16" : "w-60"
-        } h-screen shrink-0 border-r border-sidebar-border bg-sidebar flex flex-col transition-[width] duration-150`}
+          collapsed ? "md:w-16" : "md:w-60"
+        } w-64 h-screen shrink-0 border-r border-sidebar-border bg-sidebar flex flex-col transition-all duration-150 fixed inset-y-0 left-0 z-40 md:static ${
+          mobileNavOpen ? "translate-x-0" : "-translate-x-full md:translate-x-0"
+        }`}
       >
         <div className="h-12 px-3.5 flex items-center gap-2.5 border-b border-sidebar-border">
           <Link href="/" className="flex items-center gap-2.5 min-w-0">
@@ -380,6 +391,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
                   <Link
                     key={href}
                     href={href}
+                    onClick={() => setMobileNavOpen(false)}
                     title={collapsed ? label : undefined}
                     className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-[13px] transition-colors ${
                       active
@@ -457,8 +469,19 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
       {/* Main Content Area with Sticky Top Bar & Independent Scroll */}
       <div className="flex-1 min-w-0 h-screen overflow-y-auto flex flex-col">
         <header className="h-12 shrink-0 border-b border-border bg-background/95 backdrop-blur px-4 flex items-center justify-between gap-3 sticky top-0 z-20">
-          <div className="flex items-center gap-2.5">
-            <Button variant="ghost" size="icon-sm" onClick={() => setCollapsed((v) => !v)} title="Toggle sidebar">
+          <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              onClick={() => {
+                if (typeof window !== "undefined" && window.innerWidth < 768) {
+                  setMobileNavOpen((v) => !v);
+                } else {
+                  setCollapsed((v) => !v);
+                }
+              }}
+              title="Toggle sidebar"
+            >
               <PanelLeft className="w-4 h-4" />
             </Button>
             <div className="h-4 w-px bg-border" />
@@ -490,7 +513,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         </header>
 
         <main className="flex-1 min-w-0 overflow-x-hidden">
-          <div className="max-w-[1440px] mx-auto p-6">{children}</div>
+          <div className="max-w-[1440px] mx-auto p-3 sm:p-5 lg:p-6">{children}</div>
         </main>
       </div>
 

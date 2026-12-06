@@ -18,12 +18,14 @@ import {
   LogIn,
   Mail,
   MailCheck,
+  Menu,
   Play,
   Radio,
   ShieldCheck,
   Sparkles,
   Terminal,
   UserPlus,
+  X,
   Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -188,6 +190,7 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
   const [scenarioIdx, setScenarioIdx] = useState(0);
   const [visibleSteps, setVisibleSteps] = useState(6);
   const [activeShotIdx, setActiveShotIdx] = useState(0);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     apiFetch("/api/visitors/track", {
@@ -216,15 +219,16 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
   const activeShot = SHOWCASE_SHOTS[activeShotIdx];
 
   return (
-    <div className="min-h-screen bg-background text-foreground flex flex-col">
+    <div className="min-h-screen w-full overflow-x-hidden bg-background text-foreground flex flex-col">
       {/* Sticky Top Navigation */}
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-background/90 backdrop-blur">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
-          <Link href="/" className="flex items-center gap-2.5">
-            <img src="/logo.svg" alt="Jobtex-Finder" className="w-8 h-8 rounded-lg shadow-sm" />
+      <header className="sticky top-0 z-30 border-b border-border/80 bg-background/95 backdrop-blur">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
+          <Link href="/" className="flex items-center gap-2 min-w-0 shrink-0">
+            <img src="/logo.svg" alt="Jobtex-Finder" className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow-sm shrink-0" />
             <div className="leading-tight">
-              <span className="font-extrabold text-base tracking-tight">JOBTEX-FINDER</span>
-              <span className="hidden sm:block text-[10px] text-muted-foreground font-medium">
+              <span className="font-extrabold text-sm sm:text-base tracking-tight whitespace-nowrap">JOBTEX</span>
+              <span className="hidden xs:inline sm:inline font-extrabold text-sm sm:text-base tracking-tight whitespace-nowrap">-FINDER</span>
+              <span className="hidden md:block text-[10px] text-muted-foreground font-medium">
                 Autonomous Recruitment Platform
               </span>
             </div>
@@ -254,19 +258,59 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
             </a>
           </nav>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <Link href="/login">
-              <Button variant="ghost" size="sm" className="text-xs">
-                <LogIn className="w-3.5 h-3.5 mr-1.5" /> Login
+              <Button variant="ghost" size="sm" className="text-xs px-2 sm:px-3 h-8">
+                <LogIn className="hidden sm:inline w-3.5 h-3.5 mr-1.5" /> Login
               </Button>
             </Link>
             <Link href={joinHref}>
-              <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white text-xs shadow-sm">
-                <UserPlus className="w-3.5 h-3.5 mr-1.5" /> {allowRegistration ? "Join Now" : "Get Started"}
+              <Button size="sm" className="bg-teal-600 hover:bg-teal-700 text-white text-xs px-2.5 sm:px-3.5 h-8 shadow-sm whitespace-nowrap">
+                <UserPlus className="hidden sm:inline w-3.5 h-3.5 mr-1.5" /> {allowRegistration ? "Join" : "Start"}
+                <span className="hidden sm:inline">{allowRegistration ? " Now" : ""}</span>
               </Button>
             </Link>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="lg:hidden h-8 w-8"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              aria-label="Toggle navigation menu"
+            >
+              {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+            </Button>
           </div>
         </div>
+
+        {/* Mobile / Tablet Dropdown Menu */}
+        {mobileMenuOpen && (
+          <div className="lg:hidden border-t border-border bg-background px-4 py-3 space-y-2 text-xs font-medium">
+            <div className="grid grid-cols-2 gap-2">
+              <a href="#demo" onClick={() => setMobileMenuOpen(false)} className="py-1.5 text-muted-foreground hover:text-foreground">Live Demo</a>
+              <a href="#screenshots" onClick={() => setMobileMenuOpen(false)} className="py-1.5 text-muted-foreground hover:text-foreground">Screenshots</a>
+              <a href="#capabilities" onClick={() => setMobileMenuOpen(false)} className="py-1.5 text-muted-foreground hover:text-foreground">Capabilities</a>
+              <a href="#global" onClick={() => setMobileMenuOpen(false)} className="py-1.5 text-muted-foreground hover:text-foreground">Global Coverage</a>
+              <a href="#contact" onClick={() => setMobileMenuOpen(false)} className="py-1.5 text-muted-foreground hover:text-foreground">Contact</a>
+              <a
+                href="https://github.com/PipetteGh/jobtex-finder/issues/new"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="py-1.5 inline-flex items-center gap-1 text-amber-600 dark:text-amber-400"
+              >
+                <Bug className="w-3.5 h-3.5" /> Report Issue
+              </a>
+              <a
+                href="https://github.com/PipetteGh/jobtex-finder"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="py-1.5 inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
+              >
+                <Github className="w-3.5 h-3.5" /> GitHub Repo
+              </a>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Split AG-UI Hero Section */}
@@ -281,7 +325,7 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
                 On-Site · Hybrid · Remote · All Continents · Near-Zero AI Tokens
               </div>
 
-              <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight leading-[1.1]">
+              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12]">
                 Give One Command.{" "}
                 <span className="bg-gradient-to-r from-teal-600 to-cyan-500 dark:from-teal-400 dark:to-cyan-300 bg-clip-text text-transparent">
                   Autonomous Agents
@@ -394,14 +438,14 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
                             </span>
                             <span className="text-[11px] font-sans font-semibold text-foreground">{ev.actor}</span>
                           </div>
-                          <div className="text-[11px] font-sans text-muted-foreground leading-snug">{ev.text}</div>
+                          <div className="text-[11px] font-sans text-muted-foreground leading-snug break-words">{ev.text}</div>
                         </div>
                       </div>
                     ))}
                   </div>
 
                   {/* Live State Snapshot Bar */}
-                  <div className="grid grid-cols-4 gap-2 pt-1 border-t border-border/70 text-center">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-border/70 text-center">
                     <div className="rounded-lg bg-muted/40 py-2 px-1">
                       <div className="text-sm font-bold">{scenario.metrics.discovered}</div>
                       <div className="text-[10px] text-muted-foreground">Discovered</div>
