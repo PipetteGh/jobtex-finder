@@ -219,9 +219,9 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
   const activeShot = SHOWCASE_SHOTS[activeShotIdx];
 
   return (
-    <div className="min-h-screen w-full overflow-x-hidden bg-background text-foreground flex flex-col">
-      {/* Sticky Top Navigation */}
-      <header className="sticky top-0 z-30 border-b border-border/80 bg-background/95 backdrop-blur">
+    <div className="min-h-screen w-full overflow-x-clip bg-background text-foreground flex flex-col pt-14 sm:pt-16">
+      {/* Fixed Always-Sticky Top Navigation */}
+      <header className="fixed top-0 inset-x-0 z-40 border-b border-border/80 bg-background/95 backdrop-blur">
         <div className="max-w-7xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-2">
           <Link href="/" className="flex items-center gap-2 min-w-0 shrink-0">
             <img src="/logo.svg" alt="Jobtex-Finder" className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg shadow-sm shrink-0" />
@@ -313,19 +313,32 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
         )}
       </header>
 
-      {/* Split AG-UI Hero Section */}
+      {/* Split AG-UI Hero Section with Modern Global-Careers Background */}
       <section className="relative overflow-hidden border-b border-border/60">
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,_rgba(13,148,136,0.14),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(59,130,246,0.10),_transparent_55%)] pointer-events-none" />
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 lg:py-20 relative">
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+        {/* Background photography depicting global careers & modern workplaces */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-cover bg-center bg-no-repeat opacity-25 dark:opacity-20 scale-105 pointer-events-none"
+          style={{ backgroundImage: "url('/showcase/hero-jobs-bg.jpg')" }}
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-gradient-to-b from-background/85 via-background/75 to-background/95 pointer-events-none"
+        />
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-[radial-gradient(ellipse_at_top_left,_rgba(13,148,136,0.16),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(59,130,246,0.12),_transparent_55%)] pointer-events-none"
+        />
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-12 sm:py-16 lg:py-20 relative">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-center">
             {/* Left: Pitch + CTAs */}
-            <div className="lg:col-span-6 space-y-6 text-center lg:text-left">
-              <div className="inline-flex items-center gap-2 rounded-full border border-teal-500/30 bg-teal-500/10 px-3.5 py-1 text-xs font-medium text-teal-700 dark:text-teal-300">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                On-Site · Hybrid · Remote · All Continents · Near-Zero AI Tokens
+            <div className="lg:col-span-6 min-w-0 space-y-5 sm:space-y-6 text-center lg:text-left">
+              <div className="inline-flex max-w-full flex-wrap items-center justify-center lg:justify-start gap-2 rounded-full border border-teal-500/30 bg-background/80 backdrop-blur px-3.5 py-1 text-[11px] sm:text-xs font-medium text-teal-700 dark:text-teal-300 shadow-xs">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <span>On-Site · Hybrid · Remote · All Continents · Near-Zero AI Tokens</span>
               </div>
 
-              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12]">
+              <h1 className="text-2xl sm:text-4xl lg:text-5xl font-extrabold tracking-tight leading-[1.12] break-words">
                 Give One Command.{" "}
                 <span className="bg-gradient-to-r from-teal-600 to-cyan-500 dark:from-teal-400 dark:to-cyan-300 bg-clip-text text-transparent">
                   Autonomous Agents
@@ -333,48 +346,48 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
                 Discover, Tailor &amp; Apply Worldwide.
               </h1>
 
-              <p className="text-base text-muted-foreground leading-relaxed max-w-xl mx-auto lg:mx-0">
+              <p className="text-sm sm:text-base text-muted-foreground leading-relaxed max-w-xl mx-auto lg:mx-0">
                 Stop spending hours filling repetitive ATS forms. Jobtex-Finder searches 651+ job portals and the open web, tailors truthful PDF/DOCX CVs &amp; cover letters, resolves Gmail OTPs &amp; follow-up emails, and verifies every submission receipt—while keeping AI token usage near zero.
               </p>
 
-              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-3">
+              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2.5 sm:gap-3">
                 <Link href={joinHref}>
-                  <Button size="lg" className="bg-teal-600 hover:bg-teal-700 text-white px-7 h-11 text-sm font-semibold shadow-md">
+                  <Button size="lg" className="bg-teal-600 hover:bg-teal-700 text-white px-5 sm:px-7 h-10 sm:h-11 text-xs sm:text-sm font-semibold shadow-md">
                     {allowRegistration ? "Join Jobtex-Finder Free" : "Launch Workspace"}
                     <ArrowRight className="w-4 h-4 ml-2" />
                   </Button>
                 </Link>
                 <Link href="/login">
-                  <Button size="lg" variant="outline" className="px-6 h-11 text-sm font-semibold">
+                  <Button size="lg" variant="outline" className="bg-background/85 backdrop-blur px-5 sm:px-6 h-10 sm:h-11 text-xs sm:text-sm font-semibold">
                     <LogIn className="w-4 h-4 mr-2" /> Sign In
                   </Button>
                 </Link>
                 <a href="#demo">
-                  <Button size="lg" variant="ghost" className="h-11 text-sm font-medium">
+                  <Button size="lg" variant="ghost" className="h-10 sm:h-11 text-xs sm:text-sm font-medium">
                     <Play className="w-4 h-4 mr-1.5 text-teal-500" /> Watch Walkthrough
                   </Button>
                 </a>
               </div>
 
               {/* Compact Proof Metrics */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3 pt-2">
                 {[
                   { value: "651+ & Web", label: "Portals + Open Web" },
                   { value: "30+ Skills", label: "Self-Healing Agents" },
                   { value: "0 Tokens", label: "Routine ATS Runs" },
                   { value: "100%", label: "Isolated Accounts" },
                 ].map((m) => (
-                  <div key={m.label} className="rounded-xl border border-border/80 bg-card/80 p-3 text-center lg:text-left">
-                    <div className="text-base font-bold text-teal-600 dark:text-teal-400">{m.value}</div>
-                    <div className="text-[11px] text-muted-foreground">{m.label}</div>
+                  <div key={m.label} className="min-w-0 rounded-xl border border-border/80 bg-card/90 backdrop-blur p-2.5 sm:p-3 text-center lg:text-left shadow-xs">
+                    <div className="text-sm sm:text-base font-bold text-teal-600 dark:text-teal-400 truncate">{m.value}</div>
+                    <div className="text-[11px] text-muted-foreground leading-tight mt-0.5">{m.label}</div>
                   </div>
                 ))}
               </div>
             </div>
 
             {/* Right: Live AG-UI Protocol Event Stream Console */}
-            <div className="lg:col-span-6">
-              <Card className="border-border/90 shadow-2xl overflow-hidden bg-card/95 backdrop-blur">
+            <div className="lg:col-span-6 min-w-0">
+              <Card className="w-full min-w-0 border-border/90 shadow-2xl overflow-hidden bg-card/95 backdrop-blur">
                 {/* Window Chrome */}
                 <div className="px-4 py-3 border-b border-border bg-muted/40 flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
@@ -564,14 +577,14 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
           <h2 className="text-2xl sm:text-3xl font-bold tracking-tight">Everything Needed to Automate Job Search Responsibly</h2>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
           {FEATURES.map(({ icon: Icon, title, desc }) => (
-            <div key={title} className="rounded-xl border border-border bg-card p-5 space-y-3 hover:border-teal-500/40 transition shadow-xs">
-              <div className="w-9 h-9 rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center">
+            <div key={title} className="min-w-0 rounded-xl border border-border bg-card p-4 sm:p-5 space-y-2.5 sm:space-y-3 hover:border-teal-500/40 transition shadow-xs">
+              <div className="w-9 h-9 rounded-lg bg-teal-500/10 text-teal-600 dark:text-teal-400 flex items-center justify-center shrink-0">
                 <Icon className="w-4 h-4" />
               </div>
-              <h3 className="font-semibold text-sm">{title}</h3>
-              <p className="text-xs text-muted-foreground leading-relaxed">{desc}</p>
+              <h3 className="font-semibold text-sm break-words">{title}</h3>
+              <p className="text-xs text-muted-foreground leading-relaxed break-words">{desc}</p>
             </div>
           ))}
         </div>
@@ -590,13 +603,13 @@ export default function LandingPage({ allowRegistration: initialAllowReg }: { al
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4">
             {CONTINENTS.map((c) => (
-              <div key={c.name} className="rounded-xl border border-border bg-card p-4 space-y-1.5">
+              <div key={c.name} className="min-w-0 rounded-xl border border-border bg-card p-4 space-y-1.5">
                 <div className="font-semibold text-sm flex items-center gap-2">
-                  <Cpu className="w-3.5 h-3.5 text-teal-500" /> {c.name}
+                  <Cpu className="w-3.5 h-3.5 text-teal-500 shrink-0" /> <span className="truncate">{c.name}</span>
                 </div>
-                <p className="text-xs text-muted-foreground leading-relaxed">{c.countries}</p>
+                <p className="text-xs text-muted-foreground leading-relaxed break-words">{c.countries}</p>
               </div>
             ))}
           </div>
