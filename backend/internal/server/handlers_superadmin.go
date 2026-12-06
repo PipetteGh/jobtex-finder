@@ -967,12 +967,8 @@ func (s *Server) handleSuperAdminUpdateSMTP(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, "invalid SMTP payload")
 		return
 	}
-	setVal := func(key, val string) {
-		b, _ := json.Marshal(strings.TrimSpace(val))
-		_, _ = s.Store.Pool.Exec(ctx, `
-			INSERT INTO system_settings (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
-			ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()
-		`, key, string(b))
+	setVal := func(key, val string) error {
+		return s.setSettingJSON(ctx, key, strings.TrimSpace(val), "Super Admin SMTP Email for User Registration OTP")
 	}
 	if body.Clear {
 		for _, k := range []string{
@@ -982,7 +978,10 @@ func (s *Server) handleSuperAdminUpdateSMTP(w http.ResponseWriter, r *http.Reque
 			"registration_smtp_pass_enc",
 			"registration_smtp_from",
 		} {
-			setVal(k, "")
+			if err := setVal(k, ""); err != nil {
+				writeErr(w, http.StatusInternalServerError, "failed to clear SMTP setting: "+err.Error())
+				return
+			}
 		}
 		actor := currentUser(r)
 		s.Store.RecordAudit(ctx, &actor.ID, actor.Email, "superadmin.clear_registration_smtp", "system_settings", "registration_smtp", clientIP(r), "success", nil)
@@ -1000,17 +999,27 @@ func (s *Server) handleSuperAdminUpdateSMTP(w http.ResponseWriter, r *http.Reque
 	if from == "" {
 		from = user
 	}
-	setVal("registration_smtp_host", host)
-	setVal("registration_smtp_port", port)
-	setVal("registration_smtp_user", user)
-	setVal("registration_smtp_from", from)
+	for k, v := range map[string]string{
+		"registration_smtp_host": host,
+		"registration_smtp_port": port,
+		"registration_smtp_user": user,
+		"registration_smtp_from": from,
+	} {
+		if err := setVal(k, v); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to save SMTP setting: "+err.Error())
+			return
+		}
+	}
 	if strings.TrimSpace(body.Password) != "" && s.Vault != nil {
 		enc, err := s.Vault.Seal(strings.TrimSpace(body.Password), "registration.smtp")
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "failed to encrypt SMTP password")
 			return
 		}
-		setVal("registration_smtp_pass_enc", enc)
+		if err := setVal("registration_smtp_pass_enc", enc); err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to save encrypted SMTP password: "+err.Error())
+			return
+		}
 	}
 
 	cfg := s.getRegistrationSMTPConfig(ctx)
