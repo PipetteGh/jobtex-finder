@@ -11,11 +11,7 @@ Every platform installer checks for and automatically installs missing host prer
 ### Windows (Windows 10 / 11 PowerShell — Zero Prerequisites, No Git Required)
 Paste this one-line bootstrap command in PowerShell — it automatically installs **Git**, **Python 3**, and **Docker Desktop** via `winget` if missing (and falls back to direct GitHub ZIP download if needed), starts Jobtex-Finder on port `9387`, and registers background startup on reboot:
 ```powershell
-# Public repo:
 irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
-
-# Private repo (GitHub Personal Access Token with `repo` + `read:packages` scopes):
-$env:GITHUB_TOKEN="ghp_your_token_here"; irm -Headers @{Authorization="token $env:GITHUB_TOKEN"} https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
 ```
 
 If you already cloned the repository locally:

@@ -39,22 +39,13 @@ All installers automatically install missing prerequisites (`curl`, `git`, `pyth
 ### Windows (PowerShell — Zero Prerequisites Needed, Not Even Git!)
 Paste this single command into PowerShell on any Windows 10/11 PC — it automatically installs **Git**, **Python 3**, and **Docker Desktop** if missing (with automatic ZIP fallback if Git isn't available), starts Jobtex-Finder on port `9387`, and enables silent background startup on reboot:
 ```powershell
-# Public repository:
 irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
-
-# Private repository (use a GitHub PAT with `repo` and `read:packages` scopes):
-$env:GITHUB_TOKEN="ghp_your_token_here"; irm -Headers @{Authorization="token $env:GITHUB_TOKEN"} https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
 ```
-> **Already copied/cloned the repo?** Run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR` (or double-click **`start.bat`** to run locally without Docker).
+> **Already cloned the repo?** Run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR` (or double-click **`start.bat`** to run locally without Docker).
 
 ### macOS & Linux (Zero Prerequisites Needed, Not Even Git!)
 ```bash
-# Public repository:
 curl -fsSL https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.sh | bash
-
-# Private repository:
-export GITHUB_TOKEN="ghp_your_token_here"
-curl -fsSL -H "Authorization: token ${GITHUB_TOKEN}" https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.sh | bash
 ```
 > **Already cloned the repo?** Run `USE_GHCR=1 bash ./scripts/install.sh` (or `bash ./scripts/install.sh` to build locally). Automatically installs missing `curl`, `git`, `python3`, `docker`, and `docker compose`, and enables `launchd` (macOS) or `systemd` (Linux) background startup on reboot.
 
