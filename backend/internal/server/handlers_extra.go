@@ -23,6 +23,7 @@ import (
 	"github.com/jobtex-finder/backend/internal/mcp"
 	"github.com/jobtex-finder/backend/internal/notify"
 	"github.com/jobtex-finder/backend/internal/portals"
+	"github.com/jobtex-finder/backend/internal/security"
 )
 
 // ============================================================================
@@ -1779,8 +1780,8 @@ func (s *Server) handleSendRegistrationOTP(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "valid email address is required")
 		return
 	}
-	if len(body.Password) < 8 {
-		writeErr(w, http.StatusBadRequest, "password must be at least 8 characters")
+	if err := security.ValidatePasswordStrength(body.Password); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	var exists bool
@@ -1864,8 +1865,8 @@ func (s *Server) handleRegister(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "valid email address is required")
 		return
 	}
-	if len(body.Password) < 8 {
-		writeErr(w, http.StatusBadRequest, "password must be at least 8 characters")
+	if err := security.ValidatePasswordStrength(body.Password); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if len(body.OTPCode) != 6 {

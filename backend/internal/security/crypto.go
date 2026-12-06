@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/argon2"
@@ -130,10 +131,32 @@ func (v *Vault) Open(sealed string, aad string) (string, error) {
 	return string(pt), nil
 }
 
-// HashPassword computes a salted Argon2id password hash.
-func HashPassword(password string) (string, error) {
+// ValidatePasswordStrength enforces >=8 characters containing letters, numbers, and special characters.
+func ValidatePasswordStrength(password string) error {
 	if len(password) < 8 {
-		return "", errors.New("password must be at least 8 characters")
+		return errors.New("password must be at least 8 characters and include a mixture of letters, numbers, and special characters")
+	}
+	var hasLetter, hasDigit, hasSpecial bool
+	for _, r := range password {
+		switch {
+		case unicode.IsLetter(r):
+			hasLetter = true
+		case unicode.IsDigit(r):
+			hasDigit = true
+		case unicode.IsPunct(r) || unicode.IsSymbol(r):
+			hasSpecial = true
+		}
+	}
+	if !hasLetter || !hasDigit || !hasSpecial {
+		return errors.New("password must be at least 8 characters and include a mixture of letters, numbers, and special characters (e.g. !@#$%)")
+	}
+	return nil
+}
+
+// HashPassword computes a salted Argon2id password hash after enforcing password strength.
+func HashPassword(password string) (string, error) {
+	if err := ValidatePasswordStrength(password); err != nil {
+		return "", err
 	}
 	salt := make([]byte, 16)
 	if _, err := io.ReadFull(rand.Reader, salt); err != nil {

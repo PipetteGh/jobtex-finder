@@ -10,6 +10,11 @@ export const metadata: Metadata = {
   title: "Jobtex-Finder — Autonomous AI Job Discovery & Application Platform",
   description:
     "Self-hosted multi-agent recruitment intelligence, CV/LinkedIn optimization, and Playwright application automation.",
+  icons: {
+    icon: [{ url: "/logo.svg", type: "image/svg+xml" }],
+    shortcut: "/logo.svg",
+    apple: "/logo.svg",
+  },
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

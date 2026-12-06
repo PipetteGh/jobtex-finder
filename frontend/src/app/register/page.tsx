@@ -42,12 +42,15 @@ export default function RegisterPage() {
       .catch(() => setAllowRegistration(false));
   }, [router]);
 
+  const isStrongPassword = (pw: string) =>
+    pw.length >= 8 && /[A-Za-z]/.test(pw) && /[0-9]/.test(pw) && /[^A-Za-z0-9\s]/.test(pw);
+
   const sendOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setError("");
     setInfoMessage("");
-    if (password.length < 8) {
-      setError("Password must be at least 8 characters long.");
+    if (!isStrongPassword(password)) {
+      setError("Password must be at least 8 characters and include a mixture of letters, numbers, and special characters (e.g. !@#$%).");
       return;
     }
     if (password !== confirmPassword) {

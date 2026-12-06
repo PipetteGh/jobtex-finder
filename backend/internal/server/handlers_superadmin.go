@@ -798,8 +798,8 @@ func (s *Server) handleSuperAdminResetUserPassword(w http.ResponseWriter, r *htt
 		}
 		newPass = "Jt!" + tok[:10]
 	}
-	if len(newPass) < 8 {
-		writeErr(w, http.StatusBadRequest, "new_password must be at least 8 characters")
+	if err := security.ValidatePasswordStrength(newPass); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 

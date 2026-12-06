@@ -1103,10 +1103,10 @@ export default function SuperAdminPage() {
                 Existing passwords are protected using one-way <strong>Argon2id</strong> cryptographic hashes and cannot be decrypted. You can securely assign a new password or generate a temporary password below (existing sessions for this user will be revoked).
               </p>
               <div className="space-y-1.5">
-                <label className="font-medium">New Password (min 8 characters)</label>
+                <label className="font-medium">New Password (8+ chars: letters, numbers &amp; special characters)</label>
                 <Input
                   type="text"
-                  placeholder="Enter new password or click Generate Temporary"
+                  placeholder="e.g. StrongPass!2026 or click Generate Temporary"
                   value={newPasswordInput}
                   onChange={(e) => setNewPasswordInput(e.target.value)}
                 />
@@ -1114,7 +1114,15 @@ export default function SuperAdminPage() {
               <div className="flex flex-wrap gap-2">
                 <Button
                   size="sm"
-                  disabled={resetBusy || newPasswordInput.trim().length < 8}
+                  disabled={
+                    resetBusy ||
+                    !(
+                      newPasswordInput.trim().length >= 8 &&
+                      /[A-Za-z]/.test(newPasswordInput) &&
+                      /[0-9]/.test(newPasswordInput) &&
+                      /[^A-Za-z0-9\s]/.test(newPasswordInput)
+                    )
+                  }
                   onClick={() => handleResetPassword(false)}
                 >
                   Set Custom Password
