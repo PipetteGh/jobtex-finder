@@ -120,22 +120,22 @@ Jobtex-Finder lets you mix local open-weights models and frontier cloud APIs acr
 
 All screenshots below were freshly captured directly from the live full-stack Jobtex-Finder deployment (PostgreSQL 16 + Go Orchestration Engine + Playwright/Camoufox Microservice + Next.js 15 `shadcn/ui` Dashboard).
 
-| Overview Dashboard (964+ Verified Submitted Applications & Live KPIs) | Applications Tracker (Verified Receipts & Bulk Actions) |
+| Public Landing Page (First Page Before Join / Login) | Overview Dashboard (964+ Verified Submitted Applications & Live KPIs) |
 | --- | --- |
-| ![Overview Dashboard](screenshots/overview.png) | ![Applications & Bulk Actions](screenshots/applications.png) |
-| **Candidate Profile, Master CV & LinkedIn Intelligence** | **Autonomous Tasks (Prompt-Refined Goal & Open-Web Search)** |
-| ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) | ![Autonomous Tasks](screenshots/tasks.png) |
+| ![Public Landing Page](screenshots/landing.png) | ![Overview Dashboard](screenshots/overview.png) |
+| **Applications Tracker (Verified Receipts & Bulk Actions)** | **Candidate Profile, Master CV & LinkedIn Intelligence** |
+| ![Applications & Bulk Actions](screenshots/applications.png) | ![Candidate & LinkedIn](screenshots/candidate-linkedin.png) |
 
 <details>
-<summary><strong>View 15 More Live Screenshots (Onboarding Wizard, Action-Capable Chat, Multi-LLM Providers, 30+ Autonomous Skills, 651+ Portals, Settings, Graph Explorer, Job Opportunities, AI Agents Studio, LLM Records, Tools, Guardrails, Executions, Live Activity, Email OTP Registration)</strong></summary>
+<summary><strong>View 16 More Live Screenshots (Autonomous Tasks, Onboarding Wizard, Action-Capable Chat, Multi-LLM Providers, 30+ Autonomous Skills, 651+ Portals, Settings, Graph Explorer, Job Opportunities, AI Agents Studio, LLM Records, Tools, Guardrails, Executions, Live Activity, Email OTP Registration)</strong></summary>
 
 <br />
 
-| New-User & New-Device Onboarding Wizard (Gmail Auto-OTP Rationale) | Action-Capable Multi-Agent Chat |
+| Autonomous Tasks (Prompt-Refined Goal & Open-Web Search) | New-User & New-Device Onboarding Wizard (Gmail Auto-OTP Rationale) |
 | --- | --- |
-| ![Onboarding Wizard](screenshots/onboarding.png) | ![Multi-Agent Chat](screenshots/chat.png) |
-| **Per-User Multi-LLM Providers & Super Admin Fallback** | **30+ Built-In Skills (Camoufox, Self-Healing, Screen Intelligence, Loopy)** |
-| ![Multi-LLM Providers](screenshots/providers.png) | ![Skills Library](screenshots/skills-mcp.png) |
+| ![Autonomous Tasks](screenshots/tasks.png) | ![Onboarding Wizard](screenshots/onboarding.png) |
+| **Action-Capable Multi-Agent Chat** | **Per-User Multi-LLM Providers & Super Admin Fallback** |
+| ![Multi-Agent Chat](screenshots/chat.png) | ![Multi-LLM Providers](screenshots/providers.png) |
 | **651+ Default-Seeded Global Portals & Open Web Discovery** | **Settings (Gmail Auto-OTP, Follow-Ups, Auto-Approve All & Registration)** |
 | ![Global Portal Directory](screenshots/portals.png) | ![Settings & Gmail Auto-OTP](screenshots/settings.png) |
 | **Task-Scoped ARTEX Exploration Graph Explorer** | **Job Opportunities & 8-Factor Weighted Match Breakdown** |

@@ -41,6 +41,7 @@ import { Input } from "@/components/ui/input";
 import ToastCenter from "@/components/ToastCenter";
 import NotificationBell from "@/components/NotificationBell";
 import OnboardingWizard from "@/components/OnboardingWizard";
+import LandingPage from "@/components/LandingPage";
 import { apiFetch, setStoredToken } from "@/lib/api";
 
 interface NavItem {
@@ -97,6 +98,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const [user, setUser] = useState<{ email: string; full_name: string; role: string } | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
+  const [showLanding, setShowLanding] = useState(false);
   const [dark, setDark] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const [pendingApprovals, setPendingApprovals] = useState(0);
@@ -111,7 +113,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   const [cmdQuery, setCmdQuery] = useState("");
   const [onboardingOpen, setOnboardingOpen] = useState(false);
 
-  const isAuthPage = pathname === "/login" || pathname === "/setup" || pathname === "/register";
+  const isAuthPage = pathname === "/login" || pathname === "/setup" || pathname === "/register" || pathname === "/welcome";
   const visibleNavGroups = useMemo<NavGroup[]>(() => {
     if (user?.role === "superadmin") {
       return [
@@ -205,6 +207,7 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         }
         const me = await apiFetch<{ user: { email: string; full_name: string; role: string } }>("/api/auth/me");
         if (mounted) {
+          setShowLanding(false);
           setUser(me.user);
           setAuthChecked(true);
         }
@@ -245,7 +248,15 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
         const timer = setInterval(refreshCounts, 12000);
         return () => clearInterval(timer);
       } catch {
-        router.replace("/login");
+        if (pathname === "/") {
+          if (mounted) {
+            setUser(null);
+            setShowLanding(true);
+            setAuthChecked(true);
+          }
+        } else {
+          router.replace("/login");
+        }
       }
     })();
     return () => {
@@ -273,9 +284,13 @@ export default function AppShell({ children }: { children: React.ReactNode }) {
   if (!authChecked) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background text-foreground">
-        <div className="text-sm text-muted-foreground">Connecting to Jobtex-Finder Orchestration Engine…</div>
+        <div className="text-sm text-muted-foreground">Loading Jobtex-Finder…</div>
       </div>
     );
+  }
+
+  if (showLanding && !user && pathname === "/") {
+    return <LandingPage />;
   }
 
   const filteredCmd = allItems.filter(
