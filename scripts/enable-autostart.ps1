@@ -2,13 +2,13 @@
 .SYNOPSIS
   Registers (or removes) Jobtex-Finder as an automatic background service on Windows reboot/logon.
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Mode Docker
   powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Mode Local
+  powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Mode Docker
   powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Disable
 #>
 param(
     [ValidateSet("Docker", "Local")]
-    [string]$Mode = "Docker",
+    [string]$Mode = "Local",
     [switch]$UseGHCR,
     [switch]$Disable
 )

@@ -8,8 +8,8 @@ Jobtex-Finder runs natively on **Windows**, **macOS**, and **Linux** via Docker 
 
 Every platform installer checks for and automatically installs missing host prerequisites (`curl`, `git`, `python3`, `docker`, and `docker compose`), initializes `.env`, and starts the full stack on port **`9387`**.
 
-### Windows (Windows 10 / 11 PowerShell — Zero Prerequisites, No Git Required)
-Paste this one-line bootstrap command in PowerShell — it automatically installs **Git**, **Python 3**, and **Docker Desktop** via `winget` if missing (and falls back to direct GitHub ZIP download if needed), starts Jobtex-Finder on port `9387`, and registers background startup on reboot:
+### Windows (Windows 10 / 11 PowerShell — Native Mode, NO Docker Desktop Required!)
+Paste this one-line bootstrap command in PowerShell — by default it runs **natively on Windows** with built-in **Embedded PostgreSQL 16** (no Docker Desktop or WSL 2 required!). It automatically installs **Git**, **Go**, **Node.js**, and **Python 3** via `winget` if missing, builds the stack, starts Jobtex-Finder silently in the background (`http://localhost:3000`), and registers automatic background startup on reboot:
 ```powershell
 irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
 ```
@@ -17,9 +17,15 @@ irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/boots
 If you already cloned the repository locally:
 ```powershell
 cd jobtex-finder
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
-> **Note:** On Windows, Docker Desktop uses WSL 2. If Docker Desktop was freshly installed, start it once until it shows **Engine running**, then re-run the command.
+
+If you **explicitly prefer Docker Desktop** on Windows instead of Native mode:
+```powershell
+$env:JOBTEX_USE_DOCKER="1"; irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
+# or locally:
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Docker -UseGHCR
+```
 
 ### macOS & Linux (Zero Prerequisites, No Git Required)
 ```bash

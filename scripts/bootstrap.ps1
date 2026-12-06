@@ -1,30 +1,37 @@
 <#
 .SYNOPSIS
-  Jobtex-Finder — Zero-Prerequisite Windows One-Line Bootstrap Installer
+  Jobtex-Finder - Zero-Prerequisite Windows One-Line Bootstrap Installer (Native, No Docker Required)
 .DESCRIPTION
-  Run on ANY fresh Windows 10/11 PC (even without Git, Python, or Docker installed):
-    Public repo:
+  Run on ANY fresh Windows 10/11 PC:
+    Native Windows install (default - uses built-in Embedded PostgreSQL 16, NO Docker Desktop required):
       irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
-    Private repo (set a GitHub Personal Access Token with repo + read:packages scopes):
+
+    Optional Docker mode (if you explicitly prefer Docker Desktop + GHCR containers):
+      $env:JOBTEX_USE_DOCKER="1"; irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
+
+    Private repo (set a GitHub Personal Access Token):
       $env:GITHUB_TOKEN="ghp_xxx"; irm -Headers @{Authorization="token $env:GITHUB_TOKEN"} https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
-  Automatically installs missing dependencies (Git, Python 3, Docker Desktop),
-  downloads/clones Jobtex-Finder into $HOME\jobtex-finder, logs into GHCR if
-  GITHUB_TOKEN is set, starts it on port 9387, and configures auto-start on reboot.
 #>
 $ErrorActionPreference = "Stop"
 
 Write-Host "==================================================================" -ForegroundColor Cyan
-Write-Host "  Jobtex-Finder — Zero-Prerequisite Windows Installer" -ForegroundColor Cyan
+Write-Host "  Jobtex-Finder - Zero-Prerequisite Windows Installer" -ForegroundColor Cyan
 Write-Host "==================================================================" -ForegroundColor Cyan
+
+$UseDocker = ($env:JOBTEX_USE_DOCKER -eq "1")
 
 function Refresh-SessionPath {
     $machine = [System.Environment]::GetEnvironmentVariable("Path", "Machine")
     $user = [System.Environment]::GetEnvironmentVariable("Path", "User")
     $extra = @(
         "$env:ProgramFiles\Git\cmd",
+        "$env:ProgramFiles\Go\bin",
+        "$env:ProgramFiles\nodejs",
         "$env:ProgramFiles\Docker\Docker\resources\bin",
         "$env:LocalAppData\Programs\Python\Python312",
-        "$env:LocalAppData\Programs\Python\Python312\Scripts"
+        "$env:LocalAppData\Programs\Python\Python312\Scripts",
+        "$env:LocalAppData\Programs\Python\Python311",
+        "$env:LocalAppData\Programs\Python\Python311\Scripts"
     ) | Where-Object { Test-Path $_ }
     $env:Path = (@($machine, $user) + $extra) -join ";"
 }
@@ -49,21 +56,38 @@ function Install-MissingTool {
             return $true
         }
     } elseif (Get-Command choco -ErrorAction SilentlyContinue) {
-        $chocoMap = @{ "Git.Git" = "git"; "Python.Python.3.12" = "python"; "Docker.DockerDesktop" = "docker-desktop" }
+        $chocoMap = @{
+            "Git.Git"            = "git"
+            "GoLang.Go"          = "golang"
+            "OpenJS.NodeJS.LTS"  = "nodejs-lts"
+            "Python.Python.3.12" = "python"
+            "Docker.DockerDesktop" = "docker-desktop"
+        }
         if ($chocoMap.ContainsKey($WingetId)) {
             choco install $chocoMap[$WingetId] -y
             Refresh-SessionPath
-            if (Get-Command $Cmd -ErrorAction SilentlyContinue) { return $true }
+            if (Get-Command $Cmd -ErrorAction SilentlyContinue) {
+                Write-Host "  [OK] $Label installed." -ForegroundColor Green
+                return $true
+            }
         }
     }
     Write-Host "  [WARN] $Label installed or pending PATH reload." -ForegroundColor Yellow
     return $false
 }
 
-Write-Host "`n[1/3] Checking & installing missing Windows dependencies (Git, Python 3, Docker Desktop)..." -ForegroundColor White
-$hasGit = Install-MissingTool -Cmd "git" -WingetId "Git.Git" -Label "Git"
-Install-MissingTool -Cmd "python" -WingetId "Python.Python.3.12" -Label "Python 3" | Out-Null
-Install-MissingTool -Cmd "docker" -WingetId "Docker.DockerDesktop" -Label "Docker Desktop" | Out-Null
+if ($UseDocker) {
+    Write-Host "`n[1/3] Checking & installing Windows dependencies (Docker mode: Git, Python 3, Docker Desktop)..." -ForegroundColor White
+    $hasGit = Install-MissingTool -Cmd "git" -WingetId "Git.Git" -Label "Git"
+    Install-MissingTool -Cmd "python" -WingetId "Python.Python.3.12" -Label "Python 3" | Out-Null
+    Install-MissingTool -Cmd "docker" -WingetId "Docker.DockerDesktop" -Label "Docker Desktop" | Out-Null
+} else {
+    Write-Host "`n[1/3] Checking & installing native Windows dependencies (No Docker required: Git, Go, Node.js, Python 3)..." -ForegroundColor White
+    $hasGit = Install-MissingTool -Cmd "git" -WingetId "Git.Git" -Label "Git"
+    Install-MissingTool -Cmd "go" -WingetId "GoLang.Go" -Label "Go" | Out-Null
+    Install-MissingTool -Cmd "node" -WingetId "OpenJS.NodeJS.LTS" -Label "Node.js LTS" | Out-Null
+    Install-MissingTool -Cmd "python" -WingetId "Python.Python.3.12" -Label "Python 3" | Out-Null
+}
 
 $InstallDir = Join-Path $HOME "jobtex-finder"
 $Token = $env:GITHUB_TOKEN
@@ -83,7 +107,6 @@ if (Test-Path (Join-Path $InstallDir ".git")) {
 } elseif ($hasGit) {
     git clone $CloneUrl $InstallDir
 } else {
-    # Fallback when Git is unavailable without a shell restart: download & extract official GitHub ZIP!
     Write-Host "  -> Downloading Jobtex-Finder archive directly from GitHub (no git required)..." -ForegroundColor Yellow
     $zipPath = Join-Path $env:TEMP "jobtex-finder-main.zip"
     $extractTmp = Join-Path $env:TEMP "jobtex-finder-extract"
@@ -99,16 +122,20 @@ if (Test-Path (Join-Path $InstallDir ".git")) {
     Write-Host "  [OK] Extracted Jobtex-Finder to $InstallDir" -ForegroundColor Green
 }
 
-# If GITHUB_TOKEN is provided and Docker is running, log into GHCR automatically for private packages
-if ($Token -and (Get-Command docker -ErrorAction SilentlyContinue)) {
+if ($UseDocker -and $Token -and (Get-Command docker -ErrorAction SilentlyContinue)) {
     $Token | docker login ghcr.io -u PipetteGh --password-stdin 2>$null | Out-Null
 }
 
 Set-Location $InstallDir
-Write-Host "`n[3/3] Launching Jobtex-Finder installer (GHCR images + auto-start on reboot)..." -ForegroundColor White
 $installScript = Join-Path $InstallDir "scripts\install.ps1"
-if ($env:JOBTEX_BUILD_LOCAL -eq "1") {
-    & $installScript
+if ($UseDocker) {
+    Write-Host "`n[3/3] Launching Jobtex-Finder Docker installer (GHCR images + auto-start on reboot)..." -ForegroundColor White
+    if ($env:JOBTEX_BUILD_LOCAL -eq "1") {
+        & $installScript -Docker
+    } else {
+        & $installScript -Docker -UseGHCR
+    }
 } else {
-    & $installScript -UseGHCR
+    Write-Host "`n[3/3] Launching Jobtex-Finder Native Windows installer (Embedded PostgreSQL 16 + auto-start on reboot)..." -ForegroundColor White
+    & $installScript
 }

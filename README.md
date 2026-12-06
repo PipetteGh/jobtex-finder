@@ -44,12 +44,13 @@ Jobtex-Finder is a **self-hosted, multi-tenant autonomous multi-agent recruitmen
 
 All installers automatically install missing prerequisites (`curl`, `git`, `python3`, `docker`, `docker compose`), start the stack on port **`9387`**, and enable **automatic background startup on reboot**.
 
-### Windows (PowerShell — Zero Prerequisites Needed, Not Even Git!)
-Paste this single command into PowerShell on any Windows 10/11 PC — it automatically installs **Git**, **Python 3**, and **Docker Desktop** if missing (with automatic ZIP fallback if Git isn't available), starts Jobtex-Finder on port `9387`, and enables silent background startup on reboot:
+### Windows (PowerShell — Zero Prerequisites Needed, NO Docker Desktop Required!)
+Paste this single command into PowerShell on any Windows 10/11 PC — it runs **100% natively on Windows** using built-in **Embedded PostgreSQL 16** (no Docker Desktop or WSL 2 needed!), automatically installs **Git**, **Go**, **Node.js**, and **Python 3** if missing, builds & launches Jobtex-Finder (`http://localhost:3000`), and enables silent background startup on reboot:
 ```powershell
 irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
 ```
-> **Already cloned the repo?** Run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR` (or double-click **`start.bat`** to run locally without Docker).
+> **Prefer Docker Desktop on Windows?** Set `$env:JOBTEX_USE_DOCKER="1"; irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex` (or run `.\scripts\install.ps1 -Docker -UseGHCR`).
+> **Already cloned the repo?** Run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1` (native, no Docker) or double-click **`start.bat`**.
 
 ### macOS & Linux (Zero Prerequisites Needed, Not Even Git!)
 ```bash

@@ -1,26 +1,48 @@
 <#
 .SYNOPSIS
-  Jobtex-Finder — Automated Windows Self-Hosting Installer (Docker Compose)
+  Jobtex-Finder - Automated Windows Self-Hosting Installer (Native Embedded PostgreSQL or Docker)
 .DESCRIPTION
-  Checks for and installs missing prerequisites (Git, Python 3, Docker Desktop)
-  via winget, prepares .env, starts the Jobtex-Finder Docker stack on port 9387,
-  and displays the default Super Admin credentials.
+  By default, installs and runs Jobtex-Finder NATIVELY on Windows using the built-in
+  Embedded PostgreSQL 16 database (NO Docker Desktop or WSL 2 required!).
+  Pass -Docker (or -UseGHCR) if you explicitly prefer Docker Compose containers.
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
-  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR
+  powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Docker -UseGHCR
 #>
 param(
+    [switch]$Docker,
     [switch]$UseGHCR
 )
 
 $ErrorActionPreference = "Stop"
 
+if ($UseGHCR) {
+    $Docker = $true
+}
+
 Write-Host "==================================================================" -ForegroundColor Cyan
-Write-Host "  Jobtex-Finder — Automated Windows Self-Hosting Installer" -ForegroundColor Cyan
+Write-Host "  Jobtex-Finder - Automated Windows Self-Hosting Installer" -ForegroundColor Cyan
 Write-Host "==================================================================" -ForegroundColor Cyan
 
 $RootDir = Split-Path -Parent $PSScriptRoot
 Set-Location $RootDir
+
+function Refresh-InstallPath {
+    $extraPaths = @(
+        "$env:ProgramFiles\Git\cmd",
+        "$env:ProgramFiles\Go\bin",
+        "$env:ProgramFiles\nodejs",
+        "$env:ProgramFiles\Docker\Docker\resources\bin",
+        "$env:LocalAppData\Programs\Python\Python312",
+        "$env:LocalAppData\Programs\Python\Python312\Scripts",
+        "$env:LocalAppData\Programs\Python\Python311",
+        "$env:LocalAppData\Programs\Python\Python311\Scripts"
+    ) | Where-Object { Test-Path $_ }
+    $env:Path = (@(
+        [System.Environment]::GetEnvironmentVariable("Path", "Machine"),
+        [System.Environment]::GetEnvironmentVariable("Path", "User")
+    ) + $extraPaths) -join ";"
+}
 
 function Ensure-WingetPackage {
     param(
@@ -28,6 +50,7 @@ function Ensure-WingetPackage {
         [string]$WingetId,
         [string]$DisplayName
     )
+    Refresh-InstallPath
     if (Get-Command $CommandName -ErrorAction SilentlyContinue) {
         Write-Host "  [OK] $DisplayName is already installed." -ForegroundColor Green
         return
@@ -37,20 +60,125 @@ function Ensure-WingetPackage {
         throw "winget is not available on this Windows system. Please install $DisplayName manually and re-run this script."
     }
     winget install --id $WingetId --exact --accept-source-agreements --accept-package-agreements --silent
-    # Refresh PATH in current session including common Windows install locations
-    $extraPaths = @(
-        "$env:ProgramFiles\Git\cmd",
-        "$env:ProgramFiles\Docker\Docker\resources\bin",
-        "$env:LocalAppData\Programs\Python\Python312",
-        "$env:LocalAppData\Programs\Python\Python312\Scripts"
-    ) | Where-Object { Test-Path $_ }
-    $env:Path = (@(
-        [System.Environment]::GetEnvironmentVariable("Path", "Machine"),
-        [System.Environment]::GetEnvironmentVariable("Path", "User")
-    ) + $extraPaths) -join ";"
+    Refresh-InstallPath
+    if (-not (Get-Command $CommandName -ErrorAction SilentlyContinue)) {
+        throw "$DisplayName was installed, but '$CommandName' is not on PATH yet. Please open a new PowerShell window and re-run .\scripts\install.ps1."
+    }
+    Write-Host "  [OK] $DisplayName installed." -ForegroundColor Green
 }
 
-Write-Host "`n[1/5] Checking required Windows tools (curl, git, python)..." -ForegroundColor White
+if (-not $Docker) {
+    # ==================================================================
+    # NATIVE WINDOWS MODE (NO DOCKER DESKTOP REQUIRED!)
+    # ==================================================================
+    Write-Host "`n[1/6] Checking required native Windows tools (Git, Go, Node.js, Python 3)..." -ForegroundColor White
+    Ensure-WingetPackage -CommandName "git" -WingetId "Git.Git" -DisplayName "Git"
+    Ensure-WingetPackage -CommandName "go" -WingetId "GoLang.Go" -DisplayName "Go"
+    Ensure-WingetPackage -CommandName "node" -WingetId "OpenJS.NodeJS.LTS" -DisplayName "Node.js LTS"
+    if (-not (Get-Command python -ErrorAction SilentlyContinue) -and -not (Get-Command python3 -ErrorAction SilentlyContinue)) {
+        Ensure-WingetPackage -CommandName "python" -WingetId "Python.Python.3.12" -DisplayName "Python 3"
+    } else {
+        Write-Host "  [OK] Python is already installed." -ForegroundColor Green
+    }
+
+    Write-Host "`n[2/6] Preparing environment configuration (.env)..." -ForegroundColor White
+    if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
+        Copy-Item ".env.example" ".env"
+        Write-Host "  -> Created .env from .env.example" -ForegroundColor Green
+    } else {
+        Write-Host "  [OK] Environment configuration ready." -ForegroundColor Green
+    }
+
+    Write-Host "`n[3/6] Building Go backend (with Embedded PostgreSQL 16)..." -ForegroundColor White
+    Push-Location (Join-Path $RootDir "backend")
+    try {
+        go build -o jobtex.exe ./cmd/jobtex
+        if ($LASTEXITCODE -ne 0) { throw "Go backend build failed." }
+        Write-Host "  [OK] Built backend\jobtex.exe" -ForegroundColor Green
+    } finally {
+        Pop-Location
+    }
+
+    Write-Host "`n[4/6] Building Playwright browser-service & Next.js frontend..." -ForegroundColor White
+    Push-Location (Join-Path $RootDir "browser-service")
+    try {
+        npm install --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw "browser-service npm install failed." }
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "browser-service build failed." }
+        Write-Host "  -> Ensuring Playwright Chromium browser is installed..." -ForegroundColor Yellow
+        npx playwright install chromium
+        Write-Host "  [OK] browser-service ready." -ForegroundColor Green
+    } finally {
+        Pop-Location
+    }
+
+    Push-Location (Join-Path $RootDir "frontend")
+    try {
+        $env:NEXT_PUBLIC_API_URL = "http://127.0.0.1:9387"
+        npm install --no-audit --no-fund
+        if ($LASTEXITCODE -ne 0) { throw "frontend npm install failed." }
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "frontend build failed." }
+        Write-Host "  [OK] frontend production build ready." -ForegroundColor Green
+    } finally {
+        Pop-Location
+    }
+
+    Write-Host "`n[5/6] Enabling automatic background startup on Windows reboot..." -ForegroundColor White
+    $autostartScript = Join-Path $PSScriptRoot "enable-autostart.ps1"
+    if (Test-Path $autostartScript) {
+        try {
+            & $autostartScript -Mode Local
+        } catch {
+            Write-Host "  [WARN] Could not auto-register startup task: $($_.Exception.Message)" -ForegroundColor Yellow
+        }
+    }
+
+    Write-Host "`n[6/6] Starting Jobtex-Finder native services in the background..." -ForegroundColor White
+    $bgScript = Join-Path $PSScriptRoot "run-background.ps1"
+    & $bgScript -Mode Local
+
+    Write-Host "  -> Waiting for backend & web UI to initialize..." -ForegroundColor Yellow
+    $ready = $false
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 2
+        try {
+            $resp = Invoke-WebRequest -Uri "http://127.0.0.1:9387/api/health" -UseBasicParsing -TimeoutSec 2 -ErrorAction Stop
+            if ($resp.StatusCode -eq 200) { $ready = $true; break }
+        } catch {}
+    }
+    if ($ready) {
+        Write-Host "  [OK] Backend API & Embedded PostgreSQL 16 are online!" -ForegroundColor Green
+    } else {
+        Write-Host "  [INFO] Services are still warming up in the background. Check data\logs\ if needed." -ForegroundColor Yellow
+    }
+
+    Write-Host ""
+    Write-Host "==================================================================" -ForegroundColor Green
+    Write-Host "  Jobtex-Finder is now running natively on Windows (No Docker)!" -ForegroundColor Green
+    Write-Host "==================================================================" -ForegroundColor Green
+    Write-Host "  Web Interface       : http://localhost:3000"
+    Write-Host "  Super Admin Console : http://localhost:3000/superadmin"
+    Write-Host "  Backend API         : http://127.0.0.1:9387"
+    Write-Host "  Logs Folder         : $(Join-Path $RootDir 'data\logs')"
+    Write-Host ""
+    Write-Host "  DEFAULT SUPER ADMIN CREDENTIALS (Save these safely!):" -ForegroundColor Yellow
+    Write-Host "    Username : admin"
+    Write-Host "    Email    : admin@jobtex.local"
+    Write-Host '    Password : Pa$$@w0rd'
+    Write-Host ""
+    Write-Host "  NOTE: Super Admin features (user stats, CVs, LLM API keys,"
+    Write-Host "        Google/Gmail status, and ipwho.is visitor logs) are"
+    Write-Host "        strictly restricted to the Super Admin role."
+    Write-Host "==================================================================" -ForegroundColor Green
+    exit 0
+}
+
+# ==================================================================
+# OPTIONAL DOCKER MODE (-Docker / -UseGHCR)
+# ==================================================================
+Write-Host "`n[1/6] Checking required Windows tools (curl, git, python)..." -ForegroundColor White
 if (-not (Get-Command curl.exe -ErrorAction SilentlyContinue)) {
     Ensure-WingetPackage -CommandName "curl.exe" -WingetId "cURL.cURL" -DisplayName "cURL"
 } else {
@@ -63,10 +191,9 @@ if (-not (Get-Command python -ErrorAction SilentlyContinue) -and -not (Get-Comma
     Write-Host "  [OK] Python is already installed." -ForegroundColor Green
 }
 
-Write-Host "`n[2/5] Checking Docker Desktop & Docker Compose v2..." -ForegroundColor White
+Write-Host "`n[2/6] Checking Docker Desktop & Docker Compose v2..." -ForegroundColor White
 Ensure-WingetPackage -CommandName "docker" -WingetId "Docker.DockerDesktop" -DisplayName "Docker Desktop"
 
-# Start Docker Desktop if the daemon is not yet responding
 $dockerReady = $false
 try {
     docker info 2>$null | Out-Null
@@ -86,17 +213,17 @@ if (-not $dockerReady) {
     }
 }
 if (-not $dockerReady) {
-    throw "Docker Engine is not running yet. Please open Docker Desktop, wait until it shows 'Engine running', and re-run .\scripts\install.ps1."
+    throw "Docker Engine is not running yet. Please open Docker Desktop, wait until it shows 'Engine running', and re-run .\scripts\install.ps1 -Docker (or run .\scripts\install.ps1 without -Docker to run natively without Docker!)."
 }
 Write-Host "  [OK] Docker Engine is running." -ForegroundColor Green
 
-Write-Host "`n[3/5] Verifying Docker Compose v2..." -ForegroundColor White
+Write-Host "`n[3/6] Verifying Docker Compose v2..." -ForegroundColor White
 docker compose version
 if ($LASTEXITCODE -ne 0) {
     throw "Docker Compose v2 is required. Please update Docker Desktop."
 }
 
-Write-Host "`n[4/5] Preparing environment configuration (.env)..." -ForegroundColor White
+Write-Host "`n[4/6] Preparing environment configuration (.env)..." -ForegroundColor White
 if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
     Copy-Item ".env.example" ".env"
     Write-Host "  -> Created .env from .env.example" -ForegroundColor Green
@@ -126,7 +253,7 @@ if (Test-Path $autostartScript) {
 
 Write-Host ""
 Write-Host "==================================================================" -ForegroundColor Green
-Write-Host "  Jobtex-Finder is now running on Windows!" -ForegroundColor Green
+Write-Host "  Jobtex-Finder is now running on Windows (Docker mode)!" -ForegroundColor Green
 Write-Host "==================================================================" -ForegroundColor Green
 Write-Host "  Web Interface       : http://localhost:9387"
 Write-Host "  Super Admin Console : http://localhost:9387/superadmin"
