@@ -57,10 +57,12 @@ export default function LoginPage() {
   return (
     <div className="min-h-screen flex items-center justify-center p-4">
       <div className="card w-full max-w-md p-6 space-y-5">
-        <div>
-          <div className="w-10 h-10 rounded-lg bg-teal-600 text-white font-bold flex items-center justify-center mb-3">JF</div>
+        <div className="text-center flex flex-col items-center">
+          <Link href="/" title="Back to Home" className="mb-3">
+            <img src="/logo.svg" alt="Jobtex-Finder" className="w-12 h-12 rounded-xl shadow-sm" />
+          </Link>
           <h1 className="text-xl font-bold">Sign in to Jobtex-Finder</h1>
-          <p className="text-sm text-[var(--fg-muted)] mt-1">
+          <p className="text-sm text-[var(--fg-muted)] mt-1 max-w-sm">
             Self-hosted autonomous AI job discovery and recruitment automation platform.
           </p>
         </div>

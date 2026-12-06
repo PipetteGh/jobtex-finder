@@ -104,11 +104,11 @@ export default function RegisterPage() {
   return (
     <div className="min-h-screen flex items-center justify-center p-4">
       <Card className="w-full max-w-md shadow-xl border border-[var(--border)] bg-[var(--surface)]">
-        <CardHeader className="space-y-2">
-          <div className="w-10 h-10 rounded-lg bg-teal-600 text-white font-bold flex items-center justify-center">
-            JF
-          </div>
-          <CardTitle className="text-xl flex items-center gap-2">
+        <CardHeader className="space-y-2 text-center items-center">
+          <Link href="/" title="Back to Home" className="mb-1">
+            <img src="/logo.svg" alt="Jobtex-Finder" className="w-12 h-12 rounded-xl shadow-sm" />
+          </Link>
+          <CardTitle className="text-xl flex items-center justify-center gap-2">
             {step === "details" ? (
               <>
                 <UserPlus className="w-5 h-5 text-teal-500" /> Create Your Jobtex-Finder Account
@@ -119,7 +119,7 @@ export default function RegisterPage() {
               </>
             )}
           </CardTitle>
-          <CardDescription>
+          <CardDescription className="text-center max-w-sm">
             {step === "details"
               ? "Each registered account gets its own isolated candidate profile, private dashboard & tasks, and email OTP verification."
               : `Enter the 6-digit OTP code sent to ${email} to activate your private workspace.`}
