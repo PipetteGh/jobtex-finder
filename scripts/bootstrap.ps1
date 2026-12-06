@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Jobtex-Finder — Zero-Prerequisite Windows One-Line Bootstrap Installer
 .DESCRIPTION

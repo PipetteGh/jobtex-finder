@@ -121,7 +121,7 @@ Updated automatically from live Playwright form executions (40 domains learned).
 - Learned field mappings: `email` <= `input[name="emailAddress"]` ("Enter your email")
 
 ## join.com
-- Attempts: 17 | Confirmed submissions: 15 | Updated: 2026-12-05T08:02:04.181Z
+- Attempts: 18 | Confirmed submissions: 16 | Updated: 2026-12-06T08:03:15.272Z
 - Apply entry triggers: Jetzt bewerben
 - Known blockers/gates: JOIN.com wizard did not reach confirmation
 

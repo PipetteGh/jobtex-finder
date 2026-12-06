@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Jobtex-Finder — Automated Windows Self-Hosting Installer (Docker Compose)
 .DESCRIPTION
