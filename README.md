@@ -6,6 +6,8 @@
 
 **Self-hosted autonomous multi-agent AI job discovery, CV/LinkedIn intelligence, and verifiable application automation platform.**
 
+Developed by **Peter Borngreat-Mensah** ([@PipetteGh](https://github.com/PipetteGh))
+
 [![Go 1.24+](https://img.shields.io/badge/Go-1.24%2B-00ADD8?logo=go&logoColor=white)](backend/go.mod)
 [![Next.js 15](https://img.shields.io/badge/Next.js-15-000000?logo=next.js&logoColor=white)](frontend/package.json)
 [![PostgreSQL 16](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)](backend/internal/db/migrations)
@@ -390,6 +392,12 @@ Jobtex-Finder is designed with defense-in-depth defaults (detailed in [SECURITY.
 
 ---
 
+## Author & Developer
+
+- **Peter Borngreat-Mensah** — Creator & Lead Developer ([@PipetteGh](https://github.com/PipetteGh))
+
+---
+
 ## License
 
-Released under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE). © Peter Borngreat-Mensah.
