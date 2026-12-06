@@ -32,32 +32,47 @@ func HashOTP(email, code string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// SendRegistrationOTPEmail sends a 6-digit verification OTP code over TLS SMTP (defaults to smtp.gmail.com:587
-// using the system's connected Gmail App Password or JOBTEX_SMTP_* overrides).
-func SendRegistrationOTPEmail(ctx context.Context, senderEmail, senderAppPassword, recipientEmail, recipientName, code string) error {
-	smtpHost := strings.TrimSpace(os.Getenv("JOBTEX_SMTP_HOST"))
-	smtpPort := strings.TrimSpace(os.Getenv("JOBTEX_SMTP_PORT"))
-	smtpUser := strings.TrimSpace(os.Getenv("JOBTEX_SMTP_USER"))
-	smtpPass := strings.TrimSpace(os.Getenv("JOBTEX_SMTP_PASS"))
-	fromAddr := strings.TrimSpace(os.Getenv("JOBTEX_SMTP_FROM"))
+// SMTPConfig holds explicit SMTP server settings configured by the Super Admin for registration OTP emails.
+type SMTPConfig struct {
+	Host     string
+	Port     string
+	Username string
+	Password string
+	From     string
+}
+
+// SendRegistrationOTPEmail sends a 6-digit verification OTP code using explicit Super Admin SMTP settings
+// (or JOBTEX_SMTP_* environment overrides). It never falls back to a personal user's Gmail IMAP inbox.
+func SendRegistrationOTPEmail(ctx context.Context, cfg SMTPConfig, recipientEmail, recipientName, code string) error {
+	smtpHost := strings.TrimSpace(cfg.Host)
+	smtpPort := strings.TrimSpace(cfg.Port)
+	smtpUser := strings.TrimSpace(cfg.Username)
+	smtpPass := strings.TrimSpace(cfg.Password)
+	fromAddr := strings.TrimSpace(cfg.From)
 
 	if smtpHost == "" {
-		smtpHost = "smtp.gmail.com"
+		smtpHost = strings.TrimSpace(os.Getenv("JOBTEX_SMTP_HOST"))
 	}
 	if smtpPort == "" {
-		smtpPort = "587"
+		smtpPort = strings.TrimSpace(os.Getenv("JOBTEX_SMTP_PORT"))
 	}
 	if smtpUser == "" {
-		smtpUser = strings.TrimSpace(senderEmail)
+		smtpUser = strings.TrimSpace(os.Getenv("JOBTEX_SMTP_USER"))
 	}
 	if smtpPass == "" {
-		smtpPass = NormalizeGmailAppPassword(senderAppPassword)
+		smtpPass = strings.TrimSpace(os.Getenv("JOBTEX_SMTP_PASS"))
+	}
+	if fromAddr == "" {
+		fromAddr = strings.TrimSpace(os.Getenv("JOBTEX_SMTP_FROM"))
+	}
+	if smtpPort == "" && smtpHost != "" {
+		smtpPort = "587"
 	}
 	if fromAddr == "" {
 		fromAddr = smtpUser
 	}
-	if smtpUser == "" || smtpPass == "" {
-		return errors.New("outbound email sender is not configured — connect a Gmail App Password in Settings (or set JOBTEX_SMTP_USER / JOBTEX_SMTP_PASS) so registration OTP emails can be delivered")
+	if smtpHost == "" || smtpUser == "" || smtpPass == "" {
+		return errors.New("SMTP Email for User Registration OTP is not configured yet — ask the Super Admin to configure an SMTP server in Super Admin Console (/superadmin)")
 	}
 	recipientEmail = strings.TrimSpace(recipientEmail)
 	if recipientEmail == "" || !strings.Contains(recipientEmail, "@") {
@@ -69,7 +84,17 @@ func SendRegistrationOTPEmail(ctx context.Context, senderEmail, senderAppPasswor
 
 	addr := net.JoinHostPort(smtpHost, smtpPort)
 	dialer := &net.Dialer{Timeout: 12 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	var conn net.Conn
+	var err error
+	if smtpPort == "465" {
+		tlsDialer := &tls.Dialer{
+			NetDialer: dialer,
+			Config:    &tls.Config{ServerName: smtpHost, MinVersion: tls.VersionTLS12},
+		}
+		conn, err = tlsDialer.DialContext(ctx, "tcp", addr)
+	} else {
+		conn, err = dialer.DialContext(ctx, "tcp", addr)
+	}
 	if err != nil {
 		return fmt.Errorf("connect to SMTP server %s: %w", addr, err)
 	}
@@ -86,9 +111,11 @@ func SendRegistrationOTPEmail(ctx context.Context, senderEmail, senderAppPasswor
 	}
 	defer cl.Close()
 
-	if ok, _ := cl.Extension("STARTTLS"); ok {
-		if err := cl.StartTLS(&tls.Config{ServerName: smtpHost, MinVersion: tls.VersionTLS12}); err != nil {
-			return fmt.Errorf("SMTP STARTTLS failed: %w", err)
+	if smtpPort != "465" {
+		if ok, _ := cl.Extension("STARTTLS"); ok {
+			if err := cl.StartTLS(&tls.Config{ServerName: smtpHost, MinVersion: tls.VersionTLS12}); err != nil {
+				return fmt.Errorf("SMTP STARTTLS failed: %w", err)
+			}
 		}
 	}
 	if err := cl.Auth(smtp.PlainAuth("", smtpUser, smtpPass, smtpHost)); err != nil {

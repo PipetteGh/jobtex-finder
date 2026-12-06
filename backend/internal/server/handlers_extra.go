@@ -1803,17 +1803,11 @@ func (s *Server) handleSendRegistrationOTP(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusInternalServerError, "failed to generate verification code")
 		return
 	}
-	senderEmail := s.getSettingRaw(ctx, "gmail_otp_email")
-	senderPass := ""
-	if enc := s.getSettingRaw(ctx, "gmail_otp_app_password_enc"); enc != "" && s.Vault != nil {
-		if plain, decErr := s.Vault.Open(enc, "gmail.otp"); decErr == nil {
-			senderPass = plain
-		}
-	}
+	smtpCfg := s.getRegistrationSMTPConfig(ctx)
 
 	sendCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if err := gmailotp.SendRegistrationOTPEmail(sendCtx, senderEmail, senderPass, body.Email, body.FullName, code); err != nil {
+	if err := gmailotp.SendRegistrationOTPEmail(sendCtx, smtpCfg, body.Email, body.FullName, code); err != nil {
 		writeErr(w, http.StatusBadGateway, "Could not send verification email: "+err.Error())
 		return
 	}

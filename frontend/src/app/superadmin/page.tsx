@@ -251,22 +251,43 @@ export default function SuperAdminPage() {
   const [visitorEvents, setVisitorEvents] = useState<VisitorEvent[]>([]);
   const [visitorEventsLoading, setVisitorEventsLoading] = useState(false);
 
+  // Registration OTP SMTP State (empty by default until Super Admin configures)
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
+  const [smtpHost, setSmtpHost] = useState("");
+  const [smtpPort, setSmtpPort] = useState("");
+  const [smtpUser, setSmtpUser] = useState("");
+  const [smtpPass, setSmtpPass] = useState("");
+  const [smtpFrom, setSmtpFrom] = useState("");
+  const [smtpHasPassword, setSmtpHasPassword] = useState(false);
+  const [smtpTestEmail, setSmtpTestEmail] = useState("");
+  const [smtpBusy, setSmtpBusy] = useState(false);
+  const [smtpMsg, setSmtpMsg] = useState("");
+
   const loadData = async () => {
     setLoading(true);
     setError("");
     setForbidden(false);
     try {
-      const [ov, vis] = await Promise.all([
+      const [ov, vis, smtpRes] = await Promise.all([
         apiFetch<{ summary: SuperAdminSummary; users: SuperAdminUser[] }>("/api/superadmin/overview"),
         apiFetch<{ visitors: VisitorRecord[]; country_counts: Record<string, number>; recent_events: VisitorEvent[] }>(
           "/api/superadmin/visitors"
         ),
+        apiFetch<{ configured: boolean; host: string; port: string; username: string; from_email: string; has_password: boolean }>(
+          "/api/superadmin/smtp"
+        ).catch(() => ({ configured: false, host: "", port: "", username: "", from_email: "", has_password: false })),
       ]);
       setSummary(ov.summary);
       setUsers(ov.users || []);
       setVisitors(vis.visitors || []);
       setCountryCounts(vis.country_counts || {});
       setRecentEvents(vis.recent_events || []);
+      setSmtpConfigured(Boolean(smtpRes.configured));
+      setSmtpHost(smtpRes.host || "");
+      setSmtpPort(smtpRes.port || "");
+      setSmtpUser(smtpRes.username || "");
+      setSmtpFrom(smtpRes.from_email || "");
+      setSmtpHasPassword(Boolean(smtpRes.has_password));
     } catch (err: any) {
       const msg = String(err?.message || "");
       if (msg.toLowerCase().includes("super admin") || msg.toLowerCase().includes("forbidden") || msg.includes("403")) {
@@ -282,6 +303,71 @@ export default function SuperAdminPage() {
   useEffect(() => {
     loadData();
   }, []);
+
+  const saveSMTP = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSmtpBusy(true);
+    setSmtpMsg("");
+    try {
+      const res = await apiFetch<any>("/api/superadmin/smtp", {
+        method: "PUT",
+        body: JSON.stringify({
+          host: smtpHost.trim(),
+          port: smtpPort.trim(),
+          username: smtpUser.trim(),
+          password: smtpPass.trim(),
+          from_email: smtpFrom.trim(),
+        }),
+      });
+      setSmtpConfigured(Boolean(res.configured));
+      setSmtpHasPassword(Boolean(res.has_password));
+      setSmtpPass("");
+      setSmtpMsg(res.message || "SMTP settings saved.");
+    } catch (err: any) {
+      setSmtpMsg(`Error: ${err?.message || "Failed to save SMTP settings"}`);
+    } finally {
+      setSmtpBusy(false);
+    }
+  };
+
+  const testSMTP = async () => {
+    setSmtpBusy(true);
+    setSmtpMsg("Sending test OTP email...");
+    try {
+      const res = await apiFetch<any>("/api/superadmin/smtp/test", {
+        method: "POST",
+        body: JSON.stringify({ test_email: smtpTestEmail.trim() }),
+      });
+      setSmtpMsg(res.message || "Test email sent!");
+    } catch (err: any) {
+      setSmtpMsg(`Error: ${err?.message || "SMTP test failed"}`);
+    } finally {
+      setSmtpBusy(false);
+    }
+  };
+
+  const clearSMTP = async () => {
+    setSmtpBusy(true);
+    setSmtpMsg("");
+    try {
+      await apiFetch("/api/superadmin/smtp", {
+        method: "PUT",
+        body: JSON.stringify({ clear: true }),
+      });
+      setSmtpConfigured(false);
+      setSmtpHost("");
+      setSmtpPort("");
+      setSmtpUser("");
+      setSmtpPass("");
+      setSmtpFrom("");
+      setSmtpHasPassword(false);
+      setSmtpMsg("SMTP settings cleared.");
+    } catch (err: any) {
+      setSmtpMsg(`Error: ${err?.message || "Failed to clear SMTP settings"}`);
+    } finally {
+      setSmtpBusy(false);
+    }
+  };
 
   const openUserStats = async (userId: string) => {
     setStatsModalOpen(true);
@@ -450,6 +536,110 @@ export default function SuperAdminPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* SMTP Email for User Registration OTP (Super Admin Only — Empty by Default) */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2">
+                <Mail className="w-4 h-4 text-teal-600" /> SMTP Email for User Registration OTP
+              </CardTitle>
+              <CardDescription>
+                Dedicated outbound SMTP server used exclusively to deliver 6-digit registration verification OTP emails. Empty by default — never uses any user&apos;s personal Gmail inbox.
+              </CardDescription>
+            </div>
+            {smtpConfigured ? (
+              <Badge className="bg-emerald-600 text-white">Configured</Badge>
+            ) : (
+              <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
+                Not Configured (Empty by Default)
+              </Badge>
+            )}
+          </div>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={saveSMTP} className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
+              <div className="space-y-1">
+                <label className="block font-medium text-muted-foreground">SMTP Host</label>
+                <Input
+                  value={smtpHost}
+                  onChange={(e) => setSmtpHost(e.target.value)}
+                  placeholder="e.g. smtp.gmail.com or mail.soluotech.com"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-medium text-muted-foreground">SMTP Port</label>
+                <Input
+                  value={smtpPort}
+                  onChange={(e) => setSmtpPort(e.target.value)}
+                  placeholder="587 (STARTTLS) or 465 (SSL)"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-medium text-muted-foreground">SMTP Username</label>
+                <Input
+                  value={smtpUser}
+                  onChange={(e) => setSmtpUser(e.target.value)}
+                  placeholder="noreply@yourdomain.com"
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-medium text-muted-foreground">
+                  SMTP Password {smtpHasPassword && <span className="text-emerald-600">(Saved)</span>}
+                </label>
+                <Input
+                  type="password"
+                  value={smtpPass}
+                  onChange={(e) => setSmtpPass(e.target.value)}
+                  placeholder={smtpHasPassword ? "Leave blank to keep saved password" : "SMTP / App Password"}
+                  className="font-mono text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-medium text-muted-foreground">From Email Address</label>
+                <Input
+                  value={smtpFrom}
+                  onChange={(e) => setSmtpFrom(e.target.value)}
+                  placeholder="noreply@yourdomain.com"
+                  className="font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button type="submit" size="sm" disabled={smtpBusy}>
+                  Save SMTP Settings
+                </Button>
+                <Input
+                  value={smtpTestEmail}
+                  onChange={(e) => setSmtpTestEmail(e.target.value)}
+                  placeholder="Test recipient email (optional)"
+                  className="w-56 h-8 text-xs font-mono"
+                />
+                <Button type="button" size="sm" variant="outline" disabled={smtpBusy || !smtpConfigured} onClick={testSMTP}>
+                  <Send className="w-3.5 h-3.5 mr-1" /> Send Test OTP
+                </Button>
+                {smtpConfigured && (
+                  <Button type="button" size="sm" variant="ghost" disabled={smtpBusy} onClick={clearSMTP} className="text-rose-600">
+                    Clear
+                  </Button>
+                )}
+              </div>
+              {smtpMsg && (
+                <span className={`text-xs font-medium ${smtpMsg.startsWith("Error:") ? "text-rose-600" : "text-emerald-600"}`}>
+                  {smtpMsg}
+                </span>
+              )}
+            </div>
+          </form>
+        </CardContent>
+      </Card>
 
       {/* Users & Connected Apps Table */}
       <Card>

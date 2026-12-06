@@ -148,6 +148,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/superadmin/documents/view", s.requireSuperAdmin(s.handleSuperAdminViewDocument))
 	s.mux.HandleFunc("GET /api/superadmin/visitors", s.requireSuperAdmin(s.handleSuperAdminVisitors))
 	s.mux.HandleFunc("GET /api/superadmin/visitors/activity", s.requireSuperAdmin(s.handleSuperAdminVisitorActivity))
+	s.mux.HandleFunc("GET /api/superadmin/smtp", s.requireSuperAdmin(s.handleSuperAdminGetSMTP))
+	s.mux.HandleFunc("PUT /api/superadmin/smtp", s.requireSuperAdmin(s.handleSuperAdminUpdateSMTP))
+	s.mux.HandleFunc("POST /api/superadmin/smtp/test", s.requireSuperAdmin(s.handleSuperAdminTestSMTP))
 	s.mux.HandleFunc("GET /api/users", s.requireRole("admin", s.handleListUsers))
 	s.mux.HandleFunc("POST /api/users", s.requireRole("admin", s.handleCreateUser))
 

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jobtex-finder/backend/internal/gmailotp"
 	"github.com/jobtex-finder/backend/internal/security"
 )
 
@@ -919,5 +920,137 @@ func (s *Server) handleSuperAdminGetUserPassword(w http.ResponseWriter, r *http.
 		"available": true,
 		"email":     email,
 		"password":  plain,
+	})
+}
+
+// getRegistrationSMTPConfig loads the Super Admin-configured SMTP server strictly for user registration OTP emails.
+// Empty by default until configured by the Super Admin (never falls back to any personal Gmail IMAP inbox).
+func (s *Server) getRegistrationSMTPConfig(ctx context.Context) gmailotp.SMTPConfig {
+	cfg := gmailotp.SMTPConfig{
+		Host:     strings.TrimSpace(s.getSettingRaw(ctx, "registration_smtp_host")),
+		Port:     strings.TrimSpace(s.getSettingRaw(ctx, "registration_smtp_port")),
+		Username: strings.TrimSpace(s.getSettingRaw(ctx, "registration_smtp_user")),
+		From:     strings.TrimSpace(s.getSettingRaw(ctx, "registration_smtp_from")),
+	}
+	if enc := s.getSettingRaw(ctx, "registration_smtp_pass_enc"); enc != "" && s.Vault != nil {
+		if plain, err := s.Vault.Open(enc, "registration.smtp"); err == nil {
+			cfg.Password = plain
+		}
+	}
+	return cfg
+}
+
+func (s *Server) handleSuperAdminGetSMTP(w http.ResponseWriter, r *http.Request) {
+	cfg := s.getRegistrationSMTPConfig(r.Context())
+	configured := cfg.Host != "" && cfg.Username != "" && cfg.Password != ""
+	writeJSON(w, http.StatusOK, map[string]any{
+		"configured":   configured,
+		"host":         cfg.Host,
+		"port":         cfg.Port,
+		"username":     cfg.Username,
+		"from_email":   cfg.From,
+		"has_password": cfg.Password != "",
+	})
+}
+
+func (s *Server) handleSuperAdminUpdateSMTP(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var body struct {
+		Host      string `json:"host"`
+		Port      string `json:"port"`
+		Username  string `json:"username"`
+		Password  string `json:"password"`
+		FromEmail string `json:"from_email"`
+		Clear     bool   `json:"clear"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid SMTP payload")
+		return
+	}
+	setVal := func(key, val string) {
+		b, _ := json.Marshal(strings.TrimSpace(val))
+		_, _ = s.Store.Pool.Exec(ctx, `
+			INSERT INTO system_settings (key, value, updated_at) VALUES ($1, $2::jsonb, NOW())
+			ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=NOW()
+		`, key, string(b))
+	}
+	if body.Clear {
+		for _, k := range []string{
+			"registration_smtp_host",
+			"registration_smtp_port",
+			"registration_smtp_user",
+			"registration_smtp_pass_enc",
+			"registration_smtp_from",
+		} {
+			setVal(k, "")
+		}
+		actor := currentUser(r)
+		s.Store.RecordAudit(ctx, &actor.ID, actor.Email, "superadmin.clear_registration_smtp", "system_settings", "registration_smtp", clientIP(r), "success", nil)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "configured": false, "message": "Registration OTP SMTP settings cleared."})
+		return
+	}
+
+	host := strings.TrimSpace(body.Host)
+	port := strings.TrimSpace(body.Port)
+	if port == "" && host != "" {
+		port = "587"
+	}
+	user := strings.TrimSpace(body.Username)
+	from := strings.TrimSpace(body.FromEmail)
+	if from == "" {
+		from = user
+	}
+	setVal("registration_smtp_host", host)
+	setVal("registration_smtp_port", port)
+	setVal("registration_smtp_user", user)
+	setVal("registration_smtp_from", from)
+	if strings.TrimSpace(body.Password) != "" && s.Vault != nil {
+		enc, err := s.Vault.Seal(strings.TrimSpace(body.Password), "registration.smtp")
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "failed to encrypt SMTP password")
+			return
+		}
+		setVal("registration_smtp_pass_enc", enc)
+	}
+
+	cfg := s.getRegistrationSMTPConfig(ctx)
+	configured := cfg.Host != "" && cfg.Username != "" && cfg.Password != ""
+	actor := currentUser(r)
+	s.Store.RecordAudit(ctx, &actor.ID, actor.Email, "superadmin.update_registration_smtp", "system_settings", "registration_smtp", clientIP(r), "success", map[string]any{"host": cfg.Host, "port": cfg.Port, "from": cfg.From})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":           true,
+		"configured":   configured,
+		"host":         cfg.Host,
+		"port":         cfg.Port,
+		"username":     cfg.Username,
+		"from_email":   cfg.From,
+		"has_password": cfg.Password != "",
+		"message":      "SMTP Email for User Registration OTP saved securely (AES-256-GCM).",
+	})
+}
+
+func (s *Server) handleSuperAdminTestSMTP(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	var body struct {
+		TestEmail string `json:"test_email"`
+	}
+	_ = decodeJSON(r, &body)
+	cfg := s.getRegistrationSMTPConfig(ctx)
+	recipient := strings.TrimSpace(body.TestEmail)
+	if recipient == "" {
+		recipient = cfg.From
+	}
+	if recipient == "" {
+		recipient = cfg.Username
+	}
+	testCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if err := gmailotp.SendRegistrationOTPEmail(testCtx, cfg, recipient, "Super Admin", "123456"); err != nil {
+		writeErr(w, http.StatusBadGateway, "SMTP test failed: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"message": fmt.Sprintf("Test registration OTP email delivered successfully to %s!", recipient),
 	})
 }
