@@ -757,16 +757,21 @@ func (s *Server) handleSuperAdminGetLLMAPIKey(w http.ResponseWriter, r *http.Req
 	})
 }
 
-// handleSuperAdminUpdateTokenQuota lets the Super Admin activate/revoke unlimited platform tokens or set a custom quota.
+// handleSuperAdminUpdateTokenQuota lets the Super Admin activate/revoke unlimited platform tokens, add tokens, or set a custom quota.
 func (s *Server) handleSuperAdminUpdateTokenQuota(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	targetUserID := r.PathValue("id")
 	var body struct {
 		UnlimitedPlatformTokens *bool  `json:"unlimited_platform_tokens"`
 		PlatformTokenQuota      *int64 `json:"platform_token_quota"`
+		AddTokens               int64  `json:"add_tokens"`
 	}
 	if err := decodeJSON(r, &body); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	if body.PlatformTokenQuota != nil && *body.PlatformTokenQuota < 0 {
+		writeErr(w, http.StatusBadRequest, "platform_token_quota must be >= 0")
 		return
 	}
 	var email string
@@ -775,11 +780,11 @@ func (s *Server) handleSuperAdminUpdateTokenQuota(w http.ResponseWriter, r *http
 	err := s.Store.Pool.QueryRow(ctx, `
 		UPDATE users
 		SET unlimited_platform_tokens = COALESCE($2, unlimited_platform_tokens),
-		    platform_token_quota = COALESCE($3, platform_token_quota),
+		    platform_token_quota = GREATEST(0, COALESCE($3, platform_token_quota) + $4),
 		    updated_at = NOW()
 		WHERE id = $1
 		RETURNING email, platform_token_quota, unlimited_platform_tokens
-	`, targetUserID, body.UnlimitedPlatformTokens, body.PlatformTokenQuota).Scan(&email, &quota, &unlimited)
+	`, targetUserID, body.UnlimitedPlatformTokens, body.PlatformTokenQuota, body.AddTokens).Scan(&email, &quota, &unlimited)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "user not found")
 		return
@@ -789,6 +794,7 @@ func (s *Server) handleSuperAdminUpdateTokenQuota(w http.ResponseWriter, r *http
 		"target_email":              email,
 		"unlimited_platform_tokens": unlimited,
 		"platform_token_quota":      quota,
+		"add_tokens":                body.AddTokens,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                        true,

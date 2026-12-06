@@ -182,19 +182,37 @@ export default function SuperAdminPage() {
   const [resetBusy, setResetBusy] = useState(false);
   const [resetResult, setResetResult] = useState<{ email: string; new_password: string } | null>(null);
   const [togglingQuotaId, setTogglingQuotaId] = useState<string | null>(null);
+  const [quotaModalUser, setQuotaModalUser] = useState<SuperAdminUser | null>(null);
+  const [customQuotaInput, setCustomQuotaInput] = useState("");
+  const [quotaBusy, setQuotaBusy] = useState(false);
 
-  const toggleUnlimitedTokens = async (u: SuperAdminUser) => {
-    setTogglingQuotaId(u.id);
+  const updateUserTokenQuota = async (
+    userId: string,
+    payload: { unlimited_platform_tokens?: boolean; platform_token_quota?: number; add_tokens?: number }
+  ) => {
+    setTogglingQuotaId(userId);
+    setQuotaBusy(true);
     try {
-      await apiFetch(`/api/superadmin/users/${u.id}/token-quota`, {
-        method: "POST",
-        body: JSON.stringify({ unlimited_platform_tokens: !u.unlimited_platform_tokens }),
-      });
+      const res = await apiFetch<{ platform_token_quota: number; unlimited_platform_tokens: boolean }>(
+        `/api/superadmin/users/${userId}/token-quota`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }
+      );
       await loadData();
+      if (quotaModalUser && quotaModalUser.id === userId) {
+        setQuotaModalUser({
+          ...quotaModalUser,
+          platform_token_quota: res.platform_token_quota,
+          unlimited_platform_tokens: res.unlimited_platform_tokens,
+        });
+      }
     } catch (err: any) {
       setError(err?.message || "Failed to update token quota");
     } finally {
       setTogglingQuotaId(null);
+      setQuotaBusy(false);
     }
   };
   const [revealedPasswords, setRevealedPasswords] = useState<Record<string, { value: string; available: boolean }>>({});
@@ -501,12 +519,15 @@ export default function SuperAdminPage() {
                         {u.role !== "superadmin" && (
                           <Button
                             size="xs"
-                            variant="ghost"
+                            variant="outline"
                             disabled={togglingQuotaId === u.id}
-                            onClick={() => toggleUnlimitedTokens(u)}
-                            title={u.unlimited_platform_tokens ? "Switch back to 50k free starter quota" : "Activate Unlimited Platform Tokens"}
+                            onClick={() => {
+                              setQuotaModalUser(u);
+                              setCustomQuotaInput(String(u.platform_token_quota || 50000));
+                            }}
+                            title="Add more tokens, set custom quota, or toggle Unlimited Platform Tokens"
                           >
-                            {u.unlimited_platform_tokens ? "Revoke" : "Grant Unlimited"}
+                            + Tokens
                           </Button>
                         )}
                       </div>
@@ -1117,6 +1138,114 @@ export default function SuperAdminPage() {
                   )}
                 </>
               )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {/* MANAGE PLATFORM TOKEN QUOTA MODAL */}
+      {quotaModalUser && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setQuotaModalUser(null)}
+        >
+          <Card className="w-full max-w-md shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <CardHeader className="border-b border-border flex flex-row items-start justify-between">
+              <div>
+                <CardTitle className="text-base">Manage Platform Default LLM Tokens</CardTitle>
+                <CardDescription>
+                  {quotaModalUser.full_name} ({quotaModalUser.email})
+                </CardDescription>
+              </div>
+              <Button variant="ghost" size="icon-sm" onClick={() => setQuotaModalUser(null)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </CardHeader>
+            <CardContent className="py-4 space-y-4 text-xs">
+              <div className="rounded-lg border border-border bg-muted/40 p-3 flex items-center justify-between">
+                <div>
+                  <div className="text-muted-foreground">Current Default-LLM Usage</div>
+                  <div className="font-mono text-sm font-bold mt-0.5">
+                    {Number(quotaModalUser.platform_tokens_used || 0).toLocaleString()} /{" "}
+                    {quotaModalUser.unlimited_platform_tokens
+                      ? "Unlimited"
+                      : Number(quotaModalUser.platform_token_quota || 50000).toLocaleString()}{" "}
+                    tokens
+                  </div>
+                </div>
+                <Badge variant={quotaModalUser.unlimited_platform_tokens ? "default" : "secondary"}>
+                  {quotaModalUser.unlimited_platform_tokens ? "Unlimited" : "Quota Plan"}
+                </Badge>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="font-medium">Quick Top-Up (Increase Token Allowance)</div>
+                <div className="grid grid-cols-4 gap-2">
+                  {[
+                    { label: "+50k", amount: 50000 },
+                    { label: "+100k", amount: 100000 },
+                    { label: "+500k", amount: 500000 },
+                    { label: "+1M", amount: 1000000 },
+                  ].map((opt) => (
+                    <Button
+                      key={opt.label}
+                      size="sm"
+                      variant="outline"
+                      disabled={quotaBusy}
+                      onClick={() =>
+                        updateUserTokenQuota(quotaModalUser.id, {
+                          add_tokens: opt.amount,
+                          unlimited_platform_tokens: false,
+                        })
+                      }
+                    >
+                      {opt.label}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="font-medium">Or Set Exact Token Limit</label>
+                <div className="flex gap-2">
+                  <Input
+                    type="number"
+                    min={0}
+                    step={10000}
+                    value={customQuotaInput}
+                    onChange={(e) => setCustomQuotaInput(e.target.value)}
+                    placeholder="e.g. 250000"
+                  />
+                  <Button
+                    size="sm"
+                    disabled={quotaBusy || Number(customQuotaInput) < 0 || customQuotaInput.trim() === ""}
+                    onClick={() =>
+                      updateUserTokenQuota(quotaModalUser.id, {
+                        platform_token_quota: Math.floor(Number(customQuotaInput)),
+                        unlimited_platform_tokens: false,
+                      })
+                    }
+                  >
+                    Set Limit
+                  </Button>
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-border flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Paid / VIP Unlimited Access</span>
+                <Button
+                  size="sm"
+                  variant={quotaModalUser.unlimited_platform_tokens ? "outline" : "default"}
+                  disabled={quotaBusy}
+                  onClick={() =>
+                    updateUserTokenQuota(quotaModalUser.id, {
+                      unlimited_platform_tokens: !quotaModalUser.unlimited_platform_tokens,
+                    })
+                  }
+                >
+                  {quotaModalUser.unlimited_platform_tokens ? "Revoke Unlimited" : "Activate Unlimited"}
+                </Button>
+              </div>
             </CardContent>
           </Card>
         </div>
