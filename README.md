@@ -36,30 +36,18 @@ Jobtex-Finder is a **self-hosted, multi-tenant autonomous multi-agent recruitmen
 
 All installers automatically install missing prerequisites (`curl`, `git`, `python3`, `docker`, `docker compose`), start the stack on port **`9387`**, and enable **automatic background startup on reboot**.
 
-### Windows (PowerShell)
+### Windows (PowerShell — Zero Prerequisites Needed, Not Even Git!)
+Paste this single command into PowerShell on any Windows 10/11 PC — it automatically installs **Git**, **Python 3**, and **Docker Desktop** if missing (with automatic ZIP fallback if Git isn't available), starts Jobtex-Finder on port `9387`, and enables silent background startup on reboot:
 ```powershell
-git clone https://github.com/PipetteGh/jobtex-finder.git
-cd jobtex-finder
-
-# Automated Docker install + Windows reboot background service:
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
-
-# Or pull pre-built images directly from GHCR (fastest):
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR
+irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
 ```
-> **No Docker on Windows?** Double-click **`start.bat`** to run locally with Embedded PostgreSQL 16 (`http://localhost:3000`), or run `powershell -ExecutionPolicy Bypass -File .\scripts\enable-autostart.ps1 -Mode Local` to run silently in the background on every reboot.
+> **Already cloned the repo?** Run `powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR` (or double-click **`start.bat`** to run locally without Docker).
 
-### macOS & Linux
+### macOS & Linux (Zero Prerequisites Needed, Not Even Git!)
 ```bash
-git clone https://github.com/PipetteGh/jobtex-finder.git
-cd jobtex-finder
-
-# Auto-installs missing prerequisites, builds/starts Docker stack, and enables launchd (macOS) / systemd (Linux) reboot service:
-bash ./scripts/install.sh
-
-# Or pull pre-built GHCR images (fastest):
-USE_GHCR=1 bash ./scripts/install.sh
+curl -fsSL https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.sh | bash
 ```
+> **Already cloned the repo?** Run `USE_GHCR=1 bash ./scripts/install.sh` (or `bash ./scripts/install.sh` to build locally). Automatically installs missing `curl`, `git`, `python3`, `docker`, and `docker compose`, and enables `launchd` (macOS) or `systemd` (Linux) background startup on reboot.
 
 ### Default Access & Super Admin Login
 - **Web Interface:** `http://localhost:9387` *(or `http://localhost:3000` in local dev mode)*

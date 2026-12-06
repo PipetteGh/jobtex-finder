@@ -37,8 +37,17 @@ function Ensure-WingetPackage {
         throw "winget is not available on this Windows system. Please install $DisplayName manually and re-run this script."
     }
     winget install --id $WingetId --exact --accept-source-agreements --accept-package-agreements --silent
-    # Refresh PATH in current session
-    $env:Path = [System.Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path", "User")
+    # Refresh PATH in current session including common Windows install locations
+    $extraPaths = @(
+        "$env:ProgramFiles\Git\cmd",
+        "$env:ProgramFiles\Docker\Docker\resources\bin",
+        "$env:LocalAppData\Programs\Python\Python312",
+        "$env:LocalAppData\Programs\Python\Python312\Scripts"
+    ) | Where-Object { Test-Path $_ }
+    $env:Path = (@(
+        [System.Environment]::GetEnvironmentVariable("Path", "Machine"),
+        [System.Environment]::GetEnvironmentVariable("Path", "User")
+    ) + $extraPaths) -join ";"
 }
 
 Write-Host "`n[1/5] Checking required Windows tools (curl, git, python)..." -ForegroundColor White

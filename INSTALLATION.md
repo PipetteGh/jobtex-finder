@@ -8,20 +8,23 @@ Jobtex-Finder runs natively on **Windows**, **macOS**, and **Linux** via Docker 
 
 Every platform installer checks for and automatically installs missing host prerequisites (`curl`, `git`, `python3`, `docker`, and `docker compose`), initializes `.env`, and starts the full stack on port **`9387`**.
 
-### Windows (Windows 10 / 11 PowerShell)
+### Windows (Windows 10 / 11 PowerShell — Zero Prerequisites, No Git Required)
+Paste this one-line bootstrap command in PowerShell — it automatically installs **Git**, **Python 3**, and **Docker Desktop** via `winget` if missing (and falls back to direct GitHub ZIP download if needed), starts Jobtex-Finder on port `9387`, and registers background startup on reboot:
 ```powershell
-git clone https://github.com/PipetteGh/jobtex-finder.git
+irm https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.ps1 | iex
+```
+
+If you already cloned the repository locally:
+```powershell
 cd jobtex-finder
-
-# Build locally with Docker Desktop (auto-installs Git, Python, Docker Desktop via winget if missing):
-powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
-
-# OR pull pre-built images directly from GHCR (fastest):
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -UseGHCR
 ```
-> **Note:** On Windows, Docker Desktop uses WSL 2. If Docker Desktop was freshly installed, start it once until it shows **Engine running**, then re-run `.\scripts\install.ps1`.
+> **Note:** On Windows, Docker Desktop uses WSL 2. If Docker Desktop was freshly installed, start it once until it shows **Engine running**, then re-run the command.
 
-### macOS (Apple Silicon & Intel)
+### macOS & Linux (Zero Prerequisites, No Git Required)
+```bash
+curl -fsSL https://raw.githubusercontent.com/PipetteGh/jobtex-finder/main/scripts/bootstrap.sh | bash
+```
 ```bash
 git clone https://github.com/PipetteGh/jobtex-finder.git
 cd jobtex-finder
