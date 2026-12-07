@@ -1386,6 +1386,17 @@ func (s *Server) handleMemoryOverview(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.Graphs.GetMemoryOverview(r.Context(), cid, taskID))
 }
 
+func (s *Server) handleMemoryRecall(w http.ResponseWriter, r *http.Request) {
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	items, err := s.Graphs.RecallMemory(r.Context(), scope, q, 50)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"memories": items, "count": len(items)})
+}
+
 func (s *Server) handleListBrowserSessions(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	rows, err := s.Store.Pool.Query(r.Context(), `

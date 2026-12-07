@@ -1868,6 +1868,7 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 	// ============================================================================
 	e.useSkill(ctx, "artex-adaptive-application-loop", "browser_automation", ci.TaskID, ci.ID, appID)
 	e.useSkill(ctx, "ai-self-improving-skills", "browser_automation", ci.TaskID, ci.ID, appID)
+	e.useSkill(ctx, "memory-pattern-recognition", "browser_automation", ci.TaskID, ci.ID, appID)
 	e.useSkill(ctx, "self-healing-error-recovery", "browser_automation", ci.TaskID, ci.ID, appID)
 	e.useSkill(ctx, "screen-intelligence", "browser_automation", ci.TaskID, ci.ID, appID)
 
@@ -1956,6 +1957,20 @@ func (e *Engine) executeBrowserApply(ctx context.Context, workerID string, ci *c
 		fs := strings.TrimSpace(rawFS)
 		if fs == "deep_hunt" || fs == "field_repair" || fs == "stealth_camoufox" {
 			initialStrategy = fs
+		}
+	}
+	// Memory & Pattern Recognition (Recall-Before-Act): if we recognize this ATS/career domain from prior verified runs,
+	// immediately adopt its proven winning strategy on attempt #1 to avoid wasted retries and save LLM tokens!
+	if initialStrategy == "direct" {
+		if rec, ok := e.graphs.RecognizeDomain(ctx, currentURL); ok && rec.SuccessCount > 0 && rec.BestStrategy != "" && rec.BestStrategy != "direct" {
+			if rec.BestStrategy == "deep_hunt" || rec.BestStrategy == "field_repair" || rec.BestStrategy == "stealth_camoufox" {
+				initialStrategy = rec.BestStrategy
+				e.hub.Publish(ctx, ActivityEvent{
+					TaskID: ci.TaskID, WorkerID: workerID, AgentRole: "browser_automation", EventType: "memory_recognition", Severity: "info",
+					Message: fmt.Sprintf("Memory Recognition: recognized %s (%d prior success) -> starting directly with proven strategy %q.", rec.Domain, rec.SuccessCount, initialStrategy),
+					Data:    map[string]any{"domain": rec.Domain, "best_strategy": initialStrategy, "success_count": rec.SuccessCount},
+				})
+			}
 		}
 	}
 	resp, lastErr = runAttempt(initialStrategy, currentURL, nil)
@@ -2312,6 +2327,11 @@ Rules:
 
 	if verified {
 		_, _ = e.store.Pool.Exec(ctx, `UPDATE vacancies SET status='applied', updated_at=NOW() WHERE id=(SELECT vacancy_id FROM applications WHERE id=$1)`, appID)
+		winningStrategy := initialStrategy
+		if len(triedStrategies) > 0 {
+			winningStrategy = triedStrategies[len(triedStrategies)-1]
+		}
+		e.graphs.RecordDomainRecognition(ctx, ci.TaskID, currentURL, emp, winningStrategy, "submitted", fmt.Sprintf("Verified submission at %s via %s (chain: %s)", emp, winningStrategy, strings.Join(triedStrategies, " -> ")))
 		if len(triedStrategies) > 1 {
 			// Mid-task AI Self-Improvement: record the winning self-healing chain so future workers reuse it immediately!
 			_, _ = e.store.Pool.Exec(ctx, `
@@ -2321,6 +2341,12 @@ Rules:
 				"employer": emp, "position": pos, "url": currentURL, "recovery_chain": triedStrategies, "reference": resp.ReferenceNumber,
 			})
 		}
+	} else {
+		usedStrategy := initialStrategy
+		if len(triedStrategies) > 0 {
+			usedStrategy = triedStrategies[len(triedStrategies)-1]
+		}
+		e.graphs.RecordDomainRecognition(ctx, ci.TaskID, currentURL, emp, usedStrategy, finalAppStatus, verdictNote)
 	}
 
 	evNode := e.graphs.AddExplorationNode(ctx, ci.TaskID, "Evidence", appID, fmt.Sprintf("%s: %s (Ref: %s)", strings.ToUpper(finalAppStatus), pos, nonEmpty(resp.ReferenceNumber, "none")), finalAppStatus, "auditor", map[string]any{

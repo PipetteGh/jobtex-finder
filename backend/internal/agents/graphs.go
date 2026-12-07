@@ -2,6 +2,9 @@ package agents
 
 import (
 	"context"
+	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/jobtex-finder/backend/internal/db"
 )
@@ -73,6 +76,153 @@ func (g *GraphService) SaveMemory(ctx context.Context, scope string, taskID *str
 		VALUES ($1,$2,$3,$4,$5,NOW())
 		ON CONFLICT (scope, memory_key) DO UPDATE SET content=EXCLUDED.content, metadata=EXCLUDED.metadata, updated_at=NOW()
 	`, scope, taskID, key, content, meta)
+}
+
+// DomainRecognition represents a recalled cross-task domain/ATS recognition pattern.
+type DomainRecognition struct {
+	Domain       string `json:"domain"`
+	Employer     string `json:"employer"`
+	BestStrategy string `json:"best_strategy"`
+	SuccessCount int    `json:"success_count"`
+	FailureCount int    `json:"failure_count"`
+	LastOutcome  string `json:"last_outcome"`
+	LastLesson   string `json:"last_lesson"`
+}
+
+func normalizeRecognitionDomain(raw string) string {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if s == "" {
+		return ""
+	}
+	if strings.Contains(s, "://") {
+		if u, err := url.Parse(s); err == nil && u.Hostname() != "" {
+			s = strings.ToLower(u.Hostname())
+		}
+	}
+	s = strings.TrimPrefix(s, "www.")
+	if idx := strings.IndexByte(s, '/'); idx > 0 {
+		s = s[:idx]
+	}
+	return strings.TrimSpace(s)
+}
+
+// RecognizeDomain performs instant O(1) cross-task pattern recognition for a career site / ATS domain.
+func (g *GraphService) RecognizeDomain(ctx context.Context, rawHostOrURL string) (*DomainRecognition, bool) {
+	dom := normalizeRecognitionDomain(rawHostOrURL)
+	if dom == "" || g == nil || g.store == nil || g.store.Pool == nil {
+		return nil, false
+	}
+	var content string
+	var meta map[string]any
+	err := g.store.Pool.QueryRow(ctx, `
+		SELECT content, COALESCE(metadata, '{}'::jsonb)
+		FROM agent_memory
+		WHERE scope='domain_pattern' AND memory_key=$1
+		LIMIT 1
+	`, "domain:"+dom).Scan(&content, &meta)
+	if err != nil {
+		return nil, false
+	}
+	rec := &DomainRecognition{
+		Domain:     dom,
+		LastLesson: content,
+	}
+	if v, ok := meta["employer"].(string); ok {
+		rec.Employer = v
+	}
+	if v, ok := meta["best_strategy"].(string); ok {
+		rec.BestStrategy = v
+	}
+	if v, ok := meta["last_outcome"].(string); ok {
+		rec.LastOutcome = v
+	}
+	if v, ok := meta["success_count"].(float64); ok {
+		rec.SuccessCount = int(v)
+	}
+	if v, ok := meta["failure_count"].(float64); ok {
+		rec.FailureCount = int(v)
+	}
+	return rec, true
+}
+
+// RecordDomainRecognition persists a cross-task learning outcome so future workers recognize the domain on attempt #1.
+func (g *GraphService) RecordDomainRecognition(ctx context.Context, taskID, rawHostOrURL, employer, strategy, outcome, lesson string) {
+	dom := normalizeRecognitionDomain(rawHostOrURL)
+	if dom == "" || g == nil || g.store == nil || g.store.Pool == nil {
+		return
+	}
+	existing, found := g.RecognizeDomain(ctx, dom)
+	succ := 0
+	fail := 0
+	best := strings.TrimSpace(strategy)
+	if found && existing != nil {
+		succ = existing.SuccessCount
+		fail = existing.FailureCount
+		if existing.BestStrategy != "" && outcome != "submitted" {
+			best = existing.BestStrategy
+		}
+	}
+	if outcome == "submitted" {
+		succ++
+		if strings.TrimSpace(strategy) != "" {
+			best = strings.TrimSpace(strategy)
+		}
+	} else {
+		fail++
+	}
+	if strings.TrimSpace(lesson) == "" {
+		lesson = fmt.Sprintf("Domain %s (%s): outcome=%s via strategy=%s (success=%d, failure=%d)", dom, employer, outcome, best, succ, fail)
+	}
+	var tid *string
+	if strings.TrimSpace(taskID) != "" {
+		t := strings.TrimSpace(taskID)
+		tid = &t
+	}
+	g.SaveMemory(ctx, "domain_pattern", tid, "domain:"+dom, lesson, map[string]any{
+		"domain":        dom,
+		"employer":      strings.TrimSpace(employer),
+		"best_strategy": best,
+		"success_count": succ,
+		"failure_count": fail,
+		"last_outcome":  outcome,
+	})
+}
+
+// RecallMemory queries persistent cross-task agent_memory records by optional scope and keyword.
+func (g *GraphService) RecallMemory(ctx context.Context, scope, query string, limit int) ([]map[string]any, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	scope = strings.TrimSpace(scope)
+	query = strings.TrimSpace(query)
+	rows, err := g.store.Pool.Query(ctx, `
+		SELECT scope, memory_key, content, COALESCE(metadata, '{}'::jsonb), updated_at
+		FROM agent_memory
+		WHERE ($1 = '' OR scope = $1)
+		  AND ($2 = '' OR memory_key ILIKE '%' || $2 || '%' OR content ILIKE '%' || $2 || '%')
+		ORDER BY updated_at DESC
+		LIMIT $3
+	`, scope, query, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var sc, mk, content string
+		var meta map[string]any
+		var ts any
+		if rows.Scan(&sc, &mk, &content, &meta, &ts) == nil {
+			out = append(out, map[string]any{
+				"scope":      sc,
+				"memory_key": mk,
+				"content":    content,
+				"metadata":   meta,
+				"updated_at": ts,
+			})
+		}
+	}
+	return out, rows.Err()
 }
 
 // SearchWorkerTraces lets workers search each other's shared execution traces for reusable observations.

@@ -299,9 +299,10 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/mcp/servers/{id}/call", s.requireAuth(s.handleCallMCPTool))
 	s.mux.HandleFunc("GET /api/mcp/executions", s.requireAuth(s.handleListMCPExecutions))
 
-	// Dual-Graph Memory Explorer
+	// Dual-Graph Memory Explorer & Pattern Recognition Recall
 	s.mux.HandleFunc("GET /api/memory/graph", s.requireAuth(s.handleMemoryGraph))
 	s.mux.HandleFunc("GET /api/memory/overview", s.requireAuth(s.handleMemoryOverview))
+	s.mux.HandleFunc("GET /api/memory/recall", s.requireAuth(s.handleMemoryRecall))
 
 	// Browser Sessions & Action History
 	s.mux.HandleFunc("GET /api/browser/sessions", s.requireAuth(s.handleListBrowserSessions))
