@@ -5,7 +5,10 @@ import {
   Bell,
   CheckCircle2,
   Database,
+  Eye,
+  EyeOff,
   Gauge,
+  KeyRound,
   Mail,
   Rocket,
   Shield,
@@ -58,6 +61,14 @@ export default function SettingsPage() {
   const [testingGmail, setTestingGmail] = useState(false);
   const [scanningFollowups, setScanningFollowups] = useState(false);
   const [gmailTest, setGmailTest] = useState<{ ok: boolean; message: string } | null>(null);
+
+  // Account self-service password change (for Super Admin, Admin & all users)
+  const [curPass, setCurPass] = useState("");
+  const [newPass, setNewPass] = useState("");
+  const [confirmPass, setConfirmPass] = useState("");
+  const [showPassFields, setShowPassFields] = useState(false);
+  const [changingPass, setChangingPass] = useState(false);
+  const [passMsg, setPassMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   // New user form
   const [uEmail, setUEmail] = useState("");
@@ -231,6 +242,42 @@ export default function SettingsPage() {
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPassMsg(null);
+    if (!newPass.trim() && !confirmPass.trim()) {
+      setPassMsg({ ok: true, text: "No new password entered — your current password is kept unchanged." });
+      return;
+    }
+    if (!curPass) {
+      setPassMsg({ ok: false, text: "Please enter your current password." });
+      return;
+    }
+    if (newPass !== confirmPass) {
+      setPassMsg({ ok: false, text: "New password and confirmation do not match." });
+      return;
+    }
+    setChangingPass(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; changed: boolean; message: string }>("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: curPass,
+          new_password: newPass,
+          confirm_password: confirmPass,
+        }),
+      });
+      setCurPass("");
+      setNewPass("");
+      setConfirmPass("");
+      setPassMsg({ ok: true, text: res.message || "Password updated successfully." });
+    } catch (err: any) {
+      setPassMsg({ ok: false, text: err?.message || "Failed to update password." });
+    } finally {
+      setChangingPass(false);
+    }
+  };
+
   const openOnboardingGuide = () => {
     window.dispatchEvent(new CustomEvent("jobtex:open-onboarding"));
   };
@@ -259,6 +306,87 @@ export default function SettingsPage() {
       </div>
 
       {msg && <div className="card p-3 text-sm bg-teal-500/10 border-teal-500/30">{msg}</div>}
+
+      {/* 0. Account Security — Change Password (Available to Super Admin & All Users) */}
+      <Card className="border-[var(--border)] bg-[var(--surface)]">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle className="text-base flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-teal-500" /> Account Security — Change Password
+              </CardTitle>
+              <CardDescription>
+                Update your login password at any time, or leave these fields blank to keep your existing password.
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setShowPassFields((v) => !v)}
+              className="text-xs"
+            >
+              {showPassFields ? <EyeOff className="w-3.5 h-3.5 mr-1" /> : <Eye className="w-3.5 h-3.5 mr-1" />}
+              {showPassFields ? "Hide" : "Show"}
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={handleChangePassword} className="space-y-3 text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <label className="block font-medium text-[var(--fg-muted)]">Current Password</label>
+                <Input
+                  type={showPassFields ? "text" : "password"}
+                  value={curPass}
+                  onChange={(e) => setCurPass(e.target.value)}
+                  placeholder="Enter current password"
+                  autoComplete="current-password"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-medium text-[var(--fg-muted)]">New Password</label>
+                <Input
+                  type={showPassFields ? "text" : "password"}
+                  value={newPass}
+                  onChange={(e) => setNewPass(e.target.value)}
+                  placeholder="Leave blank to keep current password"
+                  autoComplete="new-password"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="block font-medium text-[var(--fg-muted)]">Confirm New Password</label>
+                <Input
+                  type={showPassFields ? "text" : "password"}
+                  value={confirmPass}
+                  onChange={(e) => setConfirmPass(e.target.value)}
+                  placeholder="Re-enter new password"
+                  autoComplete="new-password"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[11px] text-[var(--fg-muted)]">
+                Password requirement: at least 8 characters with letters, numbers, and a special character (e.g. <code>@</code>, <code>#</code>, <code>$</code>, <code>!</code>).
+              </p>
+              <Button type="submit" size="sm" disabled={changingPass}>
+                {changingPass ? "Updating..." : "Update Password"}
+              </Button>
+            </div>
+            {passMsg && (
+              <div
+                className={`p-2.5 rounded-md border text-xs ${
+                  passMsg.ok
+                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                    : "bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300"
+                }`}
+              >
+                {passMsg.text}
+              </div>
+            )}
+          </form>
+        </CardContent>
+      </Card>
 
       {/* 1. Gmail Account Auto-OTP Verification */}
       <Card className="border-[var(--border)] bg-[var(--surface)]">

@@ -251,6 +251,15 @@ export default function SuperAdminPage() {
   const [visitorEvents, setVisitorEvents] = useState<VisitorEvent[]>([]);
   const [visitorEventsLoading, setVisitorEventsLoading] = useState(false);
 
+  // Super Admin Own Password Change Modal State
+  const [selfPassOpen, setSelfPassOpen] = useState(false);
+  const [selfCurPass, setSelfCurPass] = useState("");
+  const [selfNewPass, setSelfNewPass] = useState("");
+  const [selfConfirmPass, setSelfConfirmPass] = useState("");
+  const [selfPassShow, setSelfPassShow] = useState(false);
+  const [selfPassBusy, setSelfPassBusy] = useState(false);
+  const [selfPassMsg, setSelfPassMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
   // Registration OTP SMTP State (empty by default until Super Admin configures)
   const [smtpConfigured, setSmtpConfigured] = useState(false);
   const [smtpHost, setSmtpHost] = useState("");
@@ -369,6 +378,42 @@ export default function SuperAdminPage() {
     }
   };
 
+  const handleSelfPasswordChange = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSelfPassMsg(null);
+    if (!selfNewPass.trim() && !selfConfirmPass.trim()) {
+      setSelfPassMsg({ ok: true, text: "No new password entered — your current Super Admin password is kept unchanged." });
+      return;
+    }
+    if (!selfCurPass) {
+      setSelfPassMsg({ ok: false, text: "Please enter your current password." });
+      return;
+    }
+    if (selfNewPass !== selfConfirmPass) {
+      setSelfPassMsg({ ok: false, text: "New password and confirmation do not match." });
+      return;
+    }
+    setSelfPassBusy(true);
+    try {
+      const res = await apiFetch<{ ok: boolean; changed: boolean; message: string }>("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({
+          current_password: selfCurPass,
+          new_password: selfNewPass,
+          confirm_password: selfConfirmPass,
+        }),
+      });
+      setSelfCurPass("");
+      setSelfNewPass("");
+      setSelfConfirmPass("");
+      setSelfPassMsg({ ok: true, text: res.message || "Super Admin password updated successfully." });
+    } catch (err: any) {
+      setSelfPassMsg({ ok: false, text: err?.message || "Failed to update password." });
+    } finally {
+      setSelfPassBusy(false);
+    }
+  };
+
   const openUserStats = async (userId: string) => {
     setStatsModalOpen(true);
     setStatsLoading(true);
@@ -461,11 +506,105 @@ export default function SuperAdminPage() {
             Inspect per-user submitted, unsubmitted &amp; failed applications, manage account credentials securely, and monitor all visitor pages &amp; actions via ipwho.is.
           </p>
         </div>
-        <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
-          <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? "animate-spin" : ""}`} />
-          Refresh
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              setSelfPassMsg(null);
+              setSelfPassOpen(true);
+            }}
+          >
+            <KeyRound className="w-3.5 h-3.5 mr-1.5" />
+            Change My Password
+          </Button>
+          <Button variant="outline" size="sm" onClick={loadData} disabled={loading}>
+            <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? "animate-spin" : ""}`} />
+            Refresh
+          </Button>
+        </div>
       </div>
+
+      {selfPassOpen && (
+        <Card className="border-teal-500/40 bg-teal-500/5">
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <KeyRound className="w-4 h-4 text-teal-600" /> Change Super Admin Password
+                </CardTitle>
+                <CardDescription>
+                  Update your Super Admin login password below, or close / leave blank to maintain your existing password.
+                </CardDescription>
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => setSelfPassOpen(false)}>
+                <X className="w-4 h-4" />
+              </Button>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleSelfPasswordChange} className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <label className="block font-medium text-muted-foreground">Current Password</label>
+                  <Input
+                    type={selfPassShow ? "text" : "password"}
+                    value={selfCurPass}
+                    onChange={(e) => setSelfCurPass(e.target.value)}
+                    placeholder="Current Super Admin password"
+                    autoComplete="current-password"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-medium text-muted-foreground">New Password</label>
+                  <Input
+                    type={selfPassShow ? "text" : "password"}
+                    value={selfNewPass}
+                    onChange={(e) => setSelfNewPass(e.target.value)}
+                    placeholder="Min 8 chars, letters + numbers + symbol"
+                    autoComplete="new-password"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block font-medium text-muted-foreground">Confirm New Password</label>
+                  <Input
+                    type={selfPassShow ? "text" : "password"}
+                    value={selfConfirmPass}
+                    onChange={(e) => setSelfConfirmPass(e.target.value)}
+                    placeholder="Re-enter new password"
+                    autoComplete="new-password"
+                  />
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setSelfPassShow((v) => !v)}>
+                  {selfPassShow ? <EyeOff className="w-3.5 h-3.5 mr-1" /> : <Eye className="w-3.5 h-3.5 mr-1" />}
+                  {selfPassShow ? "Hide Passwords" : "Show Passwords"}
+                </Button>
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="ghost" size="sm" onClick={() => setSelfPassOpen(false)}>
+                    Keep Current Password
+                  </Button>
+                  <Button type="submit" size="sm" disabled={selfPassBusy}>
+                    {selfPassBusy ? "Updating..." : "Save New Password"}
+                  </Button>
+                </div>
+              </div>
+              {selfPassMsg && (
+                <div
+                  className={`p-2.5 rounded-md border text-xs ${
+                    selfPassMsg.ok
+                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                      : "bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300"
+                  }`}
+                >
+                  {selfPassMsg.text}
+                </div>
+              )}
+            </form>
+          </CardContent>
+        </Card>
+      )}
 
       {error && (
         <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-500 flex items-center justify-between">

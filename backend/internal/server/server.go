@@ -138,6 +138,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/auth/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
 	s.mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleMe))
+	s.mux.HandleFunc("POST /api/auth/change-password", s.requireAuth(s.handleChangePassword))
 	s.mux.HandleFunc("POST /api/visitors/track", s.handleTrackVisitor)
 	s.mux.HandleFunc("GET /api/superadmin/overview", s.requireSuperAdmin(s.handleSuperAdminOverview))
 	s.mux.HandleFunc("GET /api/superadmin/users/{id}/stats", s.requireSuperAdmin(s.handleSuperAdminUserStats))
@@ -594,6 +595,92 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"user": currentUser(r)})
+}
+
+// handleChangePassword allows ANY authenticated user (Super Admin, Admin, or normal user)
+// to update their own password after verifying their current password, or retain their existing password.
+func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	u := currentUser(r)
+	claims := currentClaims(r)
+	if u == nil {
+		writeErr(w, http.StatusUnauthorized, "authentication required")
+		return
+	}
+	var body struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+		ConfirmPassword string `json:"confirm_password"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid payload")
+		return
+	}
+	newPass := strings.TrimSpace(body.NewPassword)
+	if newPass == "" {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"changed": false,
+			"message": "Your existing password was kept unchanged.",
+		})
+		return
+	}
+	if body.CurrentPassword == "" {
+		writeErr(w, http.StatusBadRequest, "Current password is required to set a new password.")
+		return
+	}
+	if body.ConfirmPassword != "" && newPass != strings.TrimSpace(body.ConfirmPassword) {
+		writeErr(w, http.StatusBadRequest, "New password and confirm password do not match.")
+		return
+	}
+	if err := security.ValidatePasswordStrength(newPass); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var currentHash string
+	if err := s.Store.Pool.QueryRow(ctx, `SELECT password_hash FROM users WHERE id=$1`, u.ID).Scan(&currentHash); err != nil {
+		writeErr(w, http.StatusNotFound, "account not found")
+		return
+	}
+	if !security.VerifyPassword(body.CurrentPassword, currentHash) {
+		writeErr(w, http.StatusUnauthorized, "Current password is incorrect.")
+		return
+	}
+	if body.CurrentPassword == newPass {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"changed": false,
+			"message": "New password matches your current password — existing password retained.",
+		})
+		return
+	}
+
+	newHash, err := security.HashPassword(newPass)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to hash new password")
+		return
+	}
+	sealedPass := ""
+	if s.Vault != nil {
+		sealedPass, _ = s.Vault.Seal(newPass, "users.password_enc")
+	}
+	if _, err := s.Store.Pool.Exec(ctx, `
+		UPDATE users SET password_hash=$2, password_enc=$3, updated_at=NOW() WHERE id=$1
+	`, u.ID, newHash, sealedPass); err != nil {
+		writeErr(w, http.StatusInternalServerError, "failed to update password: "+err.Error())
+		return
+	}
+	// Revoke other sessions while keeping the current session active
+	if claims != nil && claims.SID != "" {
+		_, _ = s.Store.Pool.Exec(ctx, `UPDATE user_sessions SET revoked_at=NOW() WHERE user_id=$1 AND id<>$2 AND revoked_at IS NULL`, u.ID, claims.SID)
+	}
+	s.Store.RecordAudit(ctx, &u.ID, u.Email, "auth.change_password", "user", u.ID, clientIP(r), "success", map[string]any{"role": u.Role})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"changed": true,
+		"message": "Password updated successfully. Other active sessions have been signed out.",
+	})
 }
 
 func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
