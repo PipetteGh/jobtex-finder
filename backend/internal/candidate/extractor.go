@@ -115,15 +115,82 @@ func ExtractTextFromFile(filename string, data []byte) (string, error) {
 	}
 }
 
+func extractPDFTextWithPython(tmpPath string) (string, bool) {
+	pyScript := `
+import sys
+path = sys.argv[1]
+text = ""
+try:
+    import pdfplumber
+    pages_out = []
+    with pdfplumber.open(path) as pdf:
+        for idx, page in enumerate(pdf.pages):
+            w, h = page.width, page.height
+            full = (page.extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
+            low = full.lower()
+            # Detect LinkedIn "Save to PDF" 2-column layout (sidebar on left ~32% width)
+            is_linkedin_2col = (idx == 0 and ("top skills" in low or "contact" in low) and ("experience" in low or "summary" in low)) or ("page " in low and " of " in low and "linkedin.com/in/" in low)
+            if is_linkedin_2col and w > 400:
+                split_x = w * 0.335
+                left_txt = (page.crop((0, 0, split_x, h)).extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
+                right_txt = (page.crop((split_x, 0, w, h)).extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
+                combined = "\n\n".join(p for p in (right_txt, left_txt) if p)
+                if combined:
+                    pages_out.append(combined)
+                    continue
+            if full:
+                pages_out.append(full)
+    text = "\n\n".join(pages_out).strip()
+except Exception:
+    text = ""
+if len(text) < 40:
+    try:
+        from pypdf import PdfReader
+        reader = PdfReader(path)
+        parts = []
+        for p in reader.pages:
+            t = (p.extract_text() or "").strip()
+            if t:
+                parts.append(t)
+        text = "\n\n".join(parts).strip()
+    except Exception:
+        pass
+if text:
+    sys.stdout.buffer.write(text.encode("utf-8", errors="replace"))
+`
+	for _, binName := range []string{"python3", "python", "py"} {
+		pyBin, err := exec.LookPath(binName)
+		if err != nil || pyBin == "" {
+			continue
+		}
+		tctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		args := []string{"-c", pyScript, tmpPath}
+		if binName == "py" {
+			args = []string{"-3", "-c", pyScript, tmpPath}
+		}
+		out, runErr := exec.CommandContext(tctx, pyBin, args...).Output()
+		cancel()
+		if runErr == nil && len(strings.TrimSpace(string(out))) >= 40 {
+			return normalizeNewlines(string(out)), true
+		}
+	}
+	return "", false
+}
+
 func extractPDFText(data []byte) (string, error) {
-	// Primary: use Poppler `pdftotext -layout -enc UTF-8` when available to preserve true multi-column visual reading order
-	if pdfToTextBin, lookErr := exec.LookPath("pdftotext"); lookErr == nil && pdfToTextBin != "" {
-		if tmp, err := os.CreateTemp("", "jobtex-pdf-*.pdf"); err == nil {
-			tmpPath := tmp.Name()
-			_, writeErr := tmp.Write(data)
-			_ = tmp.Close()
-			defer os.Remove(tmpPath)
-			if writeErr == nil {
+	// Write PDF bytes once to a temp file for Python (pdfplumber/pypdf) and Poppler (pdftotext)
+	if tmp, err := os.CreateTemp("", "jobtex-pdf-*.pdf"); err == nil {
+		tmpPath := tmp.Name()
+		_, writeErr := tmp.Write(data)
+		_ = tmp.Close()
+		defer os.Remove(tmpPath)
+		if writeErr == nil {
+			// Tier 1: Column-aware Python pdfplumber / pypdf (handles LinkedIn 2-column Save-to-PDF & Canva/Word/LaTeX CVs)
+			if pyText, ok := extractPDFTextWithPython(tmpPath); ok {
+				return pyText, nil
+			}
+			// Tier 2: Poppler `pdftotext -layout -enc UTF-8`
+			if pdfToTextBin, lookErr := exec.LookPath("pdftotext"); lookErr == nil && pdfToTextBin != "" {
 				tctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				out, runErr := exec.CommandContext(tctx, pdfToTextBin, "-layout", "-enc", "UTF-8", tmpPath, "-").Output()
 				cancel()
@@ -134,6 +201,7 @@ func extractPDFText(data []byte) (string, error) {
 		}
 	}
 
+	// Tier 3: Pure-Go row-grouped extraction (preserves line breaks & word spacing unlike GetPlainText)
 	r, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err == nil {
 		var sb strings.Builder
@@ -141,6 +209,22 @@ func extractPDFText(data []byte) (string, error) {
 		for i := 1; i <= numPages; i++ {
 			p := r.Page(i)
 			if p.V.IsNull() {
+				continue
+			}
+			if rows, rErr := p.GetTextByRow(); rErr == nil && len(rows) > 0 {
+				for _, row := range rows {
+					var parts []string
+					for _, word := range row.Content {
+						if w := strings.TrimSpace(word.S); w != "" {
+							parts = append(parts, w)
+						}
+					}
+					if len(parts) > 0 {
+						sb.WriteString(strings.Join(parts, " "))
+						sb.WriteString("\n")
+					}
+				}
+				sb.WriteString("\n")
 				continue
 			}
 			txt, err := p.GetPlainText(nil)

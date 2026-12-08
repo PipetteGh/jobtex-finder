@@ -126,6 +126,13 @@ if (-not $Docker) {
     } else {
         Write-Host "  [OK] Python is already installed." -ForegroundColor Green
     }
+    Write-Host "  -> Ensuring Python PDF extraction libraries (pypdf, pdfplumber) are installed..." -ForegroundColor Yellow
+    try {
+        python -m pip install --quiet --disable-pip-version-check pypdf pdfplumber 2>$null | Out-Null
+        Write-Host "  [OK] pypdf & pdfplumber ready for CV/LinkedIn PDF extraction." -ForegroundColor Green
+    } catch {
+        Write-Host "  [WARN] Could not install pypdf/pdfplumber automatically; built-in Go PDF extractor will be used." -ForegroundColor Yellow
+    }
 
     Write-Host "`n[2/6] Preparing environment configuration (.env)..." -ForegroundColor White
     if (-not (Test-Path ".env") -and (Test-Path ".env.example")) {
