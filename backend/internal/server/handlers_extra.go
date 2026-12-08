@@ -654,6 +654,7 @@ func (s *Server) handleRetryUncertainApplications(w http.ResponseWriter, r *http
 func (s *Server) handleGenerateInterviewPrep(w http.ResponseWriter, r *http.Request) {
 	appID := r.PathValue("id")
 	_, _ = s.Skills.InvokeSkill(r.Context(), "interview-preparation", "interview_prep", nil, nil, appID)
+	_, _ = s.Skills.InvokeSkill(r.Context(), "awesome-remote-job-mastery", "interview_prep", nil, nil, appID)
 	res, err := agents.GenerateInterviewPrep(r.Context(), s.Store, s.LLM, s.Candidate, appID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())

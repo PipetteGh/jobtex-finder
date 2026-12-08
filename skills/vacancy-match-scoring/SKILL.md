@@ -22,3 +22,8 @@ Evaluate every discovered vacancy across 8 transparent dimensions (configurable 
 - Detect explicit EUR/CHF/GBP/USD bands and estimate market benchmarks when omitted.
 - Surface explicit visa sponsorship, EU Blue Card eligibility, relocation packages, and English-only working-language signals for DACH and EU roles.
 - Anchor every evaluation as a `Fact` node in the Exploration Graph linked to the `Vacancy` node in the Candidate Graph.
+
+## Remote-First & Global Eligibility Signals (from `awesome-remote-job-mastery`)
+- Recognize **Remote-DNA companies** (e.g., GitLab, Automattic, Zapier, Doist, Buffer, Canonical, Elastic, HashiCorp, Sourcegraph, Stripe, DuckDuckGo, and the 232 seeded Remote-DNA employers) as high-compatibility remote targets.
+- Distinguish **"Work From Anywhere" (global async)** vs. **region/timezone-restricted remote** (e.g. US-only, EU-only, CET +/- 3h) vs. **contractor/1099/EOR-friendly** roles so candidates never waste applications on ineligible geo-locks.
+- Highlight remote-friendly benefits (4-day work week, relocation grants such as Tulsa Remote / Vermont / Remote Shoals / Visto, or D8 nomad-visa compatibility) in match notes.

@@ -18,3 +18,10 @@ When an application advances to interview (or an operator requests prep via `POS
 3. **Behavioral & STAR Prompts (4–5)**: Anchored directly to the candidate's real past projects and quantifiable metrics from `candidate_profiles`.
 4. **Gap Mitigation Strategy**: Honest framing for every missing preferred requirement—highlighting adjacent verified experience and concrete ramp-up plans without misrepresenting skills.
 5. **Candidate Questions for the Interviewer**: High-signal questions on engineering security posture, on-call cadence, visa/relocation timeline, and 90-day success metrics.
+
+## Remote & Distributed Interview Mastery (from `awesome-remote-job-mastery`)
+For remote, hybrid, or distributed-company interviews, ALWAYS include:
+1. **Remote Behavioral STAR Prompts**: Async decision-making across timezones, constructive written disagreement (Zapier style), self-directed delivery without micromanagement, and preventing remote burnout.
+2. **Live Pair-Programming & Setup Checklist**: Shared-editor readiness (`Codeshare.io`, `Hopp`, `adaface`, `HackerRank`, `Codility`), system design whiteboarding (`Miro`), clean audio/video (`Krisp` noise suppression, backup connection).
+3. **Curated Practice Resources**: Reference `github.com/Olshansk/interview`, `github.com/DopplerHQ/awesome-interview-questions`, `interviewing.io`, `tryexponent.com`, `karat.com`, and `em-tools.io/interview-prep`.
+4. **Global Compensation & Compliance Prep**: Prepare concise answers for timezone overlap hours, US 1099 / international contractor invoicing, or EOR/global payroll (Wise, Gusto, Slasify, Plane).

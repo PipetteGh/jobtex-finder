@@ -60,7 +60,7 @@ func DefaultPortalDirectory() []PortalSeed {
 			Restrictions: restr, IntegrationStatus: status, AdapterKey: adapter,
 		}
 	}
-	return []PortalSeed{
+	base := []PortalSeed{
 		// === ACTIVE LIVE API & ATS ADAPTERS (14) ===
 		mk("Arbeitnow", "https://www.arbeitnow.com", "Germany", "Europe", []string{"Germany", "Technology", "Remote", "Visa Sponsorship"}, false, true, true, "search_only", "Public JSON job board API; applications redirect to employer ATS", "active", "arbeitnow"),
 		mk("Remotive", "https://remotive.com", "Global", "Remote", []string{"Remote", "Technology", "Cybersecurity"}, false, true, true, "search_only", "Official public Remote Jobs API; applications redirect to employer ATS", "active", "remotive"),
@@ -245,7 +245,6 @@ func DefaultPortalDirectory() []PortalSeed {
 		mk("Job Bank Canada", "https://www.jobbank.gc.ca", "Canada", "North America", []string{"Canada", "Government"}, false, false, true, "manual_assisted", "Government of Canada official job bank", "cataloged", "generic_browser"),
 		mk("Workopolis", "https://www.workopolis.com", "Canada", "North America", []string{"Canada"}, false, false, true, "search_only", "Canadian job search engine", "cataloged", "generic_browser"),
 		mk("Eluta.ca", "https://www.eluta.ca", "Canada", "North America", []string{"Canada"}, false, false, true, "search_only", "Canada's Top 100 Employers index", "cataloged", "generic_browser"),
-		mk("Indeed Canada", "https://ca.indeed.com", "Canada", "North America", []string{"Canada"}, true, false, true, "manual_assisted", "Anti-bot protected", "cataloged", "generic_browser"),
 		mk("CharityVillage", "https://charityvillage.com", "Canada", "North America", []string{"Canada"}, false, false, true, "manual_assisted", "Canadian non-profit sector", "cataloged", "generic_browser"),
 		mk("GC Jobs (Canada Federal)", "https://www.canada.ca/en/services/jobs/opportunities/government.html", "Canada", "North America", []string{"Canada", "Government", "Cybersecurity"}, true, false, true, "requires_auth", "Federal public service", "cataloged", "generic_browser"),
 		mk("TechJobs.ca", "https://www.techjobs.ca", "Canada", "North America", []string{"Canada", "Technology"}, false, false, true, "manual_assisted", "Canadian tech listings", "cataloged", "generic_browser"),
@@ -689,4 +688,5 @@ func DefaultPortalDirectory() []PortalSeed {
 
 		mk("Local Mock Employer Test Portal", "http://127.0.0.1:9388/mock-employer", "Germany", "TestLab", []string{"All Jobs", "Germany", "TestLab"}, false, true, true, "fully_supported", "Local sandbox employer career & multi-step application portal for automated verification", "active", "mock_test"),
 	}
+	return append(base, AwesomeRemoteJobPortals()...)
 }

@@ -1466,6 +1466,7 @@ func (e *Engine) executeIntent(ctx context.Context, workerID string, ci *claimed
 		RecordToolInvocation(ctx, e.store, "generate_tailored_cv")
 		RecordToolInvocation(ctx, e.store, "generate_cover_letter")
 		e.useSkill(ctx, "ats-resume-optimizer", "cv_intelligence", ci.TaskID, ci.ID, strVal("vacancy_id"))
+		e.useSkill(ctx, "awesome-remote-job-mastery", "cv_intelligence", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		e.useSkill(ctx, "dach-cover-letter", "cover_letter", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		e.useSkill(ctx, "pdf-docx-document-engineering", "cv_intelligence", ci.TaskID, ci.ID, strVal("vacancy_id"))
 		e.useSkill(ctx, "cv-layout-alignment-qa", "qa_worker", ci.TaskID, ci.ID, strVal("vacancy_id"))

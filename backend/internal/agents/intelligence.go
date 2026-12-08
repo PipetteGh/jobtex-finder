@@ -41,6 +41,20 @@ func GenerateInterviewPrep(ctx context.Context, store *db.Store, router *llm.Rou
 	gapNotes := []string{"Prepare concise stories backed by verified metrics from your CV and LinkedIn profile."}
 	brief := fmt.Sprintf("Interview preparation brief for %s at %s. Focus on demonstrating verified achievements aligned to %s.", pos, employer, strings.Join(reqSkills, ", "))
 
+	lowRole := strings.ToLower(pos + " " + desc)
+	isRemoteRole := strings.Contains(lowRole, "remote") || strings.Contains(lowRole, "distributed") || strings.Contains(lowRole, "anywhere") || strings.Contains(lowRole, "home office") || strings.Contains(lowRole, "async")
+	if isRemoteRole {
+		behavQ = append(behavQ,
+			"How do you communicate architectural decisions, progress, and blockers asynchronously across distributed timezones?",
+			"Describe a time you disagreed with a teammate remotely and resolved it constructively in writing.",
+			"How do you stay self-directed, deliver measurable outcomes without micromanagement, and prevent remote burnout?",
+		)
+		gapNotes = append(gapNotes,
+			"Remote Interview Readiness (awesome-remote-job-mastery): Test audio/video & Krisp noise cancellation before the call; prepare for live shared-editor coding (Codeshare.io, Hopp, HackerRank, Codility) and whiteboarding (Miro).",
+			"Practice resources: github.com/Olshansk/interview, github.com/DopplerHQ/awesome-interview-questions, interviewing.io, and tryexponent.com. Be ready to clarify timezone overlap and 1099/EOR/Wise global payroll readiness.",
+		)
+	}
+
 	if router != nil && prof != nil {
 		var llmPrep struct {
 			TechnicalQuestions  []string `json:"technical_questions"`
@@ -50,9 +64,13 @@ func GenerateInterviewPrep(ctx context.Context, store *db.Store, router *llm.Rou
 		}
 		llmCtx, cancel := context.WithTimeout(ctx, 18*time.Second)
 		defer cancel()
+		sysPrompt := "Generate realistic technical and behavioral interview questions grounded in the job description. Return JSON: {technical_questions:[], behavioral_questions:[], company_brief:string, gap_mitigation_notes:[]}."
+		if isRemoteRole {
+			sysPrompt += " Include remote-first distributed-team questions (async communication, written disagreement, self-directed delivery, timezone overlap, and live pair-programming readiness)."
+		}
 		if _, err := router.CompleteJSON(llmCtx, llm.ChatRequest{
 			AgentRole:    "interview_prep",
-			SystemPrompt: "Generate realistic technical and behavioral interview questions grounded in the job description. Return JSON: {technical_questions:[], behavioral_questions:[], company_brief:string, gap_mitigation_notes:[]}.",
+			SystemPrompt: sysPrompt,
 			Messages: []llm.ChatMessage{{
 				Role:    "user",
 				Content: fmt.Sprintf("Employer: %s\nRole: %s\n%s", employer, pos, security.WrapUntrusted("vacancy_description", desc)),

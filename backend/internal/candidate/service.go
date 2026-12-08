@@ -1471,6 +1471,12 @@ func (s *Service) GenerateCoverLetter(ctx context.Context, cid string, appID *st
 	// with a rich job-requirement-aware deterministic fallback if the LLM is unavailable or times out.
 	letterBody := ""
 	if s.router != nil {
+		lowJob := strings.ToLower(jobTitle + " " + jobDesc)
+		isRemoteRole := strings.Contains(lowJob, "remote") || strings.Contains(lowJob, "distributed") || strings.Contains(lowJob, "anywhere") || strings.Contains(lowJob, "home office") || strings.Contains(lowJob, "async") || strings.Contains(lowJob, "telecommut")
+		remoteGuidance := ""
+		if isRemoteRole {
+			remoteGuidance = "\n- Remote-First Employability (awesome-remote-job-mastery): Because this is a remote/distributed role, write with crisp async-first clarity, emphasize self-directed ownership and measurable shipped outcomes, highlight verified written documentation/collaboration habits, and note reliable cross-timezone collaboration without ever fabricating unverified remote experience."
+		}
 		sys := `You are Jobtex-Finder's Cover Letter Specialist.
 Write an authentic, specific, professional 3-4 paragraph cover letter ready to send directly to the employer.
 Strict rules:
@@ -1478,7 +1484,7 @@ Strict rules:
 - NEVER lie or claim certifications, degrees, employers, or skills the candidate does not possess.
 - Tailor the opening, value proposition, and achievement highlights directly to the employer's exact role and job description requirements.
 - NEVER ask the user for missing information, placeholders (like [Company] or [Date]), or job descriptions — output the finished letter directly.
-- Write in the requested language and style.`
+- Write in the requested language and style.` + remoteGuidance
 		prompt := fmt.Sprintf("Language: %s\nStyle: %s\nEmployer: %s\nPosition: %s\nCandidate Name: %s\nLocation: %s, %s\nCurrent/Recent Role: %s at %s\nVerified Skills (vacancy-prioritized): %s\nVerified Achievements: %s\n%s",
 			language, style, employer, jobTitle, prof.FullName, prof.City, prof.Country, recentRole, recentEmployer,
 			strings.Join(topSkills, ", "), strings.Join(highlights[:minInt(len(highlights), 4)], "; "),
