@@ -178,9 +178,9 @@ func (s *Server) registerRoutes() {
 
 	// Agent Definitions (Built-in, Custom & Auto-Spawned Workers) & Multi-Conversation Chat
 	s.mux.HandleFunc("GET /api/agent-definitions", s.requireAuth(s.handleListAgentDefinitions))
-	s.mux.HandleFunc("POST /api/agent-definitions", s.requireAuth(s.handleCreateAgentDefinition))
-	s.mux.HandleFunc("PUT /api/agent-definitions/{key}", s.requireAuth(s.handleUpdateAgentDefinition))
-	s.mux.HandleFunc("DELETE /api/agent-definitions/{key}", s.requireAuth(s.handleDeleteAgentDefinition))
+	s.mux.HandleFunc("POST /api/agent-definitions", s.requireRole("admin", s.handleCreateAgentDefinition))
+	s.mux.HandleFunc("PUT /api/agent-definitions/{key}", s.requireRole("admin", s.handleUpdateAgentDefinition))
+	s.mux.HandleFunc("DELETE /api/agent-definitions/{key}", s.requireRole("admin", s.handleDeleteAgentDefinition))
 	s.mux.HandleFunc("GET /api/chat/conversations", s.requireAuth(s.handleListChatConversations))
 	s.mux.HandleFunc("POST /api/chat/conversations", s.requireAuth(s.handleCreateChatConversation))
 	s.mux.HandleFunc("DELETE /api/chat/conversations/{id}", s.requireAuth(s.handleDeleteChatConversation))
@@ -259,8 +259,8 @@ func (s *Server) registerRoutes() {
 
 	// Portals
 	s.mux.HandleFunc("GET /api/portals", s.requireAuth(s.handleListPortals))
-	s.mux.HandleFunc("POST /api/portals", s.requireAuth(s.handleCreatePortal))
-	s.mux.HandleFunc("PUT /api/portals/{id}", s.requireAuth(s.handleUpdatePortal))
+	s.mux.HandleFunc("POST /api/portals", s.requireRole("admin", s.handleCreatePortal))
+	s.mux.HandleFunc("PUT /api/portals/{id}", s.requireRole("admin", s.handleUpdatePortal))
 	s.mux.HandleFunc("POST /api/portals/discover", s.requireAuth(s.handleDiscoverPortals))
 
 	// Multi-LLM Providers
@@ -270,7 +270,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/llm/providers/{id}", s.requireAuth(s.handleDeleteLLMProvider))
 	s.mux.HandleFunc("POST /api/llm/providers/{id}/test", s.requireAuth(s.handleTestLLMProvider))
 	s.mux.HandleFunc("GET /api/llm/roles", s.requireAuth(s.handleListLLMRoles))
-	s.mux.HandleFunc("PUT /api/llm/roles", s.requireAuth(s.handleSetLLMRole))
+	s.mux.HandleFunc("PUT /api/llm/roles", s.requireRole("admin", s.handleSetLLMRole))
 	s.mux.HandleFunc("GET /api/llm/usage", s.requireAuth(s.handleLLMUsage))
 	s.mux.HandleFunc("GET /api/llm/usage/analytics", s.requireAuth(s.handleLLMUsageAnalytics))
 	s.mux.HandleFunc("GET /api/llm/records", s.requireAuth(s.handleListLLMRecords))
@@ -295,8 +295,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/mcp/servers", s.requireRole("admin", s.handleCreateMCPServer))
 	s.mux.HandleFunc("PUT /api/mcp/servers/{id}", s.requireRole("admin", s.handleToggleMCPServer))
 	s.mux.HandleFunc("DELETE /api/mcp/servers/{id}", s.requireRole("admin", s.handleDeleteMCPServer))
-	s.mux.HandleFunc("POST /api/mcp/servers/{id}/discover", s.requireAuth(s.handleDiscoverMCPTools))
-	s.mux.HandleFunc("POST /api/mcp/servers/{id}/call", s.requireAuth(s.handleCallMCPTool))
+	s.mux.HandleFunc("POST /api/mcp/servers/{id}/discover", s.requireRole("admin", s.handleDiscoverMCPTools))
+	s.mux.HandleFunc("POST /api/mcp/servers/{id}/call", s.requireRole("admin", s.handleCallMCPTool))
 	s.mux.HandleFunc("GET /api/mcp/executions", s.requireAuth(s.handleListMCPExecutions))
 
 	// Dual-Graph Memory Explorer & Pattern Recognition Recall
@@ -317,7 +317,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/notifications/channels", s.requireAuth(s.handleListNotificationChannels))
 	s.mux.HandleFunc("POST /api/notifications/channels", s.requireAuth(s.handleSaveNotificationChannel))
 	s.mux.HandleFunc("POST /api/notifications/classify-email", s.requireAuth(s.handleClassifyEmail))
-	s.mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
+	s.mux.HandleFunc("GET /api/settings", s.requireRole("admin", s.handleGetSettings))
 	s.mux.HandleFunc("PUT /api/settings", s.requireRole("admin", s.handleUpdateSettings))
 	s.mux.HandleFunc("GET /api/settings/preferences", s.requireAuth(s.handleGetSettingsPreferences))
 	s.mux.HandleFunc("PUT /api/settings/preferences", s.requireAuth(s.handleUpdateSettingsPreferences))
@@ -410,10 +410,19 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	for _, o := range s.Cfg.CORSAllowedOrigins {
 		allowed[o] = true
 	}
+	isLocalOrigin := func(origin string) bool {
+		u, err := url.Parse(origin)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			return false
+		}
+		h := strings.ToLower(u.Hostname())
+		return h == "localhost" || h == "127.0.0.1"
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if origin != "" && (allowed[origin] || strings.HasPrefix(origin, "http://localhost:") || strings.HasPrefix(origin, "http://127.0.0.1:")) {
+		if origin != "" && (allowed[origin] || isLocalOrigin(origin)) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Credentials", "true")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-CSRF-Token")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
@@ -431,6 +440,12 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
+		w.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
+		if s.Cfg.CookieSecure || r.TLS != nil {
+			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		next.ServeHTTP(w, r)
 	})
 }
@@ -602,6 +617,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // to update their own password after verifying their current password, or retain their existing password.
 func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if !s.loginLimiter.Allow(clientIP(r)) {
+		writeErr(w, http.StatusTooManyRequests, "too many password change attempts; please try again shortly")
+		return
+	}
 	u := currentUser(r)
 	claims := currentClaims(r)
 	if u == nil {

@@ -656,7 +656,11 @@ func (s *Server) handleAgentTraces(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSearchTraces(w http.ResponseWriter, r *http.Request) {
-	taskID := r.URL.Query().Get("task_id")
+	taskID := strings.TrimSpace(r.URL.Query().Get("task_id"))
+	if taskID == "" || !s.assertTaskOwner(r, taskID) {
+		writeJSON(w, http.StatusOK, map[string]any{"traces": []any{}})
+		return
+	}
 	q := r.URL.Query().Get("q")
 	traces, err := s.Graphs.SearchWorkerTraces(r.Context(), taskID, q, 60)
 	if err != nil {

@@ -1388,7 +1388,12 @@ func (s *Server) handleMemoryOverview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleMemoryRecall(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
 	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	// Non-admin users may only recall non-PII domain recognition patterns, never internal/other scopes.
+	if u == nil || (u.Role != "admin" && u.Role != "superadmin") {
+		scope = "domain_pattern"
+	}
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	items, err := s.Graphs.RecallMemory(r.Context(), scope, q, 50)
 	if err != nil {
@@ -1589,17 +1594,23 @@ func (s *Server) handleClassifyEmail(w http.ResponseWriter, r *http.Request) {
 	_, _ = s.Skills.InvokeSkill(r.Context(), "recruiter-email-triage", "main_brain", nil, nil, body.Subject)
 	cls, _ := notify.ClassifyRecruiterEmail(body.Subject, body.Body)
 	if body.ApplicationID != "" {
-		switch cls {
-		case "interview_invitation":
-			_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='interview', updated_at=NOW() WHERE id=$1`, body.ApplicationID)
-			_, _ = agents.GenerateInterviewPrep(r.Context(), s.Store, s.LLM, s.Candidate, body.ApplicationID)
-		case "application_confirmation":
-			_, _ = s.Store.Pool.Exec(r.Context(), `
-				INSERT INTO application_evidence (application_id, evidence_type, summary, verbatim_text, verified_by, verified_at)
-				VALUES ($1,'confirmation_email',$2,$3,'email_intelligence',NOW())
-			`, body.ApplicationID, body.Subject, body.Body)
-		case "rejection":
-			_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='rejected', updated_at=NOW() WHERE id=$1`, body.ApplicationID)
+		// Strict BOLA/IDOR check: verify body.ApplicationID belongs to the authenticated user's candidate profile
+		cid, _ := s.Candidate.EnsureProfileForUser(r.Context(), currentUser(r).ID)
+		var ownedApp bool
+		_ = s.Store.Pool.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM applications WHERE id=$1 AND candidate_id=$2)`, body.ApplicationID, cid).Scan(&ownedApp)
+		if ownedApp {
+			switch cls {
+			case "interview_invitation":
+				_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='interview', updated_at=NOW() WHERE id=$1 AND candidate_id=$2`, body.ApplicationID, cid)
+				_, _ = agents.GenerateInterviewPrep(r.Context(), s.Store, s.LLM, s.Candidate, body.ApplicationID)
+			case "application_confirmation":
+				_, _ = s.Store.Pool.Exec(r.Context(), `
+					INSERT INTO application_evidence (application_id, evidence_type, summary, verbatim_text, verified_by, verified_at)
+					VALUES ($1,'confirmation_email',$2,$3,'email_intelligence',NOW())
+				`, body.ApplicationID, body.Subject, body.Body)
+			case "rejection":
+				_, _ = s.Store.Pool.Exec(r.Context(), `UPDATE applications SET status='rejected', updated_at=NOW() WHERE id=$1 AND candidate_id=$2`, body.ApplicationID, cid)
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"classification": cls, "auto_replied": false})
@@ -1618,6 +1629,12 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		var val any
 		var ts time.Time
 		if rows.Scan(&k, &val, &desc, &ts) == nil {
+			lk := strings.ToLower(k)
+			// Never expose encrypted credentials or secret blobs in generic /api/settings
+			if strings.HasSuffix(lk, "_enc") || strings.Contains(lk, "password") || strings.Contains(lk, "secret") || strings.Contains(lk, "token") {
+				settings[k] = map[string]any{"value": "[REDACTED]", "description": desc, "updated_at": ts}
+				continue
+			}
 			settings[k] = map[string]any{"value": val, "description": desc, "updated_at": ts}
 		}
 	}
