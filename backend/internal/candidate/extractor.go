@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
 
@@ -120,29 +121,32 @@ func extractPDFTextWithPython(tmpPath string) (string, bool) {
 import sys
 path = sys.argv[1]
 text = ""
+# 1. Fastest (C/MuPDF ~20ms): PyMuPDF (fitz) with LinkedIn 2-column sidebar split
 try:
-    import pdfplumber
+    import pymupdf as fitz
+    doc = fitz.open(path)
     pages_out = []
-    with pdfplumber.open(path) as pdf:
-        for idx, page in enumerate(pdf.pages):
-            w, h = page.width, page.height
-            full = (page.extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
-            low = full.lower()
-            # Detect LinkedIn "Save to PDF" 2-column layout (sidebar on left ~32% width)
-            is_linkedin_2col = (idx == 0 and ("top skills" in low or "contact" in low) and ("experience" in low or "summary" in low)) or ("page " in low and " of " in low and "linkedin.com/in/" in low)
-            if is_linkedin_2col and w > 400:
-                split_x = w * 0.335
-                left_txt = (page.crop((0, 0, split_x, h)).extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
-                right_txt = (page.crop((split_x, 0, w, h)).extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
-                combined = "\n\n".join(p for p in (right_txt, left_txt) if p)
-                if combined:
-                    pages_out.append(combined)
-                    continue
-            if full:
-                pages_out.append(full)
+    for idx, page in enumerate(doc):
+        r = page.rect
+        w, h = r.width, r.height
+        full = (page.get_text("text") or "").strip()
+        low = full.lower()
+        is_linkedin_2col = (idx == 0 and ("top skills" in low or "contact" in low) and ("experience" in low or "summary" in low)) or ("page " in low and " of " in low and "linkedin.com/in/" in low)
+        if is_linkedin_2col and w > 400:
+            split_x = w * 0.335
+            left_txt = (page.get_text("text", clip=fitz.Rect(0, 0, split_x, h)) or "").strip()
+            right_txt = (page.get_text("text", clip=fitz.Rect(split_x, 0, w, h)) or "").strip()
+            combined = "\n\n".join(p for p in (right_txt, left_txt) if p)
+            if combined:
+                pages_out.append(combined)
+                continue
+        if full:
+            pages_out.append(full)
+    doc.close()
     text = "\n\n".join(pages_out).strip()
 except Exception:
     text = ""
+# 2. Fast fallback (~80ms): pypdf
 if len(text) < 40:
     try:
         from pypdf import PdfReader
@@ -155,15 +159,44 @@ if len(text) < 40:
         text = "\n\n".join(parts).strip()
     except Exception:
         pass
+# 3. Layout-aware fallback: pdfplumber
+if len(text) < 40:
+    try:
+        import pdfplumber
+        pages_out = []
+        with pdfplumber.open(path) as pdf:
+            for idx, page in enumerate(pdf.pages):
+                w, h = page.width, page.height
+                full = (page.extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
+                low = full.lower()
+                is_linkedin_2col = (idx == 0 and ("top skills" in low or "contact" in low) and ("experience" in low or "summary" in low)) or ("page " in low and " of " in low and "linkedin.com/in/" in low)
+                if is_linkedin_2col and w > 400:
+                    split_x = w * 0.335
+                    left_txt = (page.crop((0, 0, split_x, h)).extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
+                    right_txt = (page.crop((split_x, 0, w, h)).extract_text(x_tolerance=2, y_tolerance=3) or "").strip()
+                    combined = "\n\n".join(p for p in (right_txt, left_txt) if p)
+                    if combined:
+                        pages_out.append(combined)
+                        continue
+                if full:
+                    pages_out.append(full)
+        text = "\n\n".join(pages_out).strip()
+    except Exception:
+        pass
 if text:
     sys.stdout.buffer.write(text.encode("utf-8", errors="replace"))
 `
-	for _, binName := range []string{"python3", "python", "py"} {
+	bins := []string{"python3", "python", "py"}
+	if runtime.GOOS == "windows" {
+		// On Windows, prefer python/py before python3 to skip the slow Microsoft Store alias stub
+		bins = []string{"python", "py", "python3"}
+	}
+	for _, binName := range bins {
 		pyBin, err := exec.LookPath(binName)
 		if err != nil || pyBin == "" {
 			continue
 		}
-		tctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		tctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		args := []string{"-c", pyScript, tmpPath}
 		if binName == "py" {
 			args = []string{"-3", "-c", pyScript, tmpPath}
@@ -335,6 +368,16 @@ func ParseCandidateText(ctx context.Context, router *llm.Router, rawText string,
 	}
 
 	deterministic := deterministicParse(rawText)
+	// Ultra-fast deterministic short-circuit: when structured extraction already captured a complete profile
+	// (FullName + Skills + Experience/Education), skip the slow 25s LLM round-trip and return instantaneously!
+	if deterministic != nil &&
+		strings.TrimSpace(deterministic.FullName) != "" &&
+		len(deterministic.Skills) >= 3 &&
+		(len(deterministic.Experience) >= 1 || len(deterministic.Education) >= 1) {
+		sanitizeExtractedProfile(deterministic, rawText)
+		deterministic.MissingFields = detectMissingFields(deterministic)
+		return deterministic, nil
+	}
 
 	if router != nil {
 		sys := `You are Jobtex-Finder's CV & LinkedIn Intelligence Extractor.
