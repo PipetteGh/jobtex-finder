@@ -737,9 +737,22 @@ func (s *Service) ConnectLinkedInURL(ctx context.Context, userID, rawURL string)
 		INSERT INTO linkedin_profiles (candidate_id, profile_url, vanity_slug, connection_method, verification_state, extraction_status, last_error, last_synced_at)
 		VALUES ($1, $2, $3, 'url_only', $4, $5, $6, NOW())
 		ON CONFLICT (candidate_id) DO UPDATE SET
-			profile_url=EXCLUDED.profile_url, vanity_slug=EXCLUDED.vanity_slug,
-			verification_state=EXCLUDED.verification_state, extraction_status=EXCLUDED.extraction_status,
-			last_error=EXCLUDED.last_error, last_synced_at=NOW(), updated_at=NOW()
+			profile_url=EXCLUDED.profile_url,
+			vanity_slug=EXCLUDED.vanity_slug,
+			verification_state=CASE
+				WHEN linkedin_profiles.connection_method IN ('pdf_export','json_export') AND linkedin_profiles.extraction_status='extracted' THEN linkedin_profiles.verification_state
+				ELSE EXCLUDED.verification_state
+			END,
+			extraction_status=CASE
+				WHEN linkedin_profiles.connection_method IN ('pdf_export','json_export') AND linkedin_profiles.extraction_status='extracted' THEN linkedin_profiles.extraction_status
+				ELSE EXCLUDED.extraction_status
+			END,
+			last_error=CASE
+				WHEN linkedin_profiles.connection_method IN ('pdf_export','json_export') AND linkedin_profiles.extraction_status='extracted' THEN ''
+				ELSE EXCLUDED.last_error
+			END,
+			last_synced_at=NOW(),
+			updated_at=NOW()
 		RETURNING id, profile_url, vanity_slug, connection_method, verification_state, extraction_status, raw_extracted_data, content_hash, last_synced_at, last_error
 	`, cid, canonical, slug, verState, extStatus, lastErr).Scan(
 		&rec.ID, &rec.ProfileURL, &rec.VanitySlug, &rec.ConnectionMethod, &rec.VerificationState, &rec.ExtractionStatus, &rec.RawExtractedData, &rec.ContentHash, &rec.LastSyncedAt, &rec.LastError,
@@ -812,6 +825,14 @@ func (s *Service) GenerateFullCVFromLinkedIn(ctx context.Context, userID, rawURL
 	}
 	if template == "" {
 		template = "executive_eu"
+	}
+	// Never generate a blank CV if LinkedIn blocked unauthenticated URL scraping and no PDF/CV data exists yet.
+	if preProf, gErr := s.GetFullProfileByID(ctx, cid); gErr == nil && preProf != nil {
+		hasContent := len(preProf.Skills) > 0 || len(preProf.Experience) > 0 || len(preProf.Education) > 0 ||
+			strings.TrimSpace(preProf.Headline) != "" || strings.TrimSpace(preProf.ProfessionalSummary) != ""
+		if !hasContent {
+			return nil, rec, false, nil, errors.New("LinkedIn blocked unauthenticated URL scraping (HTTP 999 / authwall), so no work history, education, or skills were imported yet. Please upload your official LinkedIn PDF export (open LinkedIn -> More -> Save to PDF) or upload your CV PDF first, then generate your CV.")
+		}
 	}
 	cv, err := s.GenerateMasterCV(ctx, cid, roleFocus, language, template, nil, "", "")
 	if err != nil {
